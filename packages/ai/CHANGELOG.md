@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- QwenCloud Token Plan accounts with an active Credit Pack are no longer hard-blocked when the plan's quota is spent; usage reports now include the pack.
+- A healthy usage report now lifts a stale usage-limit block on an API-key credential (ZAI, Cursor, QwenCloud Token Plan); previously only OAuth credentials were unblocked this way.
+
 ## [19.4.2] - 2026-12-03
 
 ### Breaking Changes

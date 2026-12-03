@@ -723,9 +723,11 @@ export class CredentialBlocks implements BlocksApi {
 	 * verdicts via {@link CredentialRankingStrategy.healableBlockScopes}.
 	 */
 	reconcile(provider: Provider, credentialId: number, report: UsageReport): void {
-		const providerKey = providerTypeKey(provider, "oauth");
-		const credentialIndex = this.#deps.pool.entries(provider).findIndex(entry => entry.id === credentialId);
-		if (credentialIndex < 0) return;
+		const entry = this.#deps.pool.entries(provider).find(candidate => candidate.id === credentialId);
+		if (!entry) return;
+		// Blocks live under the credential's own type: an API-key row's block is
+		// keyed `<provider>:api_key`, never `<provider>:oauth`.
+		const providerKey = providerTypeKey(provider, entry.credential.type);
 		const strategy = this.#deps.strategies(provider);
 		// Only a live report proves recovery. A broker can serve its retained
 		// last-good report for hours after `/usage` starts failing, and those
@@ -789,7 +791,13 @@ export class CredentialBlocks implements BlocksApi {
 
 	reconcileRequest(request: UsageRequestDescriptor, report: UsageReport): void {
 		if (!this.supportsHealing(request.provider)) return;
-		const credentialId = this.#deps.pool.findIdForUsageCredential(request.provider, request.credential);
+		// An API-key probe from a stored row carries that row's id (its key may be
+		// an env or `!command` reference, so the resolved key cannot be matched
+		// back); OAuth rows are matched by token identity.
+		const credentialId =
+			request.credential.type === "api_key"
+				? request.credentialId
+				: this.#deps.pool.findIdForUsageCredential(request.provider, request.credential);
 		if (credentialId === undefined) return;
 		this.reconcile(request.provider, credentialId, report);
 	}

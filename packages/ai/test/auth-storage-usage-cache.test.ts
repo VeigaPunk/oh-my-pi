@@ -579,6 +579,7 @@ describe("AuthStorage usage cache: provider failure policy", () => {
 		const usageFetch = routedFetch(url => {
 			if (url.pathname.endsWith("/tool/user/info.json"))
 				return Response.json({ code: "200", data: { secToken: "sec-token" } });
+			if (url.searchParams.get("api")?.endsWith("/addon/list")) return Response.json({ data: { items: [] } });
 			usageCalls++;
 			return usageCalls === 1
 				? Response.json({ data: { DataV2: { data: { data: quota } } } })

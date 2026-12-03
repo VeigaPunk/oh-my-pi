@@ -24,10 +24,18 @@ function quota(data: Record<string, number>) {
 	return { DataV2: { data: { data } } };
 }
 
-function consoleFetch(first: Response, second: Response, requests: RequestCall[] = []): FetchImpl {
+const noAddons = () => Response.json({ data: quota({ total: 0 }) });
+
+function consoleFetch(
+	first: Response,
+	second: Response,
+	requests: RequestCall[] = [],
+	addons: () => Response | Promise<Response> = noAddons,
+): FetchImpl {
 	return async (input, init) => {
 		requests.push({ url: String(input), init });
-		return requests.length === 1 ? first : second;
+		if (requests.length === 1) return first;
+		return requests.length === 2 ? second : addons();
 	};
 }
 
@@ -37,6 +45,7 @@ const chinaSession = () =>
 	new Response('<script>window.ALIYUN_CONSOLE_CONFIG = { SEC_TOKEN: "cn-sec-token" };</script>');
 
 const usageApi = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage";
+const addonApi = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/addon/list";
 
 function quotaLimit(id: string, durationMs: number, resetsAt: number, usedFraction: number) {
 	return { id: `credits:${id}`, window: { id, durationMs, resetsAt }, amount: { usedFraction, unit: "percent" } };
@@ -48,14 +57,22 @@ function fetchUsage(
 	reply: Response,
 	requests: RequestCall[] = [],
 	logger?: { warn: (message: string) => void; debug: () => void },
+	addons?: () => Response | Promise<Response>,
 ) {
 	const apiKey = serializeAlibabaTokenPlanCredential(
 		"sk-sp-test",
 		cookie,
 		china ? ALIBABA_TOKEN_PLAN_CN_BASE_URL : undefined,
 	);
-	const fetch = consoleFetch(china ? chinaSession() : internationalSession(), reply, requests);
+	const fetch = consoleFetch(china ? chinaSession() : internationalSession(), reply, requests, addons);
 	return alibabaTokenPlanUsageProvider.fetchUsage(params(apiKey), { fetch, logger });
+}
+
+const weeklyQuota = () =>
+	Response.json({ data: quota({ per1WeekPercentage: 1, per1WeekResetTime: 1_800_100_000_000 }) });
+
+function addonList(items: Record<string, unknown>[]) {
+	return () => Response.json({ data: { DataV2: { data: { data: { total: items.length, items } } } } });
 }
 
 describe("QwenCloud Token Plan opt-in usage", () => {
@@ -83,12 +100,16 @@ describe("QwenCloud Token Plan opt-in usage", () => {
 			requests,
 		);
 
-		expect(requests).toHaveLength(2);
-		const [session, query] = requests;
+		expect(requests).toHaveLength(3);
+		const [session, query, addonQuery] = requests;
 		expect(session.url).toBe(china ? referer : `${origin}/tool/user/info.json`);
 		const url = new URL(query.url);
 		expect(url.origin + url.pathname).toBe(`https://${gateway}/data/api.json`);
 		expect(Object.fromEntries(url.searchParams)).toEqual({ product: "sfm_bailian", action, api: usageApi });
+		expect(new URL(addonQuery.url).searchParams.get("api")).toBe(addonApi);
+		const addonForm = new URLSearchParams(String(addonQuery.init?.body));
+		expect(addonForm.get("sec_token")).toBe(secToken);
+		expect(JSON.parse(addonForm.get("params") ?? "null")).toMatchObject({ Api: addonApi });
 		for (const { init } of requests) {
 			expect(new Headers(init?.headers).get("cookie")).toBe(cookie);
 			expect(init?.redirect).toBe("manual");
@@ -198,5 +219,59 @@ describe("QwenCloud Token Plan opt-in usage", () => {
 		const reply = Response.json({ code: "ConsoleNeedLogin", message: "You need to log in.", successResponse: false });
 		expect(await fetchUsage(false, "session_id=expired", reply, requests)).toBeNull();
 		expect(requests).toHaveLength(2);
+	});
+
+	test("reports active Credit Pack bundles as one add-on pool without a window span or reset", async () => {
+		const addons = addonList([
+			{ addonTier: "extrabundle", remainingCredits: 19_999.62, totalCredits: 20_000, status: "ACTIVE" },
+			{ addonTier: "extrabundle", remainingCredits: 10_000, totalCredits: 10_000, status: "ACTIVE" },
+			{ addonTier: "extrabundle", remainingCredits: 5_000, totalCredits: 5_000, status: "EXPIRED" },
+		]);
+		const report = await fetchUsage(false, "session_id=test", weeklyQuota(), [], undefined, addons);
+
+		const addon = report?.limits.find(candidate => candidate.id === "credits:addon");
+		expect(addon).toMatchObject({ scope: { windowId: "addon" }, window: { id: "addon" }, status: "ok" });
+		expect(addon?.amount.usedFraction).toBeCloseTo(0.38 / 30_000, 9);
+		// An expiring pack must neither drive a block deadline nor share the weekly capacity bucket.
+		expect(addon?.window?.resetsAt).toBeUndefined();
+		expect(addon?.window?.durationMs).toBeUndefined();
+	});
+
+	test.each([
+		["rejects", () => Promise.reject(new TypeError("fetch failed"))],
+		["returns an error status", () => new Response("", { status: 503 })],
+	])("keeps the plan windows when the add-on list %s", async (_, addons) => {
+		const report = await fetchUsage(false, "session_id=test", weeklyQuota(), [], undefined, addons);
+		expect(report?.limits.map(candidate => candidate.id)).toEqual(["credits:7d"]);
+	});
+
+	test("returns no report when the probe is aborted during the add-on call", async () => {
+		const controller = new AbortController();
+		const fetch = consoleFetch(internationalSession(), weeklyQuota(), [], () => {
+			controller.abort();
+			return Promise.reject(new DOMException("aborted", "AbortError"));
+		});
+		const apiKey = serializeAlibabaTokenPlanCredential("sk-sp-test", "session_id=test");
+		const request = { ...params(apiKey), signal: controller.signal };
+		expect(await alibabaTokenPlanUsageProvider.fetchUsage(request, { fetch })).toBeNull();
+	});
+
+	test("lets funded add-on credits gate a hard block while the reserve check keeps the plan windows", async () => {
+		const gating = async (items: Record<string, unknown>[]) => {
+			const report = await fetchUsage(false, "session_id=test", weeklyQuota(), [], undefined, addonList(items));
+			if (!report) throw new Error("expected QwenCloud usage report");
+			return {
+				scoped: alibabaTokenPlanRankingStrategy.scopeLimits?.(report).map(candidate => candidate.id),
+				reserve: alibabaTokenPlanRankingStrategy.scopeLimitsForReserve?.(report).map(candidate => candidate.id),
+			};
+		};
+		const pack = { remainingCredits: 19_999.62, totalCredits: 20_000, status: "ACTIVE" };
+
+		expect(await gating([pack])).toEqual({ scoped: ["credits:addon"], reserve: ["credits:7d"] });
+		expect(await gating([{ ...pack, remainingCredits: 0 }])).toEqual({
+			scoped: ["credits:7d"],
+			reserve: ["credits:7d"],
+		});
+		expect(await gating([])).toEqual({ scoped: ["credits:7d"], reserve: ["credits:7d"] });
 	});
 });
