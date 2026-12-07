@@ -2248,8 +2248,9 @@ function createRequestSetup(
 			? getKimiCommonHeaders
 			: model.provider === "cline-pass"
 				? () => clinePassClientHeaders(promptCacheSessionId)
-				: isMistralVibeAttributionEnabled(model)
-					? mistralVibeClientHeaders
+				: model.provider === "mistral"
+					? resolvedBaseUrl =>
+							isMistralVibeAttributionEnabled(model, resolvedBaseUrl) ? mistralVibeClientHeaders() : undefined
 					: undefined,
 		alibabaCodingPlanAuth: true,
 		azureChatCompletions: { apiVersion, deploymentName },
