@@ -297,7 +297,7 @@ export function resolveOpenAIRequestSetup(
 		applyCoreWeaveProjectHeader(headers);
 	}
 	if (options.prependHeaders) {
-		headers = { ...options.prependHeaders(), ...headers };
+		headers = mergeHeaders(options.prependHeaders(), headers);
 	}
 
 	let copilotPremiumRequests: number | undefined;
