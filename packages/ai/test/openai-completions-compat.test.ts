@@ -8,6 +8,7 @@ import {
 	parseChunkUsage,
 	streamOpenAICompletions,
 } from "@oh-my-pi/pi-ai/providers/openai-completions";
+import { resolveOpenAIRequestSetup } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import { streamSimple } from "@oh-my-pi/pi-ai/stream";
 import type { Api, AssistantMessage, Context, Model, ModelSpec, OpenAICompat, Tool } from "@oh-my-pi/pi-ai/types";
 import { parseReasoningDetailsSignature } from "@oh-my-pi/pi-ai/utils/reasoning-source";
@@ -17,6 +18,7 @@ import { clampThinkingLevelForModel, getSupportedEfforts } from "@oh-my-pi/pi-ca
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import type { ResolvedOpenAICompat } from "@oh-my-pi/pi-catalog/types";
 import { serializeAlibabaTokenPlanCredential } from "@oh-my-pi/pi-catalog/wire/alibaba-token-plan";
+import { isMistralVibeAttributionEnabled, mistralVibeClientHeaders } from "@oh-my-pi/pi-catalog/wire/mistral";
 import { minimaxTokenPlanOpenAIModel } from "./helpers";
 import {
 	assistantMessage,
@@ -1247,6 +1249,7 @@ describe("mistral Vibe billing attribution, x-affinity, and modern tool compat",
 
 		expect(headers["user-agent"]).toBe("mistral-client-python/Mistral-Vibe/3.2.1");
 		expect(headers["x-affinity"]).toBe(sessionId);
+		expect(headers["x-session-id"]).toBeUndefined();
 		expect(body.prompt_cache_key).toBe(sessionId);
 		expect(body.metadata).toMatchObject({
 			agent_entrypoint: "cli",
@@ -1270,6 +1273,7 @@ describe("mistral Vibe billing attribution, x-affinity, and modern tool compat",
 
 		expect(headers["user-agent"]).toBe("mistral-client-python/Mistral-Vibe/3.2.1");
 		expect(headers["x-affinity"]).toBeUndefined();
+		expect(headers["x-session-id"]).toBeUndefined();
 		expect(body).not.toHaveProperty("prompt_cache_key");
 		expect(body.metadata).toMatchObject({
 			call_source: "vibe_code",
@@ -1300,7 +1304,6 @@ describe("mistral Vibe billing attribution, x-affinity, and modern tool compat",
 		}
 
 		for (const baseUrl of [
-			undefined as unknown as string,
 			"http://127.0.0.1:4000/v1",
 			"http://api.mistral.ai/v1",
 			"https://api.mistral.ai.evil.com/v1",
@@ -1309,18 +1312,9 @@ describe("mistral Vibe billing attribution, x-affinity, and modern tool compat",
 			const res = await captureWire(nonOfficial, { sessionId: "proxy-session" });
 			expect(res.body).not.toHaveProperty("metadata");
 			expect(res.headers["user-agent"]).not.toBe("mistral-client-python/Mistral-Vibe/3.2.1");
+			expect(res.headers["x-affinity"]).toBeUndefined();
+			expect(res.headers["x-session-id"]).toBe("proxy-session");
 		}
-
-		process.env.OPENAI_BASE_URL = "https://api.mistral.ai/v1";
-		const envResolved = completionsModel({
-			id: "mistral-large-4",
-			provider: "mistral",
-			baseUrl: undefined as unknown as string,
-		});
-		const envRes = await captureWire(envResolved, { sessionId: "env-mistral-session" });
-		expect(envRes.headers["user-agent"]).toBe("mistral-client-python/Mistral-Vibe/3.2.1");
-		expect(envRes.body.metadata).toMatchObject({ call_source: "vibe_code", session_id: "env-mistral-session" });
-		delete process.env.OPENAI_BASE_URL;
 
 		const regional = completionsModel({
 			id: "mistral-large-4",
@@ -1330,12 +1324,55 @@ describe("mistral Vibe billing attribution, x-affinity, and modern tool compat",
 		const regionalRes = await captureWire(regional, { sessionId: "eu-session" });
 		expect(regionalRes.body.metadata).toMatchObject({ call_source: "vibe_code", session_id: "eu-session" });
 		expect(regionalRes.headers["user-agent"]).toBe("mistral-client-python/Mistral-Vibe/3.2.1");
+		expect(regionalRes.headers["x-affinity"]).toBe("eu-session");
+		expect(regionalRes.headers["x-session-id"]).toBeUndefined();
 	});
 
-	it("merges caller extraBody.metadata over Vibe defaults and lets caller headers override case-insensitively", async () => {
+	it("gates Mistral Vibe headers and x-affinity on the resolved baseUrl when model.baseUrl is omitted at request setup", () => {
+		const omittedUrlModel = {
+			id: "mistral-large-4",
+			api: "openai-completions" as const,
+			provider: "mistral" as const,
+			reasoning: true,
+		};
+		const fallbackSetup = resolveOpenAIRequestSetup(omittedUrlModel, {
+			apiKey: "test-vibe-key",
+			messages: [],
+			defaultBaseUrl: "https://api.openai.com/v1",
+			sessionId: "omitted-url-session",
+			promptCacheSessionId: "omitted-url-session",
+			prependHeaders: resolvedBaseUrl =>
+				isMistralVibeAttributionEnabled(omittedUrlModel, resolvedBaseUrl) ? mistralVibeClientHeaders() : undefined,
+		});
+		expect(fallbackSetup.baseUrl).toBe("https://api.openai.com/v1");
+		expect(fallbackSetup.headers["User-Agent"]).not.toBe("mistral-client-python/Mistral-Vibe/3.2.1");
+		expect(fallbackSetup.headers["x-affinity"]).toBeUndefined();
+		expect(fallbackSetup.headers["x-session-id"]).toBe("omitted-url-session");
+
+		process.env.OPENAI_BASE_URL = "https://api.mistral.ai/v1";
+		const envSetup = resolveOpenAIRequestSetup(omittedUrlModel, {
+			apiKey: "test-vibe-key",
+			messages: [],
+			defaultBaseUrl: "https://api.openai.com/v1",
+			sessionId: "env-mistral-session",
+			promptCacheSessionId: "env-mistral-session",
+			prependHeaders: resolvedBaseUrl =>
+				isMistralVibeAttributionEnabled(omittedUrlModel, resolvedBaseUrl) ? mistralVibeClientHeaders() : undefined,
+		});
+		expect(envSetup.baseUrl).toBe("https://api.mistral.ai/v1");
+		expect(envSetup.headers["User-Agent"]).toBe("mistral-client-python/Mistral-Vibe/3.2.1");
+		expect(envSetup.headers["x-affinity"]).toBe("env-mistral-session");
+		expect(envSetup.headers["x-session-id"]).toBeUndefined();
+	});
+
+	it("merges caller extraBody.metadata (including non-string values) over Vibe defaults and lets caller headers override case-insensitively", async () => {
 		const model = buildModel({
 			...getBundledModel<"openai-completions">("mistral", "mistral-large-4"),
-			compat: { extraBody: { metadata: { team: "platform", call_type: "custom_call" } } },
+			compat: {
+				extraBody: {
+					metadata: { team: "platform", call_type: "custom_call", debug: true, nested: { retries: 2 } },
+				},
+			},
 		});
 		const { headers, body } = await captureWire(model, {
 			sessionId: "merge-session",
@@ -1347,6 +1384,8 @@ describe("mistral Vibe billing attribution, x-affinity, and modern tool compat",
 			call_source: "vibe_code",
 			call_type: "custom_call",
 			team: "platform",
+			debug: true,
+			nested: { retries: 2 },
 			session_id: "merge-session",
 		});
 
@@ -1362,9 +1401,8 @@ describe("mistral Vibe billing attribution, x-affinity, and modern tool compat",
 		const model = getBundledModel<"openai-completions">("mistral", "deepseek-v4-1-flash-1017");
 		expect(model.compat.requiresMistralToolIds).toBe(false);
 		expect(model.compat.requiresAssistantAfterToolResult).toBe(false);
-		expect(model.compat.promptCacheSessionHeader).toBe("x-affinity");
 		expect(model.compat.reasoningDisableMode).toBe("none-effort");
-
+		expect(model.compat.promptCacheSessionHeader).toBeUndefined();
 		const id1 = "chatcmpl-tool-bd870be848d3e2b4";
 		const id2 = "call_openai_long_id_1234567890abcd";
 		const wire = convertMessages(
