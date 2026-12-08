@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed `/login mistral` (Mistral Vibe sign-in) requests being billed to pay-as-you-go API credits, failing with 402 `billing_api_budget_exhausted` once those ran out, instead of the plan's Vibe Code quota
+
 ## [19.6.0] - 2026-12-12
 
 ### Added

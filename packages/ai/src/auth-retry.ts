@@ -70,6 +70,8 @@ export interface ResolvedApiKey {
 	afterSiblingWait?: boolean;
 	/** Non-secret request scope belonging to this bearer, replaced on account rotation. */
 	oauthIdentity?: OAuthRequestIdentity;
+	/** The bearer is a `/login` API key on a provider whose login keys bill its subscription plan. */
+	loginSubscription?: boolean;
 	/**
 	 * The request's {@link ApiKeyResolveContext.serviceTier} is known not to be
 	 * offered by this credential (not entitled, or refused it recently), and no

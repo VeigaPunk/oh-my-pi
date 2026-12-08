@@ -37,6 +37,10 @@ provider "mistral" {
 	// (https://docs.mistral.ai/studio/conversations/reasoning) for every
 	// reasoning model the host serves, including GLM and DeepSeek (#17375).
 	mistral-reasoning-content-parts #true
+	// A `/login mistral` (Vibe sign-in) key bills the plan's Vibe Code quota only
+	// when the request carries Vibe's `metadata.call_type`; without it the
+	// gateway charges pay-as-you-go API credits (402 once spent).
+	mistral-vibe-call-type #true
 	// Large 4 accepts only low/medium/high; minimal, xhigh and max are rejected,
 	// not aliased (docs.mistral.ai/inference/conversations/reasoning).
 	models "mistral-large-4" "mistral-large-4-*" {
