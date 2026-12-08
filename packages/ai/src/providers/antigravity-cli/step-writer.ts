@@ -1,11 +1,11 @@
 /**
- * Emits one omp assistant message (a "step") from agy's ACP events: thinking
+ * Emits one omp assistant message (a "step") from an ACP agent's events: thinking
  * and text deltas, at most one tool call, then a terminal `done` or `error`.
  */
 import type { PromptResponse } from "@oh-my-pi/pi-utils/acp";
 import type { FinalizeResult } from "../../error/finalize";
 import { applyFinalizeResult } from "../assistant-stream";
-import type { Api, AntigravityCliPayload, AssistantMessage, Model, ToolCall } from "../../types";
+import type { Api, AssistantMessage, Model, ProviderPayload, ToolCall } from "../../types";
 import type { AssistantMessageEventStream } from "../../utils/event-stream";
 
 export class StepWriter {
@@ -91,7 +91,7 @@ export class StepWriter {
 
 	/**
 	 * Records occupied context; a turn end also carries the turn's token totals,
-	 * which agy reports only once for all of the turn's steps.
+	 * which the agent reports only once for all of the turn's steps.
 	 */
 	usage(contextTokens: number, turn?: PromptResponse["usage"]): void {
 		if (this.done) return;
@@ -109,7 +109,7 @@ export class StepWriter {
 	}
 
 	/** Finish once, retaining the conversation fingerprint needed by the next request. */
-	finish(reason: "stop" | "length" | "toolUse", payload: AntigravityCliPayload): void {
+	finish(reason: "stop" | "length" | "toolUse", payload: ProviderPayload): void {
 		if (this.done) return;
 		this.#endText();
 		this.#endThinking();
