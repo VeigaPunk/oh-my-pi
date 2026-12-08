@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Mistral requests made with a `/login mistral` (Vibe sign-in) key now count against the plan's Vibe Code quota instead of pay-as-you-go API credits (#PR)
 - SubQ Savant 1.4 on OpenCode Go now uses the Responses API, so tool calls no longer fail with a 400 validation error ([#22137](https://github.com/can1357/oh-my-pi/pull/22137) by [@evilmash](https://github.com/evilmash))
 
 ## [19.4.9] - 2026-12-08

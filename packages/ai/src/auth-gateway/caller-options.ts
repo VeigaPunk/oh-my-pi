@@ -78,6 +78,7 @@ const OPTION_TIERS = {
 	apiKey: "server",
 	credentialId: "server",
 	oauthIdentity: "server",
+	loginSubscription: "server",
 	fetch: "server",
 	cwd: "server",
 	providerOptions: "server",

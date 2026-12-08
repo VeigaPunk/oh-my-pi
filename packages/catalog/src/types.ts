@@ -412,6 +412,8 @@ export interface OpenAICompat {
 	reasoningContentField?: "reasoning_content" | "reasoning" | "reasoning_text";
 	/** Decode Mistral thinking parts in streamed content and replay them as typed assistant content. */
 	mistralReasoningContentParts?: boolean;
+	/** Tag requests served by a `/login` subscription key with Mistral Vibe's `metadata.call_type`, which bills them to the plan's Vibe quota instead of API credits. */
+	mistralVibeCallType?: boolean;
 	/** Whether assistant tool-call messages must include reasoning content. Default: false. */
 	requiresReasoningContentForToolCalls?: boolean;
 	/** Whether all assistant messages must include reasoning content. Default: false. */
@@ -1079,6 +1081,7 @@ export interface ResolvedOpenAISharedCompat {
 	supportsNamedToolChoice: boolean;
 	reasoningContentField?: OpenAICompat["reasoningContentField"];
 	mistralReasoningContentParts?: boolean;
+	mistralVibeCallType?: boolean;
 	requiresReasoningContentForToolCalls: boolean;
 	requiresReasoningContentForAllAssistantTurns: boolean;
 	allowsSyntheticReasoningContentForToolCalls: boolean;
@@ -1184,6 +1187,7 @@ export type ResolvedOpenAICompat = ResolvedOpenAISharedCompat &
 			| "supportsNamedToolChoice"
 			| "reasoningContentField"
 			| "mistralReasoningContentParts"
+			| "mistralVibeCallType"
 			| "requiresReasoningContentForToolCalls"
 			| "requiresReasoningContentForAllAssistantTurns"
 			| "allowsSyntheticReasoningContentForToolCalls"

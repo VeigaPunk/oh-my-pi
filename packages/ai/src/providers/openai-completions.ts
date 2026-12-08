@@ -2606,6 +2606,13 @@ function buildParams(
 
 	applyOpenAIGatewayRouting(params, compat, cacheRetention !== "none");
 
+	// Mistral bills a Vibe sign-in key's request to the plan's Vibe quota only
+	// when it carries Vibe's call type: the first call of a user turn is the
+	// main call, tool-result follow-ups are secondary (Vibe `request_call_type`).
+	if (compat.mistralVibeCallType && options?.loginSubscription) {
+		params.metadata = { call_type: context.messages.at(-1)?.role === "user" ? "main_call" : "secondary_call" };
+	}
+
 	applyOpenAIExtraBody(params, compat.extraBody, {
 		dropThinkingWhenReasoningEffort: compat.dropThinkingWhenReasoningEffort,
 	});
