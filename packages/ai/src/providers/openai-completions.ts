@@ -1,12 +1,13 @@
 import { resolveModelPolicy, resolveOpenAISamplingParameters } from "@oh-my-pi/pi-catalog/compat/resolve";
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
+import { isCatalogEndpointUrl } from "@oh-my-pi/pi-catalog/compat/catalog-endpoint";
 import { isKimiCodeEndpoint } from "@oh-my-pi/pi-catalog/compat/kimi-code";
 import type { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { resolveWireModelId } from "@oh-my-pi/pi-catalog/model-thinking";
 import { calculateCost } from "@oh-my-pi/pi-catalog/models";
 import type { ResolvedOpenAICompat } from "@oh-my-pi/pi-catalog/types";
 import { clinePassClientHeaders } from "@oh-my-pi/pi-catalog/wire/cline-pass";
-import { $env, isRecord, logger, parseStreamingJson, parseStreamingJsonThrottled } from "@oh-my-pi/pi-utils";
+import { $env, $flag, isRecord, logger, parseStreamingJson, parseStreamingJsonThrottled } from "@oh-my-pi/pi-utils";
 import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "../utils/blob-ref";
 import { renderDemotedThinking } from "../dialect/demotion";
 import * as AIError from "../error";
@@ -1098,7 +1099,7 @@ const streamOpenAICompletionsOnce = (
 				: `${trimmedBaseUrl}/chat/completions`;
 			const createCompletionsStream = async (toolStrictModeOverride?: ToolStrictModeOverride) => {
 				const effectiveToolStrictModeOverride = disableStrictTools ? "none" : toolStrictModeOverride;
-				const builtParams = buildParams(model, context, options, effectiveToolStrictModeOverride);
+				const builtParams = buildParams(model, context, options, baseUrl, effectiveToolStrictModeOverride);
 				appliedStrictTools = builtParams.strictToolsApplied;
 				reasoningOpaqueReplay = builtParams.reasoningOpaqueReplay;
 				let params = builtParams.params;
@@ -2377,6 +2378,7 @@ function buildParams(
 	model: Model<"openai-completions">,
 	context: Context,
 	options: OpenAICompletionsOptions | undefined,
+	baseUrl: string,
 	toolStrictModeOverride?: ToolStrictModeOverride,
 ): {
 	params: OpenAICompletionsParams;
@@ -2575,6 +2577,20 @@ function buildParams(
 	dropOpenRouterKimiForcedToolReasoning(params, model, finalPolicy);
 
 	applyOpenAIGatewayRouting(params, compat, cacheRetention !== "none");
+
+	// Mistral bills a Vibe sign-in key's request to the plan's Vibe quota only
+	// when it carries Vibe's call type: the first call of a user turn is the
+	// main call, tool-result follow-ups are secondary (Vibe `request_call_type`).
+	// `PI_MISTRAL_API_BILLING=1` opts out, and a custom base URL (proxy, gateway)
+	// never sees the marker: only HTTPS to the provider's own catalog endpoint does.
+	if (
+		compat.mistralVibeCallType &&
+		options?.loginSubscription &&
+		!$flag("PI_MISTRAL_API_BILLING", false) &&
+		isCatalogEndpointUrl(model, baseUrl)
+	) {
+		params.metadata = { call_type: context.messages.at(-1)?.role === "user" ? "main_call" : "secondary_call" };
+	}
 
 	applyOpenAIExtraBody(params, compat.extraBody, {
 		dropThinkingWhenReasoningEffort: compat.dropThinkingWhenReasoningEffort,
