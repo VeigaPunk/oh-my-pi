@@ -114,6 +114,19 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   tool/CLI caller. Error messages are bounded and redacted.
 - **Previews are sandboxed.** HTML/SVG previews carry `Content-Security-Policy: sandbox allow-scripts` and
   must render only in an iframe without `allow-same-origin`. HTML exports are files, not privileged pages.
+- **Multi-file previews use a scoped capability.** A sandboxed iframe sends no `Origin`, no `Authorization`
+  and no other header, so it cannot satisfy the proxy's request rules, and a generated page usually needs
+  its sibling `styles.css` and images. A page therefore mints a preview scope first:
+  `POST /api/open-design/projects/:id/preview-scope` (a write, behind the same host authorization as every
+  other write) returns `{ scope, url, expiresAt }`, and `GET /api/open-design/preview/<scope>/<path>` serves
+  that one project's files read-only. The scope is 32 random bytes of base64url, bound to the project, valid
+  for 30 minutes, minted only in the hosting server's memory (256 live scopes, least-recently-used eviction),
+  and exempt from the host's bearer/`Origin`/CSRF rules because it *is* the authorization — matching the
+  bare URLs a browser fetches for an iframe. Every other request still needs its host's credential. Scope
+  responses keep the file's content type, add `nosniff`, `no-store` and `Referrer-Policy: no-referrer`, keep
+  the sandbox CSP on HTML/SVG, and answer a bare `404` for an unknown, expired or malformed scope and for any
+  path traversal. The stats mount still requires a loopback peer for these URLs. A leaked scope URL is a
+  short-lived read of one local project: treat it like a signed link.
 - **Thumbnails are isolated.** When a result carries `thumbnailDataUrl`, it is a raster data URL of at most
   64 KiB. HTML/SVG thumbnails are captured in a throwaway headless Chromium with JavaScript disabled,
   network requests blocked, and a temporary profile. A missing browser, timeout, or failure simply omits
@@ -477,7 +490,24 @@ The integration intentionally does not provide:
 - raw `runEvents` streaming through the agent tool (use `waitRun`; the CLI has `run-events`);
 - Open Design workspace/multiplayer identity bridging; the proxy does not forward workspace headers;
 - live daemon access from collab guests, exported HTML session viewers, or the omp.sh site;
-- daemon routes not listed in `OPEN_DESIGN_ROUTES` (including newer upstream-only routes).
+- daemon routes not listed in `OPEN_DESIGN_ROUTES` (including newer upstream-only routes);
+- arbitrary subresource proxying: multi-file previews go through a minted, project-bound [preview
+  scope](#security-and-approval), not through a general path passthrough.
+
+## Preview iframes
+
+For a preview that needs its sibling assets, mint a scope and point the iframe at it:
+
+```ts
+const od = createOpenDesignBrowserClient({ baseUrl: "/api/open-design" });
+const scope = await od.createPreviewScope("prj_123", "index.html");
+iframe.src = scope.url; // sandbox="allow-scripts", never allow-same-origin
+// scope.expiresAt: mint a new one instead of reusing a stale URL
+```
+
+`scope.url` is relative to the proxy prefix, so it drops straight into a same-origin iframe. Nested files
+are addressed with `od.previewScopeUrl(scope.scope, "img/logo.png")`. Single-file previews and downloads
+keep using `filePreview` / `exportProject`.
 
 For the route table and DTO ownership, see
 [`packages/open-design/CONTRACT.md`](../packages/open-design/CONTRACT.md) and

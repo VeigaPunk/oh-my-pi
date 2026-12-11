@@ -1,7 +1,12 @@
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { createOpenDesignRouter, OPEN_DESIGN_PREFIX, OpenDesignClient } from "@oh-my-pi/open-design";
+import {
+	createOpenDesignRouter,
+	isPreviewScopePath,
+	OPEN_DESIGN_PREFIX,
+	OpenDesignClient,
+} from "@oh-my-pi/open-design";
 import { isEnoent, logger } from "@oh-my-pi/pi-utils";
 import { $, type Server } from "bun";
 import {
@@ -524,6 +529,9 @@ function denyOpenDesign(req: Request, url: URL, server: Server<undefined>): Resp
 	if (!client || !isLoopbackAddress(client.address)) {
 		return new Response("Open Design is available to local clients only", { status: 403 });
 	}
+	// A preview file under a live scope is a sandboxed iframe navigation: it carries no Origin and no
+	// header of any kind, so the unguessable scope is what authorizes it. Loopback still applies.
+	if ((req.method === "GET" || req.method === "HEAD") && isPreviewScopePath(url.pathname)) return null;
 	if (req.headers.get("sec-fetch-site")?.trim().toLowerCase() === "cross-site") {
 		return new Response("Cross-site Open Design requests are not allowed", { status: 403 });
 	}

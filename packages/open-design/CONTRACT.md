@@ -50,9 +50,31 @@ auth/CSRF rule. The router refuses any path not in this table (no generic passth
 | critique | `POST /projects/:id/critique`, `GET /critique/conformance` | `/api/critique*` |
 | automations | `GET /routines`, `POST /routines/:id/run` | `/api/routines*` |
 | clip | `POST /clip` body `{ url, title, html?, selectionHtml?, screenshotPng?, target: { projectId? , newProjectName? , asBrand? } }` | brands extract-from-html or project create + upload |
+| preview scope | `POST /projects/:id/preview-scope` body `{ entry? }` → `{ scope, url, expiresAt }` | none (capability minted by the proxy) |
+| preview files | `GET /preview/:scope/*path` → one project file, read-only | `/api/projects/:id/raw/*` through the scope's project |
 
 Preview bodies (`…/preview`, export downloads) stream through unchanged with their content type; the
 surfaces render HTML previews only in `<iframe sandbox="allow-scripts">` without `allow-same-origin`.
+
+### Preview scopes (multi-file previews)
+
+A single-file preview cannot carry its sibling assets, and a sandboxed iframe sends no `Origin`, no
+`Authorization` and no other header. Multi-file previews therefore use a capability:
+
+- `POST /projects/:id/preview-scope` is a write (it goes through the host's `authorizeWrite`, the relay's
+  paired-extension bearer, and the stats action header like every other write). It mints
+  `{ scope, url, expiresAt }`: `scope` is 32 random bytes as base64url, bound to that one project, valid for
+  30 minutes, minted in the router's memory (256 live scopes, LRU eviction), and `url` addresses the entry
+  file (`{ entry }`, default `index.html`) as `<prefix>/preview/<scope>/<entry>`.
+- `GET /preview/:scope/*path` is read-only and exempt from the host's bearer/`Origin`/CSRF rules — the
+  unguessable scope is the authorization — but never from loopback binding. It serves the scope's project
+  file at the project-relative path from the daemon's raw file route, preserving content type, with
+  `Content-Security-Policy: sandbox allow-scripts` on HTML/SVG, `X-Content-Type-Options: nosniff`,
+  `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. Unknown, expired or malformed scopes and
+  any unsafe path answer a bare `404` that confirms nothing.
+- Browser code mints with `createOpenDesignBrowserClient().createPreviewScope(projectId, entry?)` and uses
+  the returned `url` (or `previewScopeUrl(scope, path)`) as the iframe `src`. The agent tool keeps
+  thumbnails and exports; it does not mint scopes.
 
 DTO field names follow the OD daemon responses at the pinned commit; `contract.ts` cites the OD source
 path for each DTO.
