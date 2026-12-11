@@ -34,6 +34,7 @@ import type {
 	HiddenFrame,
 	OverlayAction,
 	OverlayInput,
+	OpenDesignPanelLink,
 	PanelCall,
 	PanelCollabHost,
 	PanelInstall,
@@ -55,8 +56,11 @@ import {
 	isHiddenFrame,
 	isOlderOmpVersion,
 	isOmpVersion,
+	isRelayExtensionId,
 	isTabWideSwitch,
 	OVERLAY_PROTOCOL_VERSION,
+	relayExtensionIdFromOrigin,
+	relayExtensionOrigin,
 	TAB_WIDE_SWITCHES,
 } from "./protocol";
 
@@ -182,6 +186,26 @@ export type RelayBridgeExtensionUpdater = (extensionId: string) => Promise<boole
  * A connected extension running another stamp is reloaded into these files once it is idle.
  */
 export type RelayBridgeInstalledStamp = (extensionId: string) => Promise<RelayExtensionStamp | null>;
+
+/**
+ * The Open Design proxy mounted beside this relay. Panel calls mint a random bearer for the calling extension's live
+ * socket; the HTTP side validates it against this bridge, so it dies with the socket.
+ */
+export interface RelayBridgeOpenDesign {
+	/** The proxy prefix (`http://127.0.0.1:<port>/api/open-design`), read per mint: the port settles after `Bun.serve`. */
+	baseUrl(): string;
+	/** Extension ids a direct websocket link must be a registered install of; native in-process links are trusted. */
+	registeredExtensionIds(): Promise<readonly string[]>;
+	/** Whether `socket` is the relay server's own `/ext` websocket, not a trusted native in-process link. */
+	isDirectSocket(socket: RelaySocket): boolean;
+}
+
+/** Verdict on an HTTP request for the mounted Open Design proxy. */
+export interface OpenDesignAccess {
+	state: "ok" | "unauthorized" | "forbidden";
+	/** The extension origin a response may echo in CORS headers; null when the request cannot have one. */
+	origin: string | null;
+}
 
 /** A connected extension browser instance; one per browser/profile. */
 interface ExtInstance {
@@ -618,6 +642,12 @@ export class RelayBridge {
 	#keepingFrontUntil = 0;
 	/** What side-panel calls read. */
 	#panelSources: RelayBridgePanelSources;
+	/** The mounted Open Design proxy, or null when this relay serves none. */
+	#openDesign: RelayBridgeOpenDesign | null;
+	/** Bearer → the extension socket and id it was minted for. */
+	readonly #openDesignTokens = new Map<string, { socket: RelaySocket; extensionId: string }>();
+	/** Socket → its bearer, shared by every call on the socket until it goes away. */
+	readonly #openDesignTokenFor = new Map<RelaySocket, string>();
 
 	constructor(
 		opts: {
@@ -630,6 +660,8 @@ export class RelayBridge {
 			installedStamp?: RelayBridgeInstalledStamp;
 			/** What side-panel calls read; this machine's registries when absent. */
 			panelSources?: RelayBridgePanelSources;
+			/** Enables the side panel's Open Design link; absent, `openDesign` calls are refused. */
+			openDesign?: RelayBridgeOpenDesign;
 		} = {},
 	) {
 		this.#log = opts.log ?? (() => {});
@@ -637,6 +669,7 @@ export class RelayBridge {
 		this.#updateExtension = opts.updateExtension ?? null;
 		this.#installedStamp = opts.installedStamp ?? null;
 		this.#panelSources = opts.panelSources ?? LOCAL_PANEL_SOURCES;
+		this.#openDesign = opts.openDesign ?? null;
 	}
 
 	/** True once an extension has completed its hello handshake, and the relay is not rewriting its files. */
@@ -786,6 +819,7 @@ export class RelayBridge {
 	}
 
 	extClosed(socket: RelaySocket): void {
+		this.#revokeOpenDesignLink(socket);
 		this.#socketExtensionId.delete(socket);
 		const instanceId = this.#socketInstance.get(socket);
 		if (instanceId === undefined) return;
@@ -890,6 +924,98 @@ export class RelayBridge {
 		}
 	}
 
+	/**
+	 * The calling extension's Open Design link: a random bearer bound to this live socket and the extension id its
+	 * upgrade (or native host) named. Every call on the socket shares it until the socket goes away. A direct
+	 * websocket must be a registered omp install; a native in-process link is trusted.
+	 */
+	async #openDesignLink(socket: RelaySocket): Promise<OpenDesignPanelLink> {
+		const openDesign = this.#openDesign;
+		if (!openDesign) throw new Error("Open Design is not mounted on this relay");
+		const instanceId = this.#socketInstance.get(socket);
+		const inst = instanceId === undefined ? undefined : this.#instances.get(instanceId);
+		if (instanceId === undefined || !inst || inst.socket !== socket || !inst.info)
+			throw new Error("Open Design link requires a paired extension after its hello");
+		const extensionId = this.#socketExtensionId.get(socket) ?? inst.extensionId;
+		if (!extensionId || !isRelayExtensionId(extensionId))
+			throw new Error("Open Design link requires the extension's id");
+		if (openDesign.isDirectSocket(socket)) {
+			const registered = await openDesign.registeredExtensionIds();
+			if (!registered.includes(extensionId))
+				throw new Error("Open Design is available to the omp relay extension only");
+			// The registry read awaited: the socket may have been replaced meanwhile, and a token for it would outlive
+			// the pairing it was minted against.
+			if (!this.#openDesignSocketLive(socket))
+				throw new Error("Open Design link requires a paired extension after its hello");
+		}
+		const existing = this.#openDesignTokenFor.get(socket);
+		if (existing !== undefined) {
+			const binding = this.#openDesignTokens.get(existing);
+			if (binding?.extensionId === extensionId) return { baseUrl: openDesign.baseUrl(), token: existing };
+			this.#openDesignTokens.delete(existing);
+			this.#openDesignTokenFor.delete(socket);
+		}
+		const token = crypto.randomUUID();
+		this.#openDesignTokenFor.set(socket, token);
+		this.#openDesignTokens.set(token, { socket, extensionId });
+		return { baseUrl: openDesign.baseUrl(), token };
+	}
+
+	/**
+	 * The origin a CORS preflight may echo: `origin` exactly names an extension paired on a live socket (and, for a
+	 * direct websocket, a registered install). Null for anything else.
+	 */
+	async openDesignCorsOrigin(origin: string | null): Promise<string | null> {
+		const extensionId = relayExtensionIdFromOrigin(origin);
+		const openDesign = this.#openDesign;
+		if (extensionId === null || origin === null || openDesign === null) return null;
+		for (const inst of this.#instances.values()) {
+			if (!inst.socket || !inst.info || inst.extensionId !== extensionId) continue;
+			if (openDesign.isDirectSocket(inst.socket)) {
+				// A registry that cannot be read fails closed: no preflight, so no proxy request.
+				let registered: readonly string[];
+				try {
+					registered = await openDesign.registeredExtensionIds();
+				} catch {
+					return null;
+				}
+				if (!registered.includes(extensionId)) return null;
+			}
+			return origin;
+		}
+		return null;
+	}
+
+	/**
+	 * Whether `req` carries the bearer of a live paired extension socket and, when it sends `Origin`, exactly that
+	 * extension's origin. A missing or stale bearer is `unauthorized`; a foreign origin is `forbidden`.
+	 */
+	openDesignAccess(req: Request): OpenDesignAccess {
+		const header = req.headers.get("authorization")?.trim();
+		const match = header?.match(/^Bearer\s+([A-Za-z0-9_-]+)$/i);
+		const binding = match ? this.#openDesignTokens.get(match[1]!) : undefined;
+		if (!binding || !this.#openDesignSocketLive(binding.socket)) return { state: "unauthorized", origin: null };
+		const origin = req.headers.get("origin");
+		if (origin !== null && origin !== relayExtensionOrigin(binding.extensionId))
+			return { state: "forbidden", origin: null };
+		return { state: "ok", origin };
+	}
+
+	/** Whether the socket is still the live link of a paired extension instance. */
+	#openDesignSocketLive(socket: RelaySocket): boolean {
+		const instanceId = this.#socketInstance.get(socket);
+		const inst = instanceId === undefined ? undefined : this.#instances.get(instanceId);
+		return inst !== undefined && inst.socket === socket && inst.info !== null;
+	}
+
+	/** Drop the socket's Open Design bearer, if any; the socket is going away or being replaced. */
+	#revokeOpenDesignLink(socket: RelaySocket): void {
+		const token = this.#openDesignTokenFor.get(socket);
+		if (token === undefined) return;
+		this.#openDesignTokenFor.delete(socket);
+		this.#openDesignTokens.delete(token);
+	}
+
 	/** Answer a side-panel call on the socket that made it; a failure answers with its message. */
 	async #answerCall(socket: RelaySocket, id: number, call: PanelCall): Promise<void> {
 		let reply: RelayToExtMessage;
@@ -898,7 +1024,7 @@ export class RelayBridge {
 				t: "callResult",
 				id,
 				ok: true,
-				result: await this.#runCall(call),
+				result: await this.#runCall(call, socket),
 			};
 		} catch (err) {
 			reply = {
@@ -911,7 +1037,10 @@ export class RelayBridge {
 		socket.send(JSON.stringify(reply));
 	}
 
-	async #runCall(call: PanelCall): Promise<PanelCollabHost[] | { url: string } | PanelInstall[] | PanelPastSession[]> {
+	async #runCall(
+		call: PanelCall,
+		socket: RelaySocket,
+	): Promise<PanelCollabHost[] | { url: string } | PanelInstall[] | PanelPastSession[] | OpenDesignPanelLink> {
 		switch (call?.op) {
 			case "collabHosts":
 				return (await this.#panelSources.listHosts()).map(panelCollabHost);
@@ -924,6 +1053,8 @@ export class RelayBridge {
 				if (!Array.isArray(call.cwds) || !call.cwds.every(cwd => typeof cwd === "string"))
 					throw new Error("pastSessions requires the cwds to list");
 				return await this.#panelSources.pastSessions(call.cwds);
+			case "openDesign":
+				return await this.#openDesignLink(socket);
 			default:
 				throw new Error(`unknown panel call ${JSON.stringify(call)}`);
 		}
@@ -957,6 +1088,7 @@ export class RelayBridge {
 				if (tab.instanceId === instanceId) this.#resetRuntime(tab);
 			}
 			this.#rejectPendingExtensionRpcs(instanceId, new ExtensionReplacedError());
+			this.#revokeOpenDesignLink(inst.socket);
 			this.#socketInstance.delete(inst.socket);
 			inst.socket.close();
 		}

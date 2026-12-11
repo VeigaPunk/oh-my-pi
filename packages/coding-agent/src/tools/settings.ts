@@ -1212,6 +1212,32 @@ export const cfgGitlabEnabled = register({
 	},
 });
 
+export const cfgOpenDesignEnabled = register({
+	id: "openDesign.enabled",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "tools",
+		group: "Available Tools",
+		label: "Open Design",
+		description:
+			"Enable the open_design tool (status, projects, runs, exports, deploys, design systems, skills, plugins, templates, brands, live artifacts, media, imports, critique, automations, and clip against the Open Design daemon). Operator-controlled: a project settings layer cannot enable it",
+	},
+});
+
+export const cfgOpenDesignDaemonUrl = register({
+	id: "openDesign.daemonUrl",
+	type: "string",
+	default: "",
+	ui: {
+		tab: "tools",
+		group: "Available Tools",
+		label: "Daemon URL",
+		description:
+			"Open Design daemon base URL; empty falls back to OD_DAEMON_URL, then http://127.0.0.1:7456. Only the operator's global, --config, and runtime layers are honored, never a project layer",
+	},
+});
+
 export const cfgGithubCacheEnabled = register({
 	id: "github.cache.enabled",
 	type: "boolean",
@@ -1571,6 +1597,7 @@ export const cfgBuiltinToolGates = combine({
 	grep: cfgGrepEnabled,
 	launch: cfgLaunchEnabled,
 	lsp: cfgLspEnabled,
+	openDesign: cfgOpenDesignEnabled,
 	security: cfgSecurityEnabled,
 	taskMaxRecursionDepth: cfgTaskMaxRecursionDepth,
 	todo: cfgTodoEnabled,

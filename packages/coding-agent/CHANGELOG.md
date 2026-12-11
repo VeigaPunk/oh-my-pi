@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added the `open_design` agent tool for a local Open Design daemon: projects, runs, previews, exports, deploys, design systems, skills, plugins, templates, brands, live artifacts, media tasks, imports, critique, automations, and clips. It is disabled by default behind `openDesign.enabled`; `openDesign.daemonUrl`, `OD_DAEMON_URL`, and `OD_API_TOKEN` configure the daemon.
+- Added `omp open-design` for the same Open Design actions from the terminal, with kebab-case actions and `run`, `get-run`, and `export` aliases.
+
 ## [19.5.1] - 2026-12-11
 
 ### Added

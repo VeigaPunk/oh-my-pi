@@ -1,0 +1,376 @@
+/**
+ * Router for the Open Design proxy.
+ *
+ * One instance is mounted per web surface under {@link OPEN_DESIGN_PREFIX}. The
+ * router answers only the exact paths and methods in {@link OPEN_DESIGN_ROUTES}:
+ * anything off-prefix returns `null` (let the host server route it), unknown
+ * paths return `404`, wrong methods return `405`.
+ *
+ * Security properties:
+ * - Writes (`POST`/`DELETE`) are denied unless the host supplies `authorizeWrite`,
+ *   which runs before any body is read. Reads are open to the host surface.
+ * - Inbound headers (cookies, authorization, origin, range) are never forwarded;
+ *   the daemon client owns its token and connection settings.
+ * - Daemon responses keep only `Content-Type` and `Content-Disposition`, plus
+ *   `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. HTML/SVG
+ *   previews and exports also get `Content-Security-Policy: sandbox allow-scripts`.
+ * - Errors are `{ error: { code, message } }` with bearer tokens redacted; raw
+ *   daemon error bodies are never reflected.
+ */
+
+import type { OpenDesignAction, OpenDesignErrorCode, OpenDesignMethod, OpenDesignRoute } from "./contract";
+import { OPEN_DESIGN_PREFIX, OPEN_DESIGN_ROUTES } from "./contract";
+import { OpenDesignClient, OpenDesignError, type OpenDesignRequest } from "./client";
+
+/** JSON request bodies are capped at 16 MiB. */
+const JSON_BODY_LIMIT = 16 * 1024 * 1024;
+/** Claude Design ZIP uploads are capped at 100 MiB. */
+const ZIP_BODY_LIMIT = 100 * 1024 * 1024;
+
+/** Actions that may return executable markup; they always get the sandbox CSP. */
+const PREVIEW_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
+	filePreview: true,
+	skillExample: true,
+	designSystemPreview: true,
+	designSystemShowcase: true,
+	liveArtifactPreview: true,
+};
+
+/**
+ * Static daemon routes that share a shape with a parameterized proxy route and
+ * must not be reachable by treating the literal segment as an id.
+ */
+const RESERVED_PARAM_VALUES: Record<string, true> = {
+	"plugin:events": true,
+	"plugin:stats": true,
+	"run:active-count": true,
+};
+
+const JSON_CONTENT_TYPES: Record<string, true> = {
+	"application/json": true,
+	"text/json": true,
+	"text/plain": true,
+};
+
+const ZIP_CONTENT_TYPES: Record<string, true> = {
+	"application/zip": true,
+	"application/x-zip": true,
+	"application/x-zip-compressed": true,
+	"application/octet-stream": true,
+	"binary/octet-stream": true,
+};
+
+interface CompiledRoute {
+	readonly action: OpenDesignAction;
+	readonly method: OpenDesignMethod;
+	readonly segments: readonly string[];
+	readonly literal: boolean;
+}
+
+const COMPILED_ROUTES: readonly CompiledRoute[] = (
+	Object.entries(OPEN_DESIGN_ROUTES) as Array<[OpenDesignAction, OpenDesignRoute]>
+).map(([action, route]) => {
+	const segments = route.path.split("/").slice(1);
+	return {
+		action,
+		method: route.method,
+		segments,
+		literal: segments.every(segment => !segment.startsWith(":")),
+	};
+});
+
+export interface OpenDesignRouterOptions {
+	/** Client used for daemon calls. A default {@link OpenDesignClient} is created when omitted. */
+	client?: OpenDesignClient;
+	/**
+	 * Host-server authorization/CSRF gate for `POST` and `DELETE` routes. It runs
+	 * before the request body is read. Omitting it denies every write.
+	 */
+	authorizeWrite?: (request: Request) => boolean | Promise<boolean>;
+}
+
+/** Returns a response for requests under the Open Design prefix, `null` otherwise. */
+export type OpenDesignRouter = (request: Request) => Promise<Response | null>;
+
+export function createOpenDesignRouter(options: OpenDesignRouterOptions = {}): OpenDesignRouter {
+	const client = options.client ?? new OpenDesignClient();
+
+	return async (request: Request): Promise<Response | null> => {
+		const url = new URL(request.url, "http://open-design.invalid");
+		const pathname = url.pathname;
+		if (pathname !== OPEN_DESIGN_PREFIX && !pathname.startsWith(`${OPEN_DESIGN_PREFIX}/`)) return null;
+
+		try {
+			const segments = parsePath(pathname);
+			const matches = segments ? matchRoutes(segments) : [];
+			if (matches.length === 0 || isReservedStaticRoute(matches)) {
+				return errorResponse(404, "NOT_FOUND", "Unknown Open Design route");
+			}
+
+			const method = request.method.toUpperCase();
+			const candidates = matches.filter(match => match.route.method === method);
+			if (candidates.length === 0) {
+				const allow = [...new Set(matches.map(match => match.route.method))].sort().join(", ");
+				return errorResponse(405, "BAD_REQUEST", "Method not allowed", { allow });
+			}
+
+			const { route, params } = candidates[0]!;
+			if (route.method === "POST" || route.method === "DELETE") {
+				let authorized = false;
+				if (options.authorizeWrite) {
+					try {
+						authorized = (await options.authorizeWrite(request)) === true;
+					} catch {
+						authorized = false;
+					}
+				}
+				if (!authorized) {
+					return errorResponse(403, "FORBIDDEN", "Open Design writes require host authorization");
+				}
+			}
+
+			const requestOptions = await buildRequestOptions(request, url, route, params);
+			return finalizeResponse(await client.execute(route.action, requestOptions), route.action);
+		} catch (error) {
+			return errorResponseFrom(error);
+		}
+	};
+}
+
+/**
+ * Splits the post-prefix path into decoded segments. Decoding happens once per
+ * raw segment, so an encoded separator such as `nested%2Findex.html` becomes a
+ * nested `:name` value. Traversal pieces, backslashes, NUL and double encoding
+ * are refused everywhere.
+ */
+function parsePath(pathname: string): string[] | null {
+	const relative = pathname.slice(OPEN_DESIGN_PREFIX.length);
+	if (!relative.startsWith("/")) return null;
+	const segments: string[] = [];
+	for (const raw of relative.slice(1).split("/")) {
+		if (raw === "") return null;
+		let decoded = "";
+		try {
+			decoded = decodeURIComponent(raw);
+		} catch {
+			// Rejected below as an empty segment.
+		}
+		if (
+			decoded === "" ||
+			decoded.includes("\0") ||
+			decoded.includes("\\") ||
+			/%[0-9a-f]{2}/i.test(decoded) ||
+			decoded.split("/").some(piece => piece === "" || piece === "." || piece === "..")
+		) {
+			throw new OpenDesignError("BAD_REQUEST", "Invalid path segment", 400);
+		}
+		segments.push(decoded);
+	}
+	return segments;
+}
+
+interface PathMatch {
+	readonly route: CompiledRoute;
+	readonly params: Readonly<Record<string, string>>;
+}
+
+function matchRoutes(segments: readonly string[]): PathMatch[] {
+	const matches: PathMatch[] = [];
+	for (const route of COMPILED_ROUTES) {
+		const params = matchSegments(route, segments);
+		if (params) matches.push({ route, params });
+	}
+	// A literal route beats a parameterized reading of the same path even when
+	// only the parameterized route supports the method.
+	const literal = matches.filter(match => match.route.literal);
+	return literal.length > 0 ? literal : matches;
+}
+
+function matchSegments(route: CompiledRoute, segments: readonly string[]): Record<string, string> | null {
+	if (route.segments.length !== segments.length) return null;
+	const params: Record<string, string> = {};
+	for (let index = 0; index < route.segments.length; index++) {
+		const pattern = route.segments[index];
+		const value = segments[index];
+		if (pattern === undefined || value === undefined) return null;
+		if (!pattern.startsWith(":")) {
+			if (pattern !== value) return null;
+			continue;
+		}
+		const key = pattern.slice(1);
+		// Encoded separators are valid only for the file-preview `:name`.
+		if (key !== "name" && value.includes("/")) {
+			throw new OpenDesignError("BAD_REQUEST", "Invalid path segment", 400);
+		}
+		params[key] = value;
+	}
+	return params;
+}
+
+function isReservedStaticRoute(matches: readonly PathMatch[]): boolean {
+	for (const { route, params } of matches) {
+		for (const value of Object.values(params)) {
+			// Express-style daemon routes match case-insensitively.
+			if (RESERVED_PARAM_VALUES[`${route.action}:${value.toLowerCase()}`] === true) return true;
+		}
+	}
+	return false;
+}
+
+async function buildRequestOptions(
+	request: Request,
+	url: URL,
+	route: CompiledRoute,
+	params: Readonly<Record<string, string>>,
+): Promise<OpenDesignRequest> {
+	const options: OpenDesignRequest = { signal: request.signal };
+	const id = params.id;
+	if (id !== undefined) options.id = id;
+	const name = params.name;
+	if (name !== undefined) options.name = name;
+
+	const query: Record<string, string> = {};
+	url.searchParams.forEach((value, key) => {
+		query[key] = value;
+	});
+	if (Object.keys(query).length > 0) options.query = query;
+
+	const lastEventId = request.headers.get("last-event-id");
+	if (lastEventId) options.lastEventId = lastEventId;
+
+	if (route.method !== "POST") return options;
+	const body = route.action === "importClaudeDesign" ? await readZipBody(request) : await readJsonBody(request);
+	if (body !== undefined) options.body = body;
+	return options;
+}
+
+async function readJsonBody(request: Request): Promise<unknown> {
+	const bytes = await readBody(request, JSON_BODY_LIMIT);
+	if (bytes.byteLength === 0) return undefined;
+
+	const contentType = (request.headers.get("content-type") ?? "").toLowerCase().split(";", 1)[0]?.trim() ?? "";
+	if (contentType !== "" && JSON_CONTENT_TYPES[contentType] !== true && !contentType.endsWith("+json")) {
+		throw new OpenDesignError("BAD_REQUEST", "Expected a JSON request body", 415);
+	}
+
+	let text: string;
+	try {
+		text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+	} catch {
+		throw new OpenDesignError("BAD_REQUEST", "Request body is not valid UTF-8", 400);
+	}
+	try {
+		return JSON.parse(text) as unknown;
+	} catch {
+		throw new OpenDesignError("BAD_REQUEST", "Invalid JSON request body", 400);
+	}
+}
+
+async function readZipBody(request: Request): Promise<Blob> {
+	const contentType = (request.headers.get("content-type") ?? "").toLowerCase().split(";", 1)[0]?.trim() ?? "";
+	if (contentType !== "" && ZIP_CONTENT_TYPES[contentType] !== true) {
+		throw new OpenDesignError("BAD_REQUEST", "Expected a ZIP request body", 415);
+	}
+	const bytes = await readBody(request, ZIP_BODY_LIMIT);
+	if (bytes.byteLength === 0) {
+		throw new OpenDesignError("BAD_REQUEST", "Claude Design ZIP file required", 400);
+	}
+	return new File([bytes], "claude-design.zip", { type: "application/zip" });
+}
+
+/** Reads a request body with a hard byte cap; `Content-Length` is checked first. */
+async function readBody(request: Request, limit: number): Promise<Uint8Array> {
+	const declared = request.headers.get("content-length");
+	const declaredLength = declared === null ? Number.NaN : Number(declared);
+	if (Number.isFinite(declaredLength) && declaredLength > limit) {
+		throw new OpenDesignError("BAD_REQUEST", `Request body exceeds ${Math.round(limit / 1024 / 1024)} MiB`, 413);
+	}
+
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	if (request.body) {
+		for await (const chunk of request.body) {
+			total += chunk.byteLength;
+			if (total > limit) {
+				throw new OpenDesignError(
+					"BAD_REQUEST",
+					`Request body exceeds ${Math.round(limit / 1024 / 1024)} MiB`,
+					413,
+				);
+			}
+			chunks.push(chunk);
+		}
+	}
+
+	const bytes = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return bytes;
+}
+
+/**
+ * Re-emits a daemon response with an allowlisted header set. Status and body
+ * stream are preserved; the client has already turned redirects and non-ok
+ * statuses into typed errors.
+ */
+function finalizeResponse(response: Response, action: OpenDesignAction): Response {
+	const headers = new Headers();
+	const contentType = response.headers.get("content-type");
+	if (contentType) headers.set("content-type", contentType);
+	const contentDisposition = response.headers.get("content-disposition");
+	if (contentDisposition) headers.set("content-disposition", contentDisposition);
+	headers.set("cache-control", "no-store");
+	headers.set("x-content-type-options", "nosniff");
+	const renderable =
+		contentType !== null &&
+		(contentType.startsWith("text/html") ||
+			contentType.startsWith("application/xhtml+xml") ||
+			contentType.startsWith("image/svg+xml"));
+	if (PREVIEW_ACTIONS[action] === true || renderable) {
+		headers.set("content-security-policy", "sandbox allow-scripts");
+	}
+	const body = response.status === 204 || response.status === 205 || response.status === 304 ? null : response.body;
+	return new Response(body, { status: response.status, headers });
+}
+
+function errorResponseFrom(error: unknown): Response {
+	if (error instanceof OpenDesignError) {
+		const status = error.status >= 400 && error.status <= 599 ? error.status : 502;
+		return errorResponse(status, error.code, error.message);
+	}
+	const name = (error as { name?: unknown } | null)?.name;
+	if (name === "AbortError" || name === "TimeoutError") {
+		return errorResponse(408, "TIMEOUT", "Open Design request was aborted");
+	}
+	return errorResponse(502, "DAEMON_ERROR", "Open Design proxy request failed");
+}
+
+function errorResponse(
+	status: number,
+	code: OpenDesignErrorCode,
+	message: string,
+	extraHeaders?: Record<string, string>,
+): Response {
+	const headers = new Headers({
+		"cache-control": "no-store",
+		"content-type": "application/json; charset=utf-8",
+		"x-content-type-options": "nosniff",
+	});
+	if (extraHeaders) {
+		for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
+	}
+	return new Response(JSON.stringify({ error: { code, message: sanitizeMessage(message) } }), { status, headers });
+}
+
+/** Caps user-facing error text and redacts bearer tokens. */
+function sanitizeMessage(message: string): string {
+	const cleaned = message
+		.replace(/[\u0000-\u001f\u007f]+/g, " ")
+		.replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
+		.trim();
+	if (cleaned.length === 0) return "Open Design request failed";
+	return cleaned.length > 300 ? `${cleaned.slice(0, 297)}...` : cleaned;
+}

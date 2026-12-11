@@ -122,6 +122,11 @@ export const joinHelp = { description: "Join a shared collab session (same as /j
 
 export const modelsHelp = { description: "List, search, and refresh available models" } satisfies CommandMetadata;
 
+export const openDesignHelp = {
+	description:
+		"Drive a local Open Design daemon directly (independent of the open_design tool setting): status, projects, runs, exports, deploys, design systems, skills, plugins, templates, brands, live artifacts, media, imports, critique, automations, and clip",
+} satisfies CommandMetadata;
+
 export const pluginHelp = { description: "Manage plugins (install, uninstall, list, etc.)" } satisfies CommandMetadata;
 
 /** Help shared by the command registry and `omp mv --help`. */

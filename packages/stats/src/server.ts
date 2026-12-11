@@ -1,6 +1,7 @@
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { createOpenDesignRouter, OPEN_DESIGN_PREFIX, OpenDesignClient } from "@oh-my-pi/open-design";
 import { isEnoent, logger } from "@oh-my-pi/pi-utils";
 import { $, type Server } from "bun";
 import {
@@ -502,8 +503,55 @@ function readAllowedHosts(bindHostname: string): AllowedHosts {
 	return allowed;
 }
 
-function createDashboardServer(port: number, hostname: string): Server<undefined> {
+/** Loopback IPv4 peer, as Bun reports it (dual-stack sockets add the `::ffff:` prefix). */
+const IPV4_LOOPBACK = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+
+function isLoopbackAddress(address: string): boolean {
+	const normalized = address.trim().toLowerCase();
+	if (normalized === "::1") return true;
+	const ipv4 = normalized.startsWith("::ffff:") ? normalized.slice("::ffff:".length) : normalized;
+	return IPV4_LOOPBACK.test(ipv4);
+}
+
+/**
+ * Open Design access rule for one request. The proxy is local-only, so the socket peer (never a header) must be
+ * loopback; the dashboard itself may still be bound to a network address. A cross-site browser request is refused
+ * outright. Reads may omit `Origin` but never carry a foreign one; the router's `authorizeWrite` requires the exact
+ * origin on writes.
+ */
+function denyOpenDesign(req: Request, url: URL, server: Server<undefined>): Response | null {
+	const client = server.requestIP(req);
+	if (!client || !isLoopbackAddress(client.address)) {
+		return new Response("Open Design is available to local clients only", { status: 403 });
+	}
+	if (req.headers.get("sec-fetch-site")?.trim().toLowerCase() === "cross-site") {
+		return new Response("Cross-site Open Design requests are not allowed", { status: 403 });
+	}
+	const origin = req.headers.get("origin");
+	if (origin !== null && origin !== url.origin) {
+		return new Response("Open Design requests must come from the dashboard's own origin", { status: 403 });
+	}
+	return null;
+}
+
+/** Copy a response, stamping the identity headers every dashboard response carries (streams included). */
+function withDashboardHeaders(response: Response, dashboardHeaders: Record<string, string>): Response {
+	const headers = new Headers(response.headers);
+	for (const key in dashboardHeaders) headers.set(key, dashboardHeaders[key]);
+	return new Response(response.body, { status: response.status, headers });
+}
+
+function createDashboardServer(port: number, hostname: string, openDesignDaemonUrl?: string): Server<undefined> {
 	const allowedHosts = readAllowedHosts(hostname);
+	// Writes go through the router's own authorization hook; reads are served by the router directly. The mount
+	// only ever runs after {@link denyOpenDesign}, so the hook backstops the same exact-origin rule and adds the
+	// dashboard's own action-header rule, which a cross-site form cannot set. An explicit daemon URL (the
+	// operator's setting) wins over the client's own env/default discovery.
+	const openDesign = createOpenDesignRouter({
+		client: openDesignDaemonUrl ? new OpenDesignClient({ daemonUrl: openDesignDaemonUrl }) : undefined,
+		authorizeWrite: req =>
+			req.headers.get("origin") === new URL(req.url).origin && req.headers.get(STATS_ACTION_HEADER) === "1",
+	});
 	const server = Bun.serve({
 		port,
 		hostname,
@@ -518,6 +566,7 @@ function createDashboardServer(port: number, hostname: string): Server<undefined
 				);
 			}
 			const path = url.pathname;
+			const openDesignPath = path === OPEN_DESIGN_PREFIX || path.startsWith(`${OPEN_DESIGN_PREFIX}/`);
 
 			// The identity header lets another omp session's reuse probe positively
 			// recognize this dashboard without allowing cross-origin API reads.
@@ -525,6 +574,14 @@ function createDashboardServer(port: number, hostname: string): Server<undefined
 				[STATS_DASHBOARD_HEADER]: STATS_DASHBOARD_SECURITY_VERSION,
 				[STATS_DASHBOARD_HOSTNAME_HEADER]: hostname,
 			};
+
+			if (openDesignPath) {
+				const denied = denyOpenDesign(req, url, server);
+				if (denied) return withDashboardHeaders(denied, dashboardHeaders);
+				// Every proxy route is a daemon round trip; runs and exports stream, and builds can outlast the idle
+				// timeout, which otherwise counts a pending handler as idle.
+				server.timeout(req, 0);
+			}
 
 			if (req.method === "OPTIONS") {
 				return new Response(null, { headers: dashboardHeaders });
@@ -541,22 +598,16 @@ function createDashboardServer(port: number, hostname: string): Server<undefined
 			try {
 				let response: Response;
 
-				if (path.startsWith("/api/")) {
+				if (openDesignPath) {
+					response = (await openDesign(req)) ?? new Response("Not Found", { status: 404 });
+				} else if (path.startsWith("/api/")) {
 					response = await handleApi(req);
 				} else {
 					response = await handleStatic(path);
 				}
 
 				// Add the dashboard identity header to all responses.
-				const headers = new Headers(response.headers);
-				for (const key in dashboardHeaders) {
-					headers.set(key, dashboardHeaders[key]);
-				}
-
-				return new Response(response.body, {
-					status: response.status,
-					headers,
-				});
+				return withDashboardHeaders(response, dashboardHeaders);
 			} catch (error) {
 				logger.error("Stats dashboard request failed", { path, error: String(error) });
 				return Response.json(
@@ -641,6 +692,8 @@ let liveServers = 0;
 export interface StartServerOptions {
 	/** Host judge for the Frustration dashboard's judge runs; replaces any previously registered one. */
 	judge?: StatsJudgeProvider;
+	/** Open Design daemon base URL; unset keeps the client's own discovery (env, then the local daemon). */
+	openDesignDaemonUrl?: string;
 }
 
 /**
@@ -689,23 +742,23 @@ export async function startServer(
 
 	let claim = await prepareStatsPort(port, hostname);
 	if (claim === "bind") {
-		const server = bindDashboardServer(port, hostname);
+		const server = bindDashboardServer(port, hostname, options.openDesignDaemonUrl);
 		if (server) return register(server);
 		claim = await recoverStatsPort(port, hostname);
 	}
 	if (claim === "reuse") return { hostname, port, reused: true, stop: () => {} };
 	if (claim === "bind") {
-		const server = bindDashboardServer(port, hostname);
+		const server = bindDashboardServer(port, hostname, options.openDesignDaemonUrl);
 		if (server) return register(server);
 	}
 	logger.warn("Stats dashboard port is held by another process; serving on an ephemeral port", { hostname, port });
-	return register(createDashboardServer(0, hostname));
+	return register(createDashboardServer(0, hostname, options.openDesignDaemonUrl));
 }
 
 /** {@link createDashboardServer}, or null when the port is already in use. */
-function bindDashboardServer(port: number, hostname: string): Server<undefined> | null {
+function bindDashboardServer(port: number, hostname: string, openDesignDaemonUrl?: string): Server<undefined> | null {
 	try {
-		return createDashboardServer(port, hostname);
+		return createDashboardServer(port, hostname, openDesignDaemonUrl);
 	} catch (error) {
 		if (error instanceof Error && "code" in error && error.code === "EADDRINUSE") return null;
 		throw error;
