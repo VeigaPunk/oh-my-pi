@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed the Open Design page failing every change with "writes require host authorization" after `omp stats` restarted while the page stayed open; the page now renews its write token and retries the change once.
+
 ### Added
 
 - Added an Open Design page to `omp stats` (<kbd>G</kbd> <kbd>D</kbd>) for a local Open Design workspace: daemon status and setup steps, projects with sandboxed previews (HTML pages load their stylesheets, scripts and images), exports, deploys, duplicate, critique and delete, runs with a live event stream and cancel, the design system gallery with showcases and imports, skills, plugins (install, apply, uninstall), templates, brand extraction, live artifacts, media models, detected agents, routines, and Claude Design or folder imports.
