@@ -1,0 +1,210 @@
+/** OMP's media boundary. The daemon owns model capabilities, provider credentials and execution. */
+import { OpenDesignError } from "./client";
+import {
+	hasMediaConfirmation,
+	MEDIA_CONFIRMATION_REQUIRED,
+	MEDIA_FAILURE_NEXT_STEPS,
+	type ProjectMediaTaskError,
+	type ProjectMediaTaskFile,
+	type WaitMediaTaskRequest,
+	type WaitMediaTaskResponse,
+} from "./contract";
+import { isProjectRelativePath, isRecord } from "./validation";
+
+/** Aggregate bound across the primary and extra references. Individual models may accept fewer. */
+const MAX_REFERENCES = 16;
+const MAX_WAIT_MS = 25_000;
+const IMAGE_EXTENSION = /\.(?:png|jpe?g|gif|webp)$/i;
+
+/** The daemon trims and resolves these on its filesystem. Also reject drive letters and URI schemes. */
+function mediaPath(value: unknown): value is string {
+	return isProjectRelativePath(value) && value === value.trim() && !/^(?:~|[a-z][\w+.-]*(?::|%3a))/i.test(value);
+}
+
+function reference(value: unknown): value is string {
+	return mediaPath(value) && IMAGE_EXTENSION.test(value);
+}
+
+function invalid(message: string): never {
+	throw new OpenDesignError("BAD_REQUEST", message, 400);
+}
+
+/** Copy only a closed JSON shape. Never forward the confirmation or caller-controlled transport fields. */
+export function generationBody(value: unknown): Record<string, unknown> {
+	if (!isRecord(value) || !hasMediaConfirmation(value)) invalid(MEDIA_CONFIRMATION_REQUIRED);
+	const { confirm: _confirm, ...body } = value;
+	const { surface, model } = body;
+	if (surface !== "image" && surface !== "video" && surface !== "audio")
+		invalid("surface must be image, video or audio");
+	// Model ids can be namespaced paths, including models not in the static catalogue.
+	if (!isProjectRelativePath(model) || /\s|[?#]|:\/\/|^(?:~|[a-z]:|data:|file:|https?:)/i.test(model))
+		invalid("A media model id is required, not a URL or host path");
+	for (const [field, item] of Object.entries(body)) {
+		switch (field) {
+			case "surface":
+			case "model":
+				break;
+			case "prompt":
+			case "aspect":
+			case "quality":
+			case "resolution":
+			case "voice":
+			case "language":
+				if (typeof item !== "string") invalid(`${field} must be a string`);
+				break;
+			case "length":
+			case "duration":
+			case "promptInfluence":
+				if (!Number.isFinite(item)) invalid(`${field} must be a finite number`);
+				break;
+			case "loop":
+				if (typeof item !== "boolean") invalid("loop must be a boolean");
+				break;
+			case "audioKind":
+				if (item !== "music" && item !== "speech" && item !== "sfx")
+					invalid("audioKind must be music, speech or sfx");
+				break;
+			case "output":
+			case "compositionDir":
+				if (!mediaPath(item)) invalid(`${field} must be a project-relative path`);
+				break;
+			case "image":
+				if (!reference(item)) invalid("image must name a project PNG, JPEG, WebP or GIF");
+				break;
+			case "images":
+				if (!Array.isArray(item) || item.length + (body.image === undefined ? 0 : 1) > MAX_REFERENCES) {
+					invalid(`images must be an array with at most ${MAX_REFERENCES} references including image`);
+				}
+				// Materialize the validated strings; do not serialize an array's custom toJSON.
+				body.images = Array.from(item, path => {
+					if (!reference(path)) invalid("images must name project PNG, JPEG, WebP or GIF files");
+					return path;
+				});
+				break;
+			default:
+				invalid("Unsupported media generation field");
+		}
+	}
+	return body;
+}
+
+export function waitBody(value: unknown = {}): WaitMediaTaskRequest {
+	if (!isRecord(value) || Object.keys(value).some(key => key !== "since" && key !== "timeoutMs")) {
+		invalid("Media wait accepts only since and timeoutMs");
+	}
+	const { since = 0, timeoutMs = MAX_WAIT_MS } = value;
+	if (typeof since !== "number" || !Number.isSafeInteger(since) || since < 0)
+		invalid("since must be a non-negative integer");
+	if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs)) invalid("timeoutMs must be a finite number");
+	return { since, timeoutMs: Math.max(0, Math.min(MAX_WAIT_MS, timeoutMs)) };
+}
+
+function invalidResponse(): never {
+	throw new OpenDesignError("INVALID_RESPONSE", "Open Design returned an invalid media task", 502);
+}
+
+function taskFile(value: unknown, redact: Redact): ProjectMediaTaskFile {
+	if (!isRecord(value) || !mediaPath(value.name)) invalidResponse();
+	const file: ProjectMediaTaskFile = { name: value.name };
+	if (typeof value.size === "number" && Number.isFinite(value.size)) file.size = value.size;
+	if (typeof value.mtime === "number" && Number.isFinite(value.mtime)) file.mtime = value.mtime;
+	if (typeof value.kind === "string") file.kind = value.kind.slice(0, 64);
+	if (typeof value.mime === "string") file.mime = value.mime.slice(0, 128);
+	if (typeof value.surface === "string") file.surface = value.surface.slice(0, 64);
+	if (typeof value.model === "string") file.model = value.model.slice(0, 1024);
+	if (typeof value.providerId === "string") file.providerId = value.providerId.slice(0, 128);
+	if (typeof value.intentionalStub === "boolean") file.intentionalStub = value.intentionalStub;
+	if (typeof value.usedStubFallback === "boolean") file.usedStubFallback = value.usedStubFallback;
+	if (Array.isArray(value.warnings))
+		file.warnings = value.warnings
+			.slice(0, 8)
+			.filter(item => typeof item === "string")
+			.map(redact);
+	return file;
+}
+
+type Redact = (message: string) => string;
+
+function taskError(value: unknown, redact: Redact): ProjectMediaTaskError {
+	if (!isRecord(value) || typeof value.message !== "string") invalidResponse();
+	const error: ProjectMediaTaskError = { message: redact(value.message) };
+	if (typeof value.code === "string") error.code = redact(value.code);
+	if (typeof value.status === "number") error.status = value.status;
+	if (typeof value.retryable === "boolean") error.retryable = value.retryable;
+	if (value.subject === "prompt" || value.subject === "input_image" || value.subject === "output_image")
+		error.subject = value.subject;
+	const nextStep = MEDIA_FAILURE_NEXT_STEPS.find(step => step === value.nextStep);
+	if (nextStep) error.nextStep = nextStep;
+	return error;
+}
+
+/** A provider failure is nested inside HTTP 200, including on the existing task-list route. */
+export async function mediaResponse(
+	response: Response,
+	action: "generateMedia" | "waitMediaTask" | "mediaTasks",
+	id: string,
+	redact: Redact,
+): Promise<object> {
+	let data: unknown;
+	try {
+		data = await response.json();
+	} catch {
+		invalidResponse();
+	}
+	if (!isRecord(data)) invalidResponse();
+	if (action === "mediaTasks") {
+		if (!Array.isArray(data.tasks)) invalidResponse();
+		for (const task of data.tasks) {
+			if (!isRecord(task)) invalidResponse();
+			if (task.error != null) task.error = taskError(task.error, redact);
+			if (task.file != null) task.file = taskFile(task.file, redact);
+			if (Array.isArray(task.progress)) task.progress = task.progress.map(redact);
+		}
+		return data;
+	}
+	const { taskId, startedAt, status } = data;
+	if (
+		typeof taskId !== "string" ||
+		!/^[\w.-]{1,128}$/.test(taskId) ||
+		/^\.+$/.test(taskId) ||
+		typeof startedAt !== "number" ||
+		!Number.isFinite(startedAt)
+	)
+		invalidResponse();
+	if (action === "generateMedia") {
+		if (status !== "running" && status !== "queued") invalidResponse();
+		return { taskId, status, startedAt };
+	}
+	if (
+		taskId !== id ||
+		(status !== "queued" &&
+			status !== "running" &&
+			status !== "done" &&
+			status !== "failed" &&
+			status !== "interrupted")
+	)
+		invalidResponse();
+	const { progress, endedAt, nextSince = data.progressCount } = data;
+	if (
+		!Array.isArray(progress) ||
+		!progress.every(line => typeof line === "string") ||
+		(endedAt !== null && typeof endedAt !== "number") ||
+		typeof nextSince !== "number" ||
+		!Number.isSafeInteger(nextSince) ||
+		nextSince < 0
+	)
+		invalidResponse();
+	const snapshot: WaitMediaTaskResponse = {
+		taskId,
+		status,
+		startedAt,
+		endedAt,
+		progress: progress.map(redact),
+		nextSince,
+	};
+	if (status === "done" && data.file !== undefined)
+		snapshot.file = data.file === null ? null : taskFile(data.file, redact);
+	if ((status === "failed" || status === "interrupted") && data.error !== undefined)
+		snapshot.error = data.error === null ? null : taskError(data.error, redact);
+	return snapshot;
+}

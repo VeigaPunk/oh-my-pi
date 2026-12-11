@@ -24,12 +24,18 @@
  */
 
 import type { OpenDesignAction, OpenDesignErrorCode, OpenDesignMethod, OpenDesignRoute } from "./contract";
-import { OPEN_DESIGN_PREFIX, OPEN_DESIGN_ROUTES, type OpenDesignPreviewScope, previewScopeUrlPrefix } from "./contract";
+import {
+	hasMediaConfirmation,
+	MEDIA_CONFIRMATION_REQUIRED,
+	OPEN_DESIGN_PREFIX,
+	OPEN_DESIGN_ROUTES,
+	type OpenDesignPreviewScope,
+	previewScopeUrlPrefix,
+} from "./contract";
 import { OpenDesignClient, OpenDesignError, type OpenDesignRequest } from "./client";
 import { isSafePreviewPath, PREVIEW_SCOPE_PATTERN, PreviewScopeStore } from "./preview-scope";
+import { JSON_BODY_LIMIT, redactPaths } from "./validation";
 
-/** JSON request bodies are capped at 16 MiB. */
-const JSON_BODY_LIMIT = 16 * 1024 * 1024;
 /** Claude Design ZIP uploads are capped at 100 MiB. */
 const ZIP_BODY_LIMIT = 100 * 1024 * 1024;
 
@@ -426,6 +432,9 @@ async function buildRequestOptions(
 
 	if (route.method !== "POST") return options;
 	const body = route.action === "importClaudeDesign" ? await readZipBody(request) : await readJsonBody(request);
+	if (route.action === "generateMedia" && !hasMediaConfirmation(body)) {
+		throw new OpenDesignError("BAD_REQUEST", MEDIA_CONFIRMATION_REQUIRED, 400);
+	}
 	if (body !== undefined) options.body = body;
 	return options;
 }
@@ -559,13 +568,7 @@ function errorResponse(
  */
 function sanitizeMessage(message: string): string {
 	let cleaned = message.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\bBearer\s+\S+/gi, "Bearer [redacted]");
-	// Absolute POSIX paths (two or more segments), Windows paths, file URLs and home-relative paths.
-	cleaned = cleaned
-		.replace(/\bfile:\/\/[^\s"']+/gi, "[path]")
-		.replace(/\b[A-Za-z]:\\[^\s"']+/g, "[path]")
-		.replace(/~\/[^\s"']*/g, "[path]")
-		.replace(/\/(?:[A-Za-z0-9._@%+~-]+\/)+[A-Za-z0-9._@%+~-]*/g, "[path]");
-	cleaned = cleaned.replace(/\s+/g, " ").trim();
+	cleaned = redactPaths(cleaned).replace(/\s+/g, " ").trim();
 	if (cleaned.length === 0) return "Open Design request failed";
 	return cleaned.length > 200 ? `${cleaned.slice(0, 197)}...` : cleaned;
 }

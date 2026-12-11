@@ -8,7 +8,16 @@
  * its upstream source path.
  */
 
-import type { CatalogResponses, DesignSystem, Plugin, Skill } from "./catalog";
+import type {
+	CatalogResponses,
+	DesignSystem,
+	GenerateMediaRequest,
+	GenerateMediaResponse,
+	Plugin,
+	Skill,
+	WaitMediaTaskRequest,
+	WaitMediaTaskResponse,
+} from "./catalog";
 import type { ExportFormat, OpenDesignStatus, Project, Run, WorkspaceResponses } from "./workspace";
 
 export * from "./catalog";
@@ -115,6 +124,8 @@ export const OPEN_DESIGN_ROUTES = {
 	refreshLiveArtifact: { method: "POST", path: "/live-artifacts/:id/refresh" },
 	mediaModels: { method: "GET", path: "/media/models" },
 	mediaTasks: { method: "GET", path: "/projects/:id/media/tasks" },
+	generateMedia: { method: "POST", path: "/projects/:id/media/generate" },
+	waitMediaTask: { method: "POST", path: "/media/tasks/:id/wait" },
 	importClaudeDesign: { method: "POST", path: "/import/claude-design" },
 	importFolder: { method: "POST", path: "/import/folder" },
 	critique: { method: "POST", path: "/projects/:id/critique" },
@@ -125,6 +136,28 @@ export const OPEN_DESIGN_ROUTES = {
 } as const satisfies Record<string, OpenDesignRoute>;
 
 export type OpenDesignAction = keyof typeof OPEN_DESIGN_ROUTES;
+
+/** The two media POSTs require an id; only generation requires a body. */
+export type OpenDesignCallArgs<K extends OpenDesignAction, Options> = {
+	[A in OpenDesignAction]: A extends "generateMedia"
+		? [options: Options & { id: string; body: GenerateMediaRequest }]
+		: A extends "waitMediaTask"
+			? [options: Options & { id: string; body?: WaitMediaTaskRequest }]
+			: [options?: Options];
+}[K];
+
+export const MEDIA_CONFIRMATION_REQUIRED =
+	"Media generation uses a provider and may incur charges; confirm: true is required";
+
+export function hasMediaConfirmation(body: unknown): boolean {
+	return (
+		typeof body === "object" &&
+		body !== null &&
+		"confirm" in body &&
+		Object.hasOwn(body, "confirm") &&
+		body.confirm === true
+	);
+}
 
 /**
  * Response body for each proxy action. Preview bodies (`…/preview`), export
@@ -190,6 +223,13 @@ export interface OpenDesignRunDetails extends OpenDesignToolDetailsBase {
 	events?: string[];
 }
 
+/** A submission receipt or a single wait snapshot. A receipt does not imply a file exists. */
+export interface OpenDesignMediaTaskDetails extends OpenDesignToolDetailsBase {
+	kind: "mediaTask";
+	projectId?: string;
+	task: GenerateMediaResponse | WaitMediaTaskResponse;
+}
+
 export interface OpenDesignArtifactDetails extends OpenDesignToolDetailsBase {
 	kind: "artifact";
 	id: string;
@@ -247,6 +287,7 @@ export type OpenDesignToolDetails =
 	| OpenDesignProjectDetails
 	| OpenDesignProjectListDetails
 	| OpenDesignRunDetails
+	| OpenDesignMediaTaskDetails
 	| OpenDesignArtifactDetails
 	| OpenDesignExportDetails
 	| OpenDesignDesignSystemDetails

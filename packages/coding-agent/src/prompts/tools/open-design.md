@@ -12,7 +12,7 @@ deliberately no parameter for either.
 
 - `action` (required): one of the actions below. `waitRun` polls a run; the daemon's raw run-event stream
   is not exposed.
-- `id`: the opaque project, run, design-system, skill, plugin, brand, live-artifact, or routine id, as
+- `id`: the opaque project, media task, run, design-system, skill, plugin, brand, live-artifact, or routine id, as
   returned by an earlier call.
 - `name`: the project-relative file name for `filePreview` only.
 - `query`: query-string parameters as a `Record<string, string>`.
@@ -27,7 +27,9 @@ file upload is `importClaudeDesign` via `input`, and the only file download is `
 
 ## Approvals and local files
 
-- GET-backed actions are **read** calls.
+- GET-backed actions and `wait_media_task` are **read** calls.
+- `generate_media` is **exec**. Obtain explicit approval for the submission and possible provider charges
+  before setting `body.confirm` to `true`. Never infer consent from an earlier submission.
 - State-changing POST/DELETE actions and the local export write are **write** calls. They change daemon
   project state or write one local file.
 - `startRun`, `installPlugin`, `runRoutine`, `deploy`, and `critique` are **exec** calls: they start agents,
@@ -121,8 +123,23 @@ deliverable; read the run's deliverable fields before claiming the project is fi
 - `liveArtifacts`: requires `query.projectId`; lists that project's live artifacts.
 - `liveArtifactPreview`: `id` + `query.projectId`; preview of one live artifact.
 - `refreshLiveArtifact`: `id` + `query.projectId`; re-renders the artifact and mutates project state.
-- `mediaModels`: available image/video model metadata.
-- `mediaTasks`: `id`; media tasks for the project.
+- `mediaModels`: static image, video and audio model IDs. Use `query: { "cloud": "true", "projectId": "…" }`
+  for the project's cloud catalogue; never infer cloud availability from the static list.
+- `generate_media`: project `id`, `body: { confirm: true, surface, model, prompt?, output? }`.
+  Use `image`, `video` or `audio` for `surface` and a model ID, not an endpoint. Optional model controls:
+  `aspect`, `quality`, `resolution`, `length` (video seconds), `duration` (audio seconds), `voice`,
+  `audioKind` (`music`, `speech`, `sfx`), `language`, `loop`, `promptInfluence`, `compositionDir`.
+  `output` and `compositionDir` are project-relative. Supply references as `image` (one project file name)
+  and/or `images` (an array of names), up to 16 PNG/JPEG/WebP/GIF references total. No URLs, host paths,
+  inline bytes, credentials or provider settings. A receipt means accepted, not finished.
+- `wait_media_task`: task `id`, optional `body: { since, timeoutMs }`. One poll (0–25000 ms, default 25000).
+  On `queued` or `running`, wait again with `since` set to the returned `nextSince`. A timeout or stopping
+  the wait does not cancel generation. On `done`, use the actual `file.name` and metadata; never claim
+  a missing file or a placeholder as a generated deliverable. On `failed` or `interrupted`, report
+  `error.nextStep` when present. Never automatically resubmit generation, even on `retry-later` or
+  `confirm-paid-resubmission`.
+- `mediaTasks`: project `id`; use `query: { "includeDone": "true" }` to reconcile a lost receipt or
+  uncertain submission before considering another request.
 
 ### Import, critique, automations, clip
 

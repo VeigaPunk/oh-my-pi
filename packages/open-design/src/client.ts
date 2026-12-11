@@ -29,10 +29,13 @@ import {
 	OPEN_DESIGN_PREFIX,
 	OPEN_DESIGN_ROUTES,
 	type OpenDesignAction,
+	type OpenDesignCallArgs,
 	type OpenDesignErrorCode,
 	type OpenDesignResponses,
 } from "./contract";
 import { handleExport } from "./exports";
+import { generationBody, mediaResponse, waitBody } from "./media";
+import { isProjectRelativePath, isRecord, JSON_BODY_LIMIT, redactPaths } from "./validation";
 import type { OpenDesignStatus, ProjectPreviewUrl } from "./workspace";
 
 /** Loopback daemon the pinned Open Design build serves on. */
@@ -89,6 +92,8 @@ const DAEMON_PATHS: Partial<Record<OpenDesignAction, string>> = {
 	refreshLiveArtifact: "/api/live-artifacts/:id/refresh",
 	mediaModels: "/api/media/models",
 	mediaTasks: "/api/projects/:id/media/tasks",
+	generateMedia: "/api/projects/:id/media/generate",
+	waitMediaTask: "/api/media/tasks/:id/wait",
 	conformance: "/api/critique/conformance",
 	routines: "/api/routines",
 	runRoutine: "/api/routines/:id/run",
@@ -297,8 +302,16 @@ export class OpenDesignClient {
 	/** Answer one proxy action as decoded JSON (streaming actions resolve to their `Response`). */
 	async request<K extends OpenDesignAction>(
 		action: K,
+		...args: OpenDesignCallArgs<K, OpenDesignRequest>
+	): Promise<OpenDesignResponses[K]>;
+	async request<K extends OpenDesignAction>(
+		action: K,
 		options: OpenDesignRequest = {},
 	): Promise<OpenDesignResponses[K]> {
+		if (action === "generateMedia" || action === "waitMediaTask" || action === "mediaTasks") {
+			const { data } = await this.#mediaTask(action, options);
+			return data as OpenDesignResponses[K];
+		}
 		const response = await this.execute(action, options);
 		if (isRawResponse(action)) return response as OpenDesignResponses[K];
 		const text = await response.text();
@@ -318,6 +331,12 @@ export class OpenDesignClient {
 			case "status":
 				// The status summary is composed here; no single daemon route answers it.
 				return jsonResponse(await this.status(options.signal));
+			case "generateMedia":
+			case "waitMediaTask":
+			case "mediaTasks": {
+				const { data, status } = await this.#mediaTask(action, options);
+				return Response.json(data, { status });
+			}
 			case "filePreview":
 				return this.#filePreview(options);
 			case "previewUrl":
@@ -348,6 +367,10 @@ export class OpenDesignClient {
 	 * one passes `init.signal`.
 	 */
 	async send(path: string, init: RequestInit = {}): Promise<Response> {
+		// Raw adapters cannot sidestep the confirmation gate or polling budget.
+		if (/^\/api\/(?:(?:projects\/[^/]+|tools)\/media\/generate|media\/tasks\/[^/]+\/wait)\/?(?:\?| *$)/i.test(path)) {
+			throw new OpenDesignError("BAD_REQUEST", "Use the typed Open Design media action", 400);
+		}
 		return this.#send(path, init, 0);
 	}
 
@@ -357,6 +380,14 @@ export class OpenDesignClient {
 		return this.#fetchChecked(this.daemonUrl + path, init, timeoutMs);
 	}
 
+	/** Validate and decode once for both direct consumers and the proxy. */
+	async #mediaTask(action: "generateMedia" | "waitMediaTask" | "mediaTasks", options: OpenDesignRequest) {
+		const id = requireId(options.id);
+		const response = await this.#call(action, options);
+		const data = await mediaResponse(response, action, id, text => redactPaths(safeErrorMessage(text, this.#token)));
+		return { data, status: response.status };
+	}
+
 	/** One call behind {@link DAEMON_PATHS}; a streaming action gets no duration cutoff. */
 	async #call(action: OpenDesignAction, options: OpenDesignRequest): Promise<Response> {
 		const template = DAEMON_PATHS[action];
@@ -364,6 +395,10 @@ export class OpenDesignClient {
 			throw new OpenDesignError("BAD_REQUEST", `Open Design action ${action} has no daemon route`, 400);
 		}
 		const path = fillPath(template, action, options);
+		if (action === "generateMedia" || action === "waitMediaTask") {
+			const body = action === "generateMedia" ? generationBody(options.body) : waitBody(options.body);
+			return this.#sendJson(path, "POST", body, options, action);
+		}
 		if (action === "createProject") {
 			// The daemon requires a client-chosen safe id; mint it only when the
 			// caller did not supply one, and never overwrite a supplied id.
@@ -564,6 +599,9 @@ export class OpenDesignClient {
 			if (payload === undefined) {
 				throw new OpenDesignError("BAD_REQUEST", "Open Design request body is not JSON-serializable", 400);
 			}
+			if (action === "generateMedia" && Buffer.byteLength(payload) > JSON_BODY_LIMIT) {
+				throw new OpenDesignError("BAD_REQUEST", "Media generation body exceeds 16 MiB", 413);
+			}
 		}
 		return this.#send(
 			`${path}${queryString(query)}`,
@@ -599,7 +637,15 @@ export class OpenDesignClient {
 			throw new OpenDesignError("BAD_REQUEST", "Open Design request headers are invalid", 400);
 		}
 		const token = this.#token;
-		if (token !== undefined) headers.set("authorization", `Bearer ${token}`);
+		if (token !== undefined) {
+			// routes/media.ts reserves Bearer on wait for run-scoped tool grants. Use OD's
+			// API-token Basic scheme there, never retry or downgrade to an anonymous call.
+			const wait = url.startsWith(`${this.daemonUrl}/api/media/tasks/`) && url.endsWith("/wait");
+			headers.set(
+				"authorization",
+				wait ? `Basic ${Buffer.from(`open-design:${token}`).toString("base64")}` : `Bearer ${token}`,
+			);
+		}
 		let response: Response;
 		try {
 			response = await this.#fetch(url, {
@@ -799,7 +845,11 @@ function statusCode(status: number): OpenDesignErrorCode {
 function safeErrorMessage(message: string, token: string | undefined): string {
 	let text = message;
 	if (token !== undefined && token.length > 0) text = text.split(token).join("[redacted]");
-	text = text.replace(/Bearer\s+[^\s,;]+/gi, "Bearer [redacted]");
+	text = text
+		.replace(/\b(Bearer|Basic)\s+[^\s,;]+/gi, "$1 [redacted]")
+		.replace(/\b(api[_-]?key|token|authorization|secret|password)["']?\s*[=:]\s*["']?[^\s"',;]+/gi, "$1=[redacted]")
+		.replace(/\bsk-[\w-]{8,}/gi, "[redacted]")
+		.replace(/https?:\/\/[^\s"']+[?][^\s"']+/gi, "[url]");
 	text = text
 		.replace(/[\u0000-\u001f\u007f]/g, " ")
 		.replace(/\s+/g, " ")
@@ -843,47 +893,14 @@ function requireName(name: string | undefined): string {
 	return name;
 }
 
-/** Validate a project-relative path, including its percent-encoded form. */
-function isProjectRelativePath(name: unknown): name is string {
-	if (
-		typeof name !== "string" ||
-		name.length === 0 ||
-		name.length > 1024 ||
-		name.startsWith("/") ||
-		name.includes("\\") ||
-		CONTROL_CHARACTERS.test(name)
-	) {
-		return false;
-	}
-	for (const segment of name.split("/")) {
-		if (segment.length === 0 || segment === "." || segment === "..") return false;
-		let decoded: string;
-		try {
-			decoded = decodeURIComponent(segment);
-		} catch {
-			continue;
-		}
-		if (
-			decoded.includes("\\") ||
-			CONTROL_CHARACTERS.test(decoded) ||
-			decoded.split("/").some(part => part.length === 0 || part === "." || part === "..")
-		) {
-			return false;
-		}
-	}
-	return true;
-}
-
 function extensionOf(name: string): string {
 	const dot = name.lastIndexOf(".");
 	return dot <= 0 ? "" : name.slice(dot + 1).toLowerCase();
 }
 
 function record(body: unknown, what: string): Record<string, unknown> {
-	if (body === null || typeof body !== "object" || Array.isArray(body)) {
-		throw new OpenDesignError("BAD_REQUEST", `${what} must be a JSON object`, 400);
-	}
-	return body as Record<string, unknown>;
+	if (!isRecord(body)) throw new OpenDesignError("BAD_REQUEST", `${what} must be a JSON object`, 400);
+	return body;
 }
 
 /** Run fields a critique request may forward; project metadata and everything else stay with the proxy. */

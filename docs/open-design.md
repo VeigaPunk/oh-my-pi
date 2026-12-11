@@ -45,7 +45,7 @@ docker compose up -d
 ```
 
 The compose service publishes `7456`. If the browser asks for credentials, the username is
-`open-design` and the password is the `OD_API_TOKEN` value from `deploy/.env`. API clients keep sending
+`open-design` and the password is the `OD_API_TOKEN` value from `deploy/.env`. API clients normally send
 `Authorization: Bearer <OD_API_TOKEN>`. Keep that file out of version control and use a fresh random
 token per deployment.
 
@@ -60,8 +60,9 @@ Discovery order is fixed:
 2. the `OD_DAEMON_URL` environment variable,
 3. `http://127.0.0.1:7456`.
 
-The user-facing surfaces read the token only from `OD_API_TOKEN` and send it as `Authorization: Bearer`.
-There is no token setting, CLI flag, or tool parameter. The URL must be HTTP(S) and cannot embed
+The server-side client normally sends `Authorization: Bearer`. For media waits only, it uses OD's HTTP
+Basic scheme (`open-design` and the same token): OD reserves Bearer on that route for run-scoped tool
+grants. There is no token CLI flag or tool parameter. The URL must be HTTP(S) and cannot embed
 credentials, a query, or a fragment; use HTTPS and a token for a daemon that is not on loopback. Restart
 omp after changing the environment.
 
@@ -122,10 +123,10 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
 - **The relay adds a per-extension bearer and a loopback Host rule.** Only a paired extension's in-memory
   token authorizes proxy calls, the host header must be a loopback literal, and revoking a bearer (socket
   closed or replaced) revokes every preview scope it minted.
-- **Tool calls follow omp's approval model.** `open_design` classifies `GET` actions and `waitRun` as
+- **Tool calls follow omp's approval model.** `open_design` classifies `GET` actions, `waitRun`, and `wait_media_task` as
   `read`; other mutating actions as `write`; and everything that starts agents, runs routines, installs or
   applies executable content, publishes, re-runs connector data, makes the daemon fetch an arbitrary URL,
-  or reads a host directory as `exec`: `startRun`, `critique`, `installPlugin`, `applyPlugin`, `runRoutine`,
+  or reads a host directory as `exec`: `generate_media`, `startRun`, `critique`, `installPlugin`, `applyPlugin`, `runRoutine`,
   `deploy`, `refreshLiveArtifact`, `extractBrand`, `importFolder`, and `importDesignSystem` with
   `source: "local"`. Local import directories reach `tools.restrictedFolders` and the approval prompt like
   any other path the tool opens.
@@ -226,8 +227,8 @@ project settings file. The tool is strict: unknown parameters and actions fail r
 
 | Parameter   | Type                     | Meaning                                                                                         |
 | ----------- | ------------------------ | ----------------------------------------------------------------------------------------------- |
-| `action`    | string                   | One of the `OPEN_DESIGN_ROUTES` keys, plus `waitRun` in place of `runEvents`.                   |
-| `id`        | string?                  | `:id` path value: project, run, design system, skill, plugin, brand, live artifact, routine.    |
+| `action`    | string                   | Route key except `waitRun` replaces `runEvents` and the media POSTs use the names below.       |
+| `id`        | string?                  | `:id` path value: project, media task, run, design system, skill, plugin, brand, live artifact, routine. |
 | `name`      | string?                  | `:name` path value; required by `filePreview`.                                                  |
 | `query`     | `Record<string,string>`? | Query-string parameters. Live artifact actions **require** `{ "projectId": "…" }`.              |
 | `body`      | object?                  | JSON body for `POST` actions.                                                                   |
@@ -238,7 +239,7 @@ project settings file. The tool is strict: unknown parameters and actions fail r
 Behavior worth knowing:
 
 - Every result has a bounded summary for the model (at most 4,000 characters) and a structured `details`
-  payload tagged by `kind`: `status`, `project`, `projectList`, `run`, `artifact`,
+  payload tagged by `kind`: `status`, `project`, `projectList`, `run`, `mediaTask`, `artifact`,
   `export`, `designSystem`, `designSystemList`, `skillList`, `pluginList`, `deploy`, or `error`. Raw HTML,
   base64, and full result bodies stay in `details`, never in agent text.
 - `previewUrl` (when present) is relative to the proxy prefix. `thumbnailDataUrl` is optional and offline.
@@ -260,6 +261,37 @@ Examples:
 { "action": "startRun", "body": { "projectId": "prj_123", "message": "Design a landing page" } }
 { "action": "waitRun", "id": "run_123", "timeoutMs": 300000 }
 { "action": "exportProject", "id": "prj_123", "body": { "format": "zip" }, "output": "site.zip" }
+```
+
+### Media generation
+
+1. Use `mediaModels` for static image, video and audio IDs. To check the project's cloud image/video
+   availability, pass `query: { "cloud": "true", "projectId": "prj_123" }`. The workspace response has
+   `source: "account_workspace_catalogue"`, not a static provider list. Do not infer cloud availability
+   from the static catalogue if the workspace lookup fails.
+2. Obtain explicit approval for the selected model, request, references and **possible provider charges**.
+   Then submit `generate_media` once with project `id` and `body: { confirm: true, surface, model, prompt?, output? }`.
+   `surface` is `image`, `video` or `audio`. The boolean `confirm` is checked by omp and not sent to OD.
+   Optional controls are `aspect`, `quality`, `resolution`, `length` (video seconds), `duration` (audio
+   seconds), `voice`, `audioKind` (`music`, `speech`, `sfx`), `language`, `loop`, `promptInfluence` and
+   `compositionDir`. OD decides which controls the model supports. `output` and `compositionDir` are
+   project-relative. `image` names a primary reference; `images` is an array of additional names. Use up
+   to 16 project PNG/JPEG/WebP/GIF files total, subject to stricter model limits. Never supply host paths,
+   inline image data, provider URLs, keys or tokens.
+3. The receipt (`details.kind: "mediaTask"`, `details.task.taskId`) means **accepted**, not finished.
+   Use `wait_media_task` with the **task** id, not the project id. Each call returns one snapshot, not a
+   task-list row. `body.timeoutMs` defaults to 25000 and is clamped to 0–25000. For `queued` or `running`,
+   pass `task.nextSince` as the next `body.since` to receive new progress only. Ending a wait does not
+   cancel generation. Both browser POSTs require the host's usual write authorization.
+4. A `done` task can include `task.file` with the actual project file name, size, MIME type and generation
+   metadata. Use the returned name, not the requested extension. A missing file or a file marked
+   `intentionalStub` or `usedStubFallback` is not a generated deliverable. Failed or interrupted tasks
+   retain `task.error.nextStep` and mark the tool result as an error. **Never resubmit automatically**,
+   including on `retry-later` or `confirm-paid-resubmission`. After an uncertain submission, check
+   `mediaTasks` with `query: { "includeDone": "true" }` before considering a new, separately approved request.
+
+```json
+{ "action": "wait_media_task", "id": "task_123", "body": { "since": 0, "timeoutMs": 25000 } }
 ```
 
 ## CLI: `omp open-design`
@@ -414,7 +446,9 @@ data. Imports happen inside the daemon's filesystem, not inside omp.
 | `live-artifacts`        | `liveArtifacts`       | **`query: { projectId }` required.**                                                                                        |
 | `live-artifact-preview` | `liveArtifactPreview` | `id` artifact; **`query: { projectId }` required**; optional `variant` `rendered` (default), `template`, `rendered-source`. |
 | `refresh-live-artifact` | `refreshLiveArtifact` | `id` artifact; **`query: { projectId }` required** (write).                                                                 |
-| `media-models`          | `mediaModels`         | None.                                                                                                                       |
+| `media-models`          | `mediaModels`         | Static by default; cloud: `query: { cloud: "true", projectId }`.                                                            |
+| `generate-media`        | `generate_media`      | Project `id`; `body: { confirm: true, surface, model, prompt?, output? }` (exec). See [media generation](#media-generation). |
+| `wait-media-task`       | `wait_media_task`     | Media task `id`; optional `body: { since, timeoutMs }` (one poll, 25 seconds maximum).                                      |
 | `media-tasks`           | `mediaTasks`          | `id` project; optional `query: { includeDone }` (`1`/`true` includes terminal tasks).                                       |
 | `critique`              | `critique`            | `id` project; `body` must be a JSON object, e.g. `{ "message": "focus" }` or `{}` (exec). See below.                        |
 | `conformance`           | `conformance`         | None.                                                                                                                       |
@@ -541,7 +575,7 @@ The integration intentionally does not provide:
 - browser-to-daemon calls, daemon credentials in browser code, or a public proxy/remote browser-facing
   Open Design gateway;
 - `od` CLI execution, OD MCP installation, or upstream one-line installers;
-- video rendering (MP4 export only delivers a previously rendered file);
+- an omp video renderer (OD handles media generation; MP4 export only delivers a previously rendered file);
 - raw `runEvents` streaming through the agent tool (use `waitRun`; the CLI has `run-events`);
 - Open Design workspace/multiplayer identity bridging; the proxy does not forward workspace headers;
 - live daemon access from collab guests, exported HTML session viewers, or the omp.sh site;

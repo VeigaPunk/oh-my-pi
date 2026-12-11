@@ -711,8 +711,8 @@ export interface LiveArtifactRefreshResponse {
 }
 
 // ── Media ───────────────────────────────────────────────────────────────────
-// apps/daemon/src/routes/media.ts (GET /api/media/models,
-//   GET /api/projects/:id/media/tasks)
+// apps/daemon/src/routes/media.ts (GET /api/media/models, GET /api/projects/:id/media/tasks,
+//   POST /api/projects/:id/media/generate, POST /api/media/tasks/:id/wait)
 // apps/daemon/src/media/models.ts (MediaProvider / MediaModel / catalogues)
 // packages/contracts/src/api/media.ts (ProjectMediaTask)
 
@@ -760,17 +760,64 @@ export interface CloudMediaModelsResponse {
 
 export type MediaTaskStatus = "queued" | "running" | "done" | "failed" | "interrupted";
 
-export type MediaFailureNextStep =
-	| "revise-request"
-	| "switch-model"
-	| "open-settings"
-	| "sign-in"
-	| "add-credit"
-	| "confirm-paid-resubmission"
-	| "retry-later"
-	| "update-app"
-	| "unsupported"
-	| "contact-support";
+export const MEDIA_FAILURE_NEXT_STEPS = [
+	"revise-request",
+	"switch-model",
+	"open-settings",
+	"sign-in",
+	"add-credit",
+	"confirm-paid-resubmission",
+	"retry-later",
+	"update-app",
+	"unsupported",
+	"contact-support",
+] as const;
+export type MediaFailureNextStep = (typeof MEDIA_FAILURE_NEXT_STEPS)[number];
+
+/** OMP confirmation plus the daemon's generation options (apps/daemon/src/media/index.ts). */
+export interface GenerateMediaRequest {
+	/** Acknowledge provider use and possible charges for this submission only. Not forwarded. */
+	confirm: true;
+	surface: "image" | "video" | "audio";
+	model: string;
+	prompt?: string;
+	output?: string;
+	aspect?: string;
+	quality?: string;
+	resolution?: string;
+	length?: number;
+	duration?: number;
+	voice?: string;
+	audioKind?: AudioKind;
+	language?: string;
+	loop?: boolean;
+	promptInfluence?: number;
+	compositionDir?: string;
+	/** Primary and additional reference images are project-relative file names, not URLs or bytes. */
+	image?: string;
+	images?: string[];
+}
+
+export interface GenerateMediaResponse {
+	taskId: string;
+	status: "queued" | "running";
+	startedAt: number;
+}
+
+export interface WaitMediaTaskRequest {
+	since?: number;
+	timeoutMs?: number;
+}
+
+/** apps/daemon/src/media/task-store.ts: mediaTaskSnapshot returns a delta, not a task-list row. */
+export interface WaitMediaTaskResponse extends Pick<
+	ProjectMediaTask,
+	"taskId" | "status" | "startedAt" | "endedAt" | "progress"
+> {
+	nextSince: number;
+	file?: ProjectMediaTaskFile | null;
+	error?: ProjectMediaTaskError | null;
+}
 
 export interface ProjectMediaTaskFile {
 	name: string;
@@ -778,6 +825,13 @@ export interface ProjectMediaTaskFile {
 	mtime?: number;
 	kind?: string;
 	mime?: string;
+	/** Generation provenance from apps/daemon/src/media/index.ts; never raw provider diagnostics. */
+	model?: string;
+	surface?: string;
+	providerId?: string;
+	intentionalStub?: boolean;
+	usedStubFallback?: boolean;
+	warnings?: string[];
 }
 
 export interface ProjectMediaTaskError {
@@ -953,6 +1007,8 @@ export interface CatalogResponses {
 	refreshLiveArtifact: LiveArtifactRefreshResponse;
 	mediaModels: MediaModelsResponse | CloudMediaModelsResponse;
 	mediaTasks: ProjectMediaTasksResponse;
+	generateMedia: GenerateMediaResponse;
+	waitMediaTask: WaitMediaTaskResponse;
 	routines: RoutinesResponse;
 	runRoutine: RunRoutineResponse;
 }
