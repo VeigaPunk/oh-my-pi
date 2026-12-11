@@ -24,6 +24,7 @@ import {
 	QueryView,
 	Segmented,
 	type SegmentedOption,
+	ErrorState,
 	Skeleton,
 	Table,
 	TableSkeleton,
@@ -42,6 +43,7 @@ import {
 	getOdProjectFiles,
 	odDeploy,
 	odDeployPreflight,
+	createOdPreviewUrl,
 	odFilePreviewUrl,
 } from "../api";
 import { useOdGeneration } from "../invalidate";
@@ -57,6 +59,9 @@ import {
 	type OdProjectFile,
 } from "../types";
 import "./projects.css";
+
+/** Re-mint the HTML preview scope well inside its 30-minute lifetime. */
+const PREVIEW_SCOPE_REFRESH_MS = 20 * 60_000;
 
 export interface ProjectDetailProps {
 	projectId: string;
@@ -317,6 +322,13 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 		if (previewableFiles.length === 0) return null;
 		return previewableFiles.find(file => file.name === selectedName) ?? pickEntryFile(previewableFiles);
 	}, [previewableFiles, selectedName]);
+	const htmlEntry =
+		selectedFile && /\.html?$/i.test(selectedFile.name) ? (selectedFile.path ?? selectedFile.name) : null;
+	const previewScope = useQuery(
+		["od", "preview-scope", projectId, htmlEntry],
+		({ signal }) => createOdPreviewUrl(projectId, htmlEntry ?? "", signal),
+		{ enabled: active && htmlEntry !== null, pollMs: PREVIEW_SCOPE_REFRESH_MS },
+	);
 	const projectName = project.data?.name ?? projectId;
 	const status = project.data ? projectStatus(project.data) : null;
 
@@ -513,17 +525,23 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 					empty={<EmptyState title="No files yet" hint="Generate files with a run, then preview them here." />}
 				>
 					{() =>
-						selectedFile ? (
+						selectedFile === null ? (
+							<EmptyState
+								title="No previewable files"
+								hint="HTML, images, PDFs and video files can be previewed."
+							/>
+						) : htmlEntry === null ? (
 							<SandboxFrame
 								src={odFilePreviewUrl(projectId, selectedFile.name)}
 								title={`Preview of ${selectedFile.name}`}
 								height={560}
 							/>
+						) : previewScope.data !== null && !previewScope.stale ? (
+							<SandboxFrame src={previewScope.data} title={`Preview of ${selectedFile.name}`} height={560} />
+						) : previewScope.error ? (
+							<ErrorState error={previewScope.error} onRetry={previewScope.refetch} />
 						) : (
-							<EmptyState
-								title="No previewable files"
-								hint="HTML, images, PDFs and video files can be previewed."
-							/>
+							<Skeleton height={560} />
 						)
 					}
 				</QueryView>

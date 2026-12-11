@@ -80,7 +80,7 @@ The dashboard has an **Open Design** page (sidebar → Integrations, or <kbd>G</
 | Tab            | What it shows and does                                                                                                                                                                                     |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Overview       | Daemon reachability, URL, version and auth mode; setup steps when the daemon is unreachable; counts of projects, runs, design systems, skills, plugins and agents; recent projects; critique conformance |
-| Projects       | List, search, create; detail with a sandboxed file preview, files, conversations, media tasks; export (HTML, PDF, PPTX, MP4, ZIP, image); deploy preflight, deploy and history; duplicate; critique; delete |
+| Projects       | List, search, create; detail with a sandboxed file preview (HTML pages load their stylesheets, scripts and images), files, conversations, media tasks; export (HTML, PDF, PPTX, MP4, ZIP, image); deploy preflight, deploy and history; duplicate; critique; delete |
 | Runs           | Run list with status filter; start a run (project, prompt, agent, model, skill, design system); live event stream; cancel                                                                                   |
 | Design systems | Gallery with swatches, search, category and surface filters; showcase, preview and `DESIGN.md`; import from GitHub, a local folder or a shadcn registry; start a project from a system                    |
 | Skills         | Search and filter skills; detail with triggers, example prompt, body and a sandboxed example                                                                                                                |
@@ -102,6 +102,8 @@ Run Open Design; the page finds its daemon in this order: the `openDesign.daemon
 - The page never calls the daemon. It calls `/api/open-design/*` on the stats server, which forwards a fixed list of routes to the daemon (the daemon refuses foreign origins, and the token stays in the server process).
 - Every write (create, delete, duplicate, export, deploy, run, cancel, import, install, apply, uninstall, extract, refresh) carries the `X-Omp-Stats-Action` header, so a cross-site page cannot trigger it.
 - Daemon HTML (file previews, showcases, examples, live artifacts) renders only in `<iframe sandbox="allow-scripts">` without `allow-same-origin`. Daemon strings render as text; colors pass a CSS color-literal check before they reach a `style`.
+- An HTML file preview loads through a preview link the dashboard mints per project and entry file: it serves only that project's files, expires after 30 minutes (the page renews it every 20), and minting it is a write.
+- Which export formats succeed depends on the daemon: a headless daemon exports HTML and ZIP; PDF, PPTX and image need Open Design's desktop runtime, and MP4 needs a rendered video file. The page shows the daemon's reason when a format fails.
 
 ## Data Storage
 

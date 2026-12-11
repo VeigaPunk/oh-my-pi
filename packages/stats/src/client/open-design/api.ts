@@ -88,8 +88,15 @@ export const getOdConversations = (id: string, signal?: AbortSignal) =>
 	list<OdConversation>("conversations", "conversations", { id, signal });
 export const getOdPreviewUrl = (id: string, signal?: AbortSignal) =>
 	call<{ url?: string; previewUrl?: string; fileName?: string }>("previewUrl", { id, signal });
-/** Sandboxed-iframe source for one project file. */
+/** Sandboxed-iframe source for one non-HTML project file (image, video, PDF). */
 export const odFilePreviewUrl = (id: string, name: string) => odUrl("filePreview", { id, name });
+/**
+ * Mint a project-bound preview scope (30 min) and return its iframe URL. Unlike
+ * `filePreview`, the scope also serves the entry page's sibling assets
+ * (stylesheets, scripts, images), so multi-file HTML renders faithfully.
+ */
+export const createOdPreviewUrl = async (projectId: string, entry: string, signal?: AbortSignal) =>
+	(await odClient.createPreviewScope(projectId, entry, signal)).url;
 export const getOdMediaTasks = (id: string, signal?: AbortSignal) =>
 	list<OdMediaTask>("mediaTasks", "tasks", { id, query: { includeDone: "1" }, signal });
 export const critiqueOdProject = (id: string, body: { fileName?: string } = {}) =>
