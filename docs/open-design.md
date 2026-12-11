@@ -115,6 +115,10 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   as `X-Omp-OpenDesign-Token`. All Open Design routes also refuse any request carrying
   `Forwarded`/`X-Forwarded-*`/`X-Real-IP`/`Tailscale-*` headers or a non-loopback Host, so a Tailscale-served
   or reverse-proxied dashboard is not a remote Open Design gateway, and DNS-rebinding names never pass.
+  The rest of the dashboard keeps working as before on a LAN address; only `/api/open-design` is
+  loopback-literal (`127.0.0.1`, `localhost`, `[::1]` with the dashboard's port). To use the dashboard's Open
+  Design views from another machine, forward the port over SSH (`ssh -L 3847:127.0.0.1:3847 host`) and open
+  `http://localhost:3847` — the tunnel presents a loopback Host and peer, and the session token stays valid.
 - **The relay adds a per-extension bearer and a loopback Host rule.** Only a paired extension's in-memory
   token authorizes proxy calls, the host header must be a loopback literal, and revoking a bearer (socket
   closed or replaced) revokes every preview scope it minted.
