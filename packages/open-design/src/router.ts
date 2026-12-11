@@ -98,6 +98,11 @@ export interface OpenDesignRouterOptions {
 	 * Defaults to a fresh store with {@link PREVIEW_SCOPE_TTL_MS} and the built-in cap.
 	 */
 	previewScopes?: PreviewScopeStore;
+	/**
+	 * Owner key for a minted scope, derived from the request (the relay uses its bearer token). Revoking that
+	 * owner with {@link PreviewScopeStore.revokeOwner} drops its scopes.
+	 */
+	scopeOwner?: (request: Request) => string | undefined;
 }
 
 /** Returns a response for requests under the Open Design prefix, `null` otherwise. */
@@ -203,7 +208,8 @@ async function handlePreviewCapability(
 
 	const body = await readJsonBody(request);
 	const entry = previewEntry(body);
-	const { scope, expiresAt } = previewScopes.mint(projectId);
+	const owner = options.scopeOwner?.(request);
+	const { scope, expiresAt } = previewScopes.mint(projectId, owner === undefined || owner === "" ? undefined : owner);
 	const minted: OpenDesignPreviewScope = {
 		scope,
 		url: `${OPEN_DESIGN_PREFIX}${previewScopeUrlPrefix(scope)}/${encodePrefixedPath(entry)}`,
@@ -282,9 +288,9 @@ function withPreviewFileHeaders(response: Response): Response {
 	headers.set("cache-control", "no-store");
 	headers.set("x-content-type-options", "nosniff");
 	headers.set("referrer-policy", "no-referrer");
-	if (contentType !== null && isRenderableMarkup(contentType)) {
-		headers.set("content-security-policy", "sandbox allow-scripts");
-	}
+	// Unconditional: a scope URL may be opened top-level, so every file it serves is sandboxed, not just the
+	// markup types the pinned daemon happens to use today.
+	headers.set("content-security-policy", "sandbox allow-scripts");
 	const body = response.status === 204 || response.status === 205 || response.status === 304 ? null : response.body;
 	return new Response(body, { status: 200, headers });
 }
@@ -299,10 +305,13 @@ function encodePrefixedPath(path: string): string {
 
 /** Markup a browser executes or renders as a document: the types that need the sandbox CSP. */
 function isRenderableMarkup(contentType: string): boolean {
+	const essence = contentType.toLowerCase();
 	return (
-		contentType.startsWith("text/html") ||
-		contentType.startsWith("application/xhtml+xml") ||
-		contentType.startsWith("image/svg+xml")
+		essence.startsWith("text/html") ||
+		essence.startsWith("application/xhtml+xml") ||
+		essence.startsWith("image/svg+xml") ||
+		essence.startsWith("application/xml") ||
+		essence.startsWith("text/xml")
 	);
 }
 
@@ -501,7 +510,11 @@ function finalizeResponse(response: Response, action: OpenDesignAction): Respons
 	if (contentDisposition) headers.set("content-disposition", contentDisposition);
 	headers.set("cache-control", "no-store");
 	headers.set("x-content-type-options", "nosniff");
-	if (PREVIEW_ACTIONS[action] === true || (contentType !== null && isRenderableMarkup(contentType))) {
+	// Previews and exports can be opened top-level in a browser, so they always carry the sandbox CSP; the
+	// daemon's content type only decides the rest of the headers, never whether it is safe to execute.
+	if (PREVIEW_ACTIONS[action] === true || action === "exportProject") {
+		headers.set("content-security-policy", "sandbox allow-scripts");
+	} else if (contentType !== null && isRenderableMarkup(contentType)) {
 		headers.set("content-security-policy", "sandbox allow-scripts");
 	}
 	const body = response.status === 204 || response.status === 205 || response.status === 304 ? null : response.body;
@@ -537,12 +550,22 @@ function errorResponse(
 	return new Response(JSON.stringify({ error: { code, message: sanitizeMessage(message) } }), { status, headers });
 }
 
-/** Caps user-facing error text and redacts bearer tokens. */
+/**
+ * Browser-facing error text: no bearer, no filesystem layout, no daemon internals.
+ *
+ * The daemon's own messages embed absolute paths (`ENOENT: …, open '/home/u/project/x'`), which would tell a
+ * remote dashboard reader about this machine. Errors keep their code and a short sentence; the full text
+ * stays in server-side logs and in the agent tool, where the reader already has local access.
+ */
 function sanitizeMessage(message: string): string {
-	const cleaned = message
-		.replace(/[\u0000-\u001f\u007f]+/g, " ")
-		.replace(/\bBearer\s+\S+/gi, "Bearer [redacted]")
-		.trim();
+	let cleaned = message.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\bBearer\s+\S+/gi, "Bearer [redacted]");
+	// Absolute POSIX paths (two or more segments), Windows paths, file URLs and home-relative paths.
+	cleaned = cleaned
+		.replace(/\bfile:\/\/[^\s"']+/gi, "[path]")
+		.replace(/\b[A-Za-z]:\\[^\s"']+/g, "[path]")
+		.replace(/~\/[^\s"']*/g, "[path]")
+		.replace(/\/(?:[A-Za-z0-9._@%+~-]+\/)+[A-Za-z0-9._@%+~-]*/g, "[path]");
+	cleaned = cleaned.replace(/\s+/g, " ").trim();
 	if (cleaned.length === 0) return "Open Design request failed";
-	return cleaned.length > 300 ? `${cleaned.slice(0, 297)}...` : cleaned;
+	return cleaned.length > 200 ? `${cleaned.slice(0, 197)}...` : cleaned;
 }

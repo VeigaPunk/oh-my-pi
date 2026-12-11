@@ -21,7 +21,7 @@
 
 - `openDesign.enabled` defaults to `false`. The tool is created only when the operator enables it; the flag is read from the operator's layers only (`grantAuthority()`), so a project settings file cannot turn it on.
 - `openDesign.daemonUrl` points at the daemon; empty means `OD_DAEMON_URL`, then `http://127.0.0.1:7456`. No parameter overrides the URL or supplies a token.
-- Approval tiers: GET actions are **read**; state-changing POST/DELETE actions and the local export write are **write**; `startRun`, `installPlugin`, `runRoutine`, `deploy`, and `critique` are **exec**.
+- Approval tiers: GET actions are **read**; state-changing POST/DELETE actions and the local export write are **write**; `startRun`, `installPlugin`, `applyPlugin`, `runRoutine`, `deploy`, `critique`, `refreshLiveArtifact`, `extractBrand`, `importFolder`, and `importDesignSystem` with `source: "local"` are **exec** (they start or apply work, publish, re-run connector data, make the daemon fetch a URL, or read a host directory).
 - `exportProject` writes exactly one local file, never overwrites, and applies `tools.restrictedFolders`. `waitRun` polls instead of holding a stream.
 
 ## Inputs
@@ -42,7 +42,7 @@
 - **Status and catalog**: `status`, `agents`, `designSystems`, `designSystem`, `designSystemPreview`, `designSystemShowcase`, `skills`, `skill`, `skillExample`, `plugins`, `plugin`, `templates`, `designTemplates`, `promptTemplates`, `brands`, `brand`, `mediaModels`, `routines`, `conformance`.
 - **Projects and files**: `projects`, `createProject`, `project`, `deleteProject`, `files`, `filePreview`, `conversations`, `previewUrl`, `duplicateProject`, `mediaTasks`, `refreshLiveArtifact`, `liveArtifacts`, `liveArtifactPreview`.
 - **Runs**: `runs`, `startRun`, `run`, `cancelRun`, `waitRun` (polls `run` until a terminal status or the deadline; the raw `runEvents` stream is not exposed to the model).
-- **Export and deploy**: `exportManifest`, `exportProject` (`html` | `pdf` | `pptx` | `image` | `zip` | `mp4`), `deployPreflight`, `deploy`, `deployments`.
+- **Export and deploy**: `exportManifest`, `exportProject` (`html` | `pdf` | `pptx` | `image` | `zip` | `mp4`), `deployPreflight`, `deploy`, `deployments`. `html`/`zip` work on any daemon, `mp4` delivers an existing rendered video, and `pdf`/`pptx`/`image` need the daemon's desktop runtime (they answer `501` on a headless daemon).
 - **Mutating catalog operations**: `importDesignSystem` (`{ source: "github" | "local" | "shadcn", … }`), `installPlugin`, `applyPlugin`, `uninstallPlugin`, `extractBrand`, `runRoutine`.
 - **Import, critique, clip**: `importClaudeDesign`, `importFolder`, `critique`, `clip`.
 

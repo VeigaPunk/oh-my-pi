@@ -314,9 +314,11 @@ export interface ProjectExportManifestResponse {
 }
 
 /**
- * Format names accepted by the proxy route (CONTRACT.md). The daemon's own
- * `EXPORT_FORMATS` is `html | pdf | image | pptx`; `mp4` and `zip` are proxy
- * names and the daemon rejects them with `BAD_REQUEST` until it grows them.
+ * Format names accepted by the proxy route (CONTRACT.md). Only `html`, `pdf`, `pptx` and `image` are
+ * formats of the daemon's own `POST /api/projects/:id/export`; `zip` streams the project archive and
+ * `mp4` delivers an already-rendered video from the project's files, so the proxy serves both without
+ * asking the daemon to export them. `pdf`, `pptx` and `image` are rendered by the daemon's desktop
+ * screenshot pipeline and answer `501 UPSTREAM_UNAVAILABLE` on a headless daemon.
  */
 export type ExportFormat = "html" | "pdf" | "pptx" | "mp4" | "zip" | "image";
 

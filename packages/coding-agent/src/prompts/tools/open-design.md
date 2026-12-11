@@ -4,8 +4,9 @@
 creates projects, starts and watches runs, saves exports, deploys, imports, and manages design systems,
 skills, plugins, templates, brands, live artifacts, media, critique, automations, and browser clips.
 
-The daemon URL and token are operator settings. Never ask for, paste, or invent a daemon URL or
-credential: there is deliberately no parameter for either.
+The daemon URL and token are operator settings (settings, then a launch-shell variable); a project
+`.env` cannot set either. Never ask for, paste, or invent a daemon URL or credential: there is
+deliberately no parameter for either.
 
 ## Call shape
 
@@ -82,7 +83,10 @@ deliverable; read the run's deliverable fields before claiming the project is fi
 - `exportProject`: `id` + `output`; `body.format` is required and must be `html`, `pdf`, `pptx`, `mp4`,
   `zip`, or `image`. Optional body knobs: `fileName` (source entry file; the export manifest entry is used
   when omitted), `title`, `deck`, `imageFormat` (`png`/`jpeg`), `width`, `height`, `versionId`. The download
-  is streamed to `output`; the result reports format, file name, and byte count.
+  is streamed to `output`; the result reports format, file name, and byte count. `html`, `zip` and `mp4`
+  work against any daemon (with `mp4` only when the project already has a rendered video); `pdf`, `pptx`
+  and `image` need the daemon's desktop runtime and answer `501` on a headless daemon — report that and do
+  not retry.
 - `deployPreflight`: `id`; requires `body.fileName`; optional `providerId`, `target`. Validates the deploy
   file set, size, and warnings without publishing.
 - `deploy`: `id`; requires `body.fileName`; optional `providerId` (`vercel-self` default or
