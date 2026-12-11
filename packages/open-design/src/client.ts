@@ -540,7 +540,12 @@ export class OpenDesignClient {
 	async #fetchChecked(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
 		const timeout = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
 		const signal = init.signal && timeout ? AbortSignal.any([init.signal, timeout]) : (init.signal ?? timeout);
-		const headers = requestHeaders(init.headers);
+		let headers: Headers;
+		try {
+			headers = requestHeaders(init.headers);
+		} catch {
+			throw new OpenDesignError("BAD_REQUEST", "Open Design request headers are invalid", 400);
+		}
 		const token = this.#token;
 		if (token !== undefined) headers.set("authorization", `Bearer ${token}`);
 		let response: Response;
