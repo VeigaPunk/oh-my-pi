@@ -23,7 +23,9 @@ server that serves a web surface mounts one router from `@oh-my-pi/open-design` 
 | `src/index.ts` | — | re-exports of the server side; browser code imports `@oh-my-pi/open-design/browser` and `/contract` |
 
 Discovery order: explicit option / setting `openDesign.daemonUrl` → env `OD_DAEMON_URL` → `http://127.0.0.1:7456`.
-Auth: env `OD_API_TOKEN` (or setting secret) sent as `Authorization: Bearer`. Never log or echo it.
+Auth: env `OD_API_TOKEN` (or setting secret) sent as `Authorization: Bearer`, except for media task
+waits, where the daemon reserves Bearer for run-scoped tool grants. Wait uses HTTP Basic with username
+`open-design` and the same API token, server-side only. Never log or echo either credential.
 Never shell out to `od`: on Linux `/usr/bin/od` is coreutils octal dump.
 
 ## Proxy routes (all under `/api/open-design`)
@@ -45,7 +47,9 @@ auth/CSRF rule. The router refuses any path not in this table (no generic passth
 | templates | `GET /templates`, `GET /design-templates`, `GET /prompt-templates` | same names |
 | brands | `GET /brands`, `GET /brands/:id`, `POST /brands/extract` body `{ url? , html? , name }` | `/api/brands*` |
 | live artifacts | `GET /live-artifacts`, `GET /live-artifacts/:id/preview`, `POST /live-artifacts/:id/refresh` | `/api/live-artifacts*` |
-| media | `GET /media/models`, `GET /projects/:id/media/tasks` | `/api/media*` |
+| media | `GET /media/models` (optional `cloud=true&projectId=…`), `GET /projects/:id/media/tasks` (optional `includeDone=true`) | `/api/media/models`, `/api/projects/:id/media/tasks` |
+| media generation | `POST /projects/:id/media/generate` body `GenerateMediaRequest` with `confirm: true` → 202 `GenerateMediaResponse` | `/api/projects/:id/media/generate` (confirmation consumed by omp) |
+| media wait | `POST /media/tasks/:id/wait` body `{ since?, timeoutMs? }` → `WaitMediaTaskResponse` | `/api/media/tasks/:id/wait` |
 | import | `POST /import/claude-design` (zip body), `POST /import/folder` | `/api/import*` |
 | critique | `POST /projects/:id/critique`, `GET /critique/conformance` | `/api/critique*` |
 | automations | `GET /routines`, `POST /routines/:id/run` | `/api/routines*` |
@@ -55,6 +59,23 @@ auth/CSRF rule. The router refuses any path not in this table (no generic passth
 
 Preview bodies (`…/preview`, export downloads) stream through unchanged with their content type; the
 surfaces render HTML previews only in `<iframe sandbox="allow-scripts">` without `allow-same-origin`.
+
+### Project media
+
+Both media POSTs require host write authorization before body reads. `generateMedia` additionally
+requires an explicit JSON boolean `confirm: true` acknowledging provider use and possible charges for
+this submission. Missing or false confirmation returns `400 BAD_REQUEST` without daemon dispatch.
+Generation is never automatically retried. The daemon owns provider selection, credentials and execution.
+`image` and `images` name project-relative PNG/JPEG/WebP/GIF files, at most 16 references combined;
+individual models may impose lower limits.
+
+The generation receipt `{ taskId, status, startedAt }` is acceptance, not completion. `waitMediaTask`
+polls once with a non-negative `since` cursor and `timeoutMs` clamped to 0–25000 ms (default 25000).
+Its snapshot contains new `progress` and `nextSince`, unlike a task-list row's `progressCount`.
+Pass `nextSince` as the following wait's `since`. Stopping a wait does not cancel the provider task.
+Use the returned project `file` metadata for completed outputs; `intentionalStub` and
+`usedStubFallback` identify placeholders. On failure or interruption preserve `error.nextStep`;
+never automatically resubmit, even for `confirm-paid-resubmission`.
 
 ### Preview scopes (multi-file previews)
 
@@ -83,10 +104,16 @@ path for each DTO.
 
 `packages/coding-agent` registers one tool, `open_design`, with an `action` discriminant covering the
 areas above. Every result carries `details: OpenDesignToolDetails` (defined in `contract.ts`), a tagged
-union by `kind`: `status`, `project`, `projectList`, `run`, `artifact`, `export`, `designSystem`,
+union by `kind`: `status`, `project`, `projectList`, `run`, `mediaTask`, `artifact`, `export`, `designSystem`,
 `designSystemList`, `skillList`, `pluginList`, `deploy`, `error`. Previews are referenced by
 `previewUrl` relative to the proxy prefix plus an inline `thumbnailDataUrl` (≤ 64 KiB) so the collab
 transcript and the exported HTML viewer render without daemon access.
+
+The agent actions `generate_media` (exec; project `id`) and `wait_media_task` (read; task `id`)
+map to the `generateMedia` and `waitMediaTask` proxy actions. Results carry
+`{ kind: "mediaTask", projectId?, task, summary? }`, with `task` either the submission receipt or
+the wait snapshot. Failed/interrupted snapshots retain their classified error and set `isError`;
+transport failures use `kind: "error"`. Collab and exported viewers render these stored details offline.
 
 ## Mount points (owner: backend lane)
 
