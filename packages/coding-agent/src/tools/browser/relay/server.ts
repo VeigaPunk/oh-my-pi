@@ -9,6 +9,7 @@
  */
 import {
 	createOpenDesignRouter,
+	isPreviewScopePath,
 	OPEN_DESIGN_PREFIX,
 	OpenDesignClient,
 	type OpenDesignRouter,
@@ -91,6 +92,7 @@ function withOpenDesignCors(response: Response, origin: string | null): Response
  */
 async function handleOpenDesign(
 	req: Request,
+	pathname: string,
 	server: Bun.Server<SocketData>,
 	bridge: RelayBridge,
 	route: () => Promise<OpenDesignRouter>,
@@ -113,6 +115,13 @@ async function handleOpenDesign(
 	}
 	if (req.method !== "GET" && req.method !== "POST" && req.method !== "DELETE")
 		return new Response("Method not allowed", { status: 405, headers: { Allow: OPEN_DESIGN_METHODS } });
+	// A preview file under a live scope is a sandboxed iframe navigation: no bearer, no Origin, no CORS.
+	// The scope is the capability; the relay never mints it, the page's action handler does.
+	if (req.method === "GET" && isPreviewScopePath(pathname)) {
+		server.timeout(req, 0);
+		const openDesign = await route();
+		return (await openDesign(req)) ?? new Response("Not found", { status: 404 });
+	}
 	const access = bridge.openDesignAccess(req);
 	if (access.state !== "ok")
 		return new Response(
@@ -207,7 +216,7 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 			const path = url.pathname.replace(/\/+$/, "") || "/";
 			const origin = req.headers.get("origin");
 			if (path === OPEN_DESIGN_PREFIX || path.startsWith(`${OPEN_DESIGN_PREFIX}/`))
-				return handleOpenDesign(req, srv, bridge, routeOpenDesign, origin, log);
+				return handleOpenDesign(req, path, srv, bridge, routeOpenDesign, origin, log);
 			if (path === "/cdp" || (path === "/ext" && !opts.chatOnly)) {
 				const ext = path === "/ext";
 				// Browsers set Origin on websocket upgrades; native CDP clients don't. `/cdp` rejects any Origin so a web

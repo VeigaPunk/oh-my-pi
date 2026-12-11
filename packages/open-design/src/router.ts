@@ -16,11 +16,17 @@
  *   previews and exports also get `Content-Security-Policy: sandbox allow-scripts`.
  * - Errors are `{ error: { code, message } }` with bearer tokens redacted; raw
  *   daemon error bodies are never reflected.
+ *
+ * Two capability routes sit beside the table: `POST /projects/:id/preview-scope` mints a
+ * short-lived, project-bound token (write-authorized like any other write), and
+ * `GET /preview/:scope/<path>` serves that project's files read-only. The scope is the
+ * authorization for the file route, because a sandboxed iframe sends no headers at all.
  */
 
 import type { OpenDesignAction, OpenDesignErrorCode, OpenDesignMethod, OpenDesignRoute } from "./contract";
-import { OPEN_DESIGN_PREFIX, OPEN_DESIGN_ROUTES } from "./contract";
+import { OPEN_DESIGN_PREFIX, OPEN_DESIGN_ROUTES, type OpenDesignPreviewScope, previewScopeUrlPrefix } from "./contract";
 import { OpenDesignClient, OpenDesignError, type OpenDesignRequest } from "./client";
+import { isSafePreviewPath, PREVIEW_SCOPE_PATTERN, PreviewScopeStore } from "./preview-scope";
 
 /** JSON request bodies are capped at 16 MiB. */
 const JSON_BODY_LIMIT = 16 * 1024 * 1024;
@@ -87,6 +93,11 @@ export interface OpenDesignRouterOptions {
 	 * before the request body is read. Omitting it denies every write.
 	 */
 	authorizeWrite?: (request: Request) => boolean | Promise<boolean>;
+	/**
+	 * Preview-scope store, replaced by hosts and tests that need their own lifetime or clock.
+	 * Defaults to a fresh store with {@link PREVIEW_SCOPE_TTL_MS} and the built-in cap.
+	 */
+	previewScopes?: PreviewScopeStore;
 }
 
 /** Returns a response for requests under the Open Design prefix, `null` otherwise. */
@@ -94,6 +105,7 @@ export type OpenDesignRouter = (request: Request) => Promise<Response | null>;
 
 export function createOpenDesignRouter(options: OpenDesignRouterOptions = {}): OpenDesignRouter {
 	const client = options.client ?? new OpenDesignClient();
+	const previewScopes = options.previewScopes ?? new PreviewScopeStore();
 
 	return async (request: Request): Promise<Response | null> => {
 		const url = new URL(request.url, "http://open-design.invalid");
@@ -101,6 +113,9 @@ export function createOpenDesignRouter(options: OpenDesignRouterOptions = {}): O
 		if (pathname !== OPEN_DESIGN_PREFIX && !pathname.startsWith(`${OPEN_DESIGN_PREFIX}/`)) return null;
 
 		try {
+			const capability = await handlePreviewCapability(request, pathname, client, previewScopes, options);
+			if (capability !== undefined) return capability;
+
 			const segments = parsePath(pathname);
 			const matches = segments ? matchRoutes(segments) : [];
 			if (matches.length === 0 || isReservedStaticRoute(matches)) {
@@ -135,6 +150,168 @@ export function createOpenDesignRouter(options: OpenDesignRouterOptions = {}): O
 			return errorResponseFrom(error);
 		}
 	};
+}
+
+/**
+ * Answer the two preview-capability routes, or `undefined` when the request is not one of them.
+ *
+ * `POST /projects/:id/preview-scope` is a write: the host's `authorizeWrite` runs before the body is
+ * read. `GET /preview/:scope/<path>` needs no host authorization — the unguessable scope is the
+ * capability, and a sandboxed iframe can send nothing else. Every resolution is bound to the
+ * project the scope was minted for, so a scope can never reach another project's files.
+ */
+async function handlePreviewCapability(
+	request: Request,
+	pathname: string,
+	client: OpenDesignClient,
+	previewScopes: PreviewScopeStore,
+	options: OpenDesignRouterOptions,
+): Promise<Response | undefined> {
+	const relative = pathname.slice(OPEN_DESIGN_PREFIX.length);
+	const method = request.method.toUpperCase();
+
+	if (relative.startsWith("/preview/")) {
+		if (method !== "GET") {
+			return errorResponse(405, "BAD_REQUEST", "Method not allowed", { allow: "GET" });
+		}
+		return serveScopedPreview(relative, client, previewScopes, request.signal);
+	}
+
+	const mint = /^\/projects\/([^/]+)\/preview-scope$/.exec(relative);
+	if (!mint) return undefined;
+	if (method !== "POST") {
+		return errorResponse(405, "BAD_REQUEST", "Method not allowed", { allow: "POST" });
+	}
+	let projectId: string;
+	try {
+		projectId = decodeURIComponent(mint[1] ?? "");
+	} catch {
+		return errorResponse(400, "BAD_REQUEST", "Invalid project id");
+	}
+	if (projectId.length === 0 || projectId.length > 200 || /[\\/\0]/.test(projectId) || /^\.+$/.test(projectId)) {
+		return errorResponse(400, "BAD_REQUEST", "Invalid project id");
+	}
+	let authorized = false;
+	if (options.authorizeWrite) {
+		try {
+			authorized = (await options.authorizeWrite(request)) === true;
+		} catch {
+			authorized = false;
+		}
+	}
+	if (!authorized) return errorResponse(403, "FORBIDDEN", "Open Design writes require host authorization");
+
+	const body = await readJsonBody(request);
+	const entry = previewEntry(body);
+	const { scope, expiresAt } = previewScopes.mint(projectId);
+	const minted: OpenDesignPreviewScope = {
+		scope,
+		url: `${OPEN_DESIGN_PREFIX}${previewScopeUrlPrefix(scope)}/${encodePrefixedPath(entry)}`,
+		expiresAt,
+	};
+	return new Response(JSON.stringify(minted), {
+		status: 200,
+		headers: {
+			"cache-control": "no-store",
+			"content-type": "application/json; charset=utf-8",
+			"x-content-type-options": "nosniff",
+		},
+	});
+}
+
+/** Default entry file for a minted scope and the only shape the body may take. */
+const DEFAULT_PREVIEW_ENTRY = "index.html";
+
+function previewEntry(body: unknown): string {
+	if (body === undefined || body === null) return DEFAULT_PREVIEW_ENTRY;
+	if (typeof body !== "object" || Array.isArray(body)) {
+		throw new OpenDesignError("BAD_REQUEST", "preview-scope body must be a JSON object", 400);
+	}
+	const entry = (body as Record<string, unknown>).entry;
+	if (entry === undefined) return DEFAULT_PREVIEW_ENTRY;
+	if (typeof entry !== "string" || !isSafePreviewPath(entry) || /%[0-9a-f]{2}/i.test(entry)) {
+		throw new OpenDesignError("BAD_REQUEST", "entry must be a project-relative file path", 400);
+	}
+	return entry;
+}
+
+/** Serve one project file through a live scope; unknown, expired or malformed scopes are a bare 404. */
+async function serveScopedPreview(
+	relative: string,
+	client: OpenDesignClient,
+	previewScopes: PreviewScopeStore,
+	signal: AbortSignal,
+): Promise<Response> {
+	const match = /^\/preview\/([^/]+)\/(.+)$/.exec(relative);
+	const scope = match?.[1];
+	const rawPath = match?.[2];
+	if (!scope || !rawPath || !PREVIEW_SCOPE_PATTERN.test(scope)) return notFound();
+	const bound = previewScopes.resolve(scope);
+	if (!bound) return notFound();
+
+	let path: string;
+	try {
+		path = rawPath.split("/").map(decodeURIComponent).join("/");
+	} catch {
+		return notFound();
+	}
+	if (!isSafePreviewPath(path) || /%[0-9a-f]{2}/i.test(path)) return notFound();
+
+	const encoded = path
+		.split("/")
+		.map(segment => encodeURIComponent(segment))
+		.join("/");
+	let response: Response;
+	try {
+		response = await client.send(`/api/projects/${encodeURIComponent(bound.projectId)}/raw/${encoded}`, {
+			method: "GET",
+			signal,
+		});
+	} catch (error) {
+		if (error instanceof OpenDesignError && (error.status === 404 || error.status === 400)) return notFound();
+		throw error;
+	}
+	return withPreviewFileHeaders(response);
+}
+
+/** Headers every scope-served file carries: sandboxed markup, no caching, no referrer, no sniffing. */
+function withPreviewFileHeaders(response: Response): Response {
+	const headers = new Headers();
+	const contentType = response.headers.get("content-type");
+	if (contentType) headers.set("content-type", contentType);
+	headers.set("cache-control", "no-store");
+	headers.set("x-content-type-options", "nosniff");
+	headers.set("referrer-policy", "no-referrer");
+	if (contentType !== null && isRenderableMarkup(contentType)) {
+		headers.set("content-security-policy", "sandbox allow-scripts");
+	}
+	const body = response.status === 204 || response.status === 205 || response.status === 304 ? null : response.body;
+	return new Response(body, { status: 200, headers });
+}
+
+/** Percent-encode each segment of a project-relative path, keeping `/` as the separator. */
+function encodePrefixedPath(path: string): string {
+	return path
+		.split("/")
+		.map(segment => encodeURIComponent(segment))
+		.join("/");
+}
+
+/** Markup a browser executes or renders as a document: the types that need the sandbox CSP. */
+function isRenderableMarkup(contentType: string): boolean {
+	return (
+		contentType.startsWith("text/html") ||
+		contentType.startsWith("application/xhtml+xml") ||
+		contentType.startsWith("image/svg+xml")
+	);
+}
+
+/** A bare 404: an unknown or expired scope must not confirm that anything exists. */
+function notFound(): Response {
+	return new Response("Not Found", {
+		status: 404,
+		headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" },
+	});
 }
 
 /**
@@ -324,12 +501,7 @@ function finalizeResponse(response: Response, action: OpenDesignAction): Respons
 	if (contentDisposition) headers.set("content-disposition", contentDisposition);
 	headers.set("cache-control", "no-store");
 	headers.set("x-content-type-options", "nosniff");
-	const renderable =
-		contentType !== null &&
-		(contentType.startsWith("text/html") ||
-			contentType.startsWith("application/xhtml+xml") ||
-			contentType.startsWith("image/svg+xml"));
-	if (PREVIEW_ACTIONS[action] === true || renderable) {
+	if (PREVIEW_ACTIONS[action] === true || (contentType !== null && isRenderableMarkup(contentType))) {
 		headers.set("content-security-policy", "sandbox allow-scripts");
 	}
 	const body = response.status === 204 || response.status === 205 || response.status === 304 ? null : response.body;

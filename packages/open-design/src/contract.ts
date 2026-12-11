@@ -19,6 +19,47 @@ export const OPEN_DESIGN_PREFIX = "/api/open-design";
 
 export type OpenDesignMethod = "GET" | "POST" | "DELETE";
 
+/**
+ * A minted preview capability: one unguessable token, bound to one project, that lets a sandboxed
+ * iframe load the project's entry file and its sibling assets without sending any header.
+ *
+ * The scope is the authorization. It is minted by a write-authorized route, expires on its own, and
+ * never leaves the hosting server's memory.
+ */
+export interface OpenDesignPreviewScope {
+	/** 32 random bytes, base64url (43 characters). */
+	scope: string;
+	/** Preview URL for the entry file, relative to the proxy prefix and already scope-addressed. */
+	url: string;
+	/** Epoch milliseconds when the scope stops authorizing. */
+	expiresAt: number;
+}
+
+/** Scope lifetime: short enough that a copied URL stops working on its own. */
+export const PREVIEW_SCOPE_TTL_MS = 30 * 60_000;
+
+/** Path segment every scope-addressed preview file URL starts with, relative to the prefix. */
+export const OPEN_DESIGN_PREVIEW_SEGMENT = "preview";
+
+/** `POST` path that mints a scope for one project. */
+export function previewScopePath(projectId: string): string {
+	return `/projects/${encodeURIComponent(projectId)}/preview-scope`;
+}
+
+/** Prefix (relative to the proxy mount) of every scope-addressed file URL. */
+export function previewScopeUrlPrefix(scope: string): string {
+	return `/${OPEN_DESIGN_PREVIEW_SEGMENT}/${encodeURIComponent(scope)}`;
+}
+
+/**
+ * Whether `pathname` is a scope-addressed preview file request under `prefix` (default
+ * {@link OPEN_DESIGN_PREFIX}). Hosts use this to admit those requests without their own bearer or
+ * `Origin` rule: a sandboxed iframe sends neither, and the scope itself is the capability.
+ */
+export function isPreviewScopePath(pathname: string, prefix: string = OPEN_DESIGN_PREFIX): boolean {
+	return pathname.startsWith(`${prefix}/` + OPEN_DESIGN_PREVIEW_SEGMENT + "/");
+}
+
 export interface OpenDesignRoute {
 	readonly method: OpenDesignMethod;
 	readonly path: string;

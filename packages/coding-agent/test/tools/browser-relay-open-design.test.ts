@@ -243,6 +243,28 @@ describe("browser relay Open Design pairing", () => {
 		}
 	});
 
+	it("admits a scope-served preview file without the bearer, and nothing else", async () => {
+		const relay = startRelay();
+		const { pairing } = await pairExtension(relay);
+		// A scope is 32 random bytes as base64url; the router answers an unknown one with a bare 404, so
+		// reaching that 404 without any Authorization header proves the path itself was admitted.
+		const scopePath = `${pairing.baseUrl}/preview/${"A".repeat(43)}/index.html`;
+
+		const preview = await fetch(scopePath);
+		expect(preview.status).toBe(404);
+		expect(preview.headers.get("access-control-allow-origin")).toBeNull();
+
+		const previewWrite = await fetch(scopePath, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: "{}",
+		});
+		expect([401, 403, 405]).toContain(previewWrite.status);
+
+		const otherRead = await fetch(`${pairing.baseUrl}${UNKNOWN_PATH}`);
+		expect([401, 403]).toContain(otherRead.status);
+	});
+
 	it("lets the paired extension read and write with exact-origin CORS, and a browser GET may omit Origin", async () => {
 		const relay = startRelay();
 		const { pairing } = await pairExtension(relay);
