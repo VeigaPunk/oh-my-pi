@@ -8,7 +8,7 @@ const SESSION_ENDPOINT = "/api/open-design/session";
  * Per-page write token from the stats server. The server hands it out only to
  * a dashboard reached over loopback, so a cross-site page or a remotely served
  * dashboard cannot obtain it. Fetched once; a refusal is remembered rather
- * than retried, and Open Design writes stay unavailable for this page.
+ * than retried; the page then shows the loopback-only notice.
  */
 let sessionToken: Promise<string> | null = null;
 

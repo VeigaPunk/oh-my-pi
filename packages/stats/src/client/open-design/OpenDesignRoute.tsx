@@ -89,9 +89,11 @@ export function OpenDesignRoute({ active, path, onPathChange }: OpenDesignRouteP
 			/>
 			{writable === false && (
 				<div className="od-readonly rise" role="status">
-					Read-only: this dashboard was not opened on this machine, so creating, running, exporting and other Open
-					Design changes, plus HTML previews, are unavailable. Open it at <span className="mono">localhost</span>{" "}
-					or <span className="mono">127.0.0.1</span> to use them.
+					Open Design is only available when this dashboard is opened on this machine. Reached through a network
+					address, tunnel or proxy, the stats server refuses Open Design requests. Open it at{" "}
+					<span className="mono">localhost</span> or <span className="mono">127.0.0.1</span>; from another machine,
+					forward the port with <span className="mono">ssh -L</span> and open it at{" "}
+					<span className="mono">localhost</span>.
 				</div>
 			)}
 			<nav className="od-tabs rise" aria-label="Open Design sections">
