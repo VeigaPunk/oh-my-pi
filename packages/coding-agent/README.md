@@ -43,3 +43,19 @@ The agent supports three mutually-exclusive memory backends, selected via the `m
    - `HINDSIGHT_BANK_MISSION`, `HINDSIGHT_DEBUG`
 
 Switching backends mid-session immediately replaces the live backend, memory tools, listeners, and system-prompt context. Existing users with `memories.enabled = true|false` are migrated to `memory.backend = "local"|"off"` exactly once on first launch; afterward, `memory.backend` is the sole runtime selector.
+
+## Open Design
+
+The `open_design` tool and `omp open-design` command drive a local [Open Design](https://github.com/nexu-io/open-design) daemon (pinned v0.27.4): projects, agent runs, previews, exports, deploys, design systems, skills, plugins, templates, brands, live artifacts, media tasks, imports, critique, and browser clips. The integration speaks HTTP through a fixed proxy route table; it never runs the `od` CLI and never exposes the daemon token to a browser.
+
+The tool is off by default. Enable it and point it at the daemon in global config (a project `.omp/config.yml` cannot enable it or redirect the URL):
+
+```yaml
+openDesign:
+   enabled: true
+   daemonUrl: http://127.0.0.1:7456
+```
+
+`OD_DAEMON_URL` and `OD_API_TOKEN` are the environment fallbacks. The CLI works even when the tool is disabled. See the [Open Design guide](../../docs/open-design.md) for setup (source and Docker quickstarts), the surface matrix (stats dashboard, browser relay, collab transcripts, HTML export viewer), the full action map and required body shapes, example workflows, security, and troubleshooting. Command syntax is in the [CLI reference](../../docs/cli-reference.md#subcommands).
+
+The agent tool replaces the raw run event stream with `waitRun` (`timeoutMs`), writes exports to an `output` path without overwriting, and returns bounded text with structured details and offline thumbnails. The CLI exposes every kebab-case action plus `run` (`startRun`), `get-run` (`run`), and `export` (`exportProject`).

@@ -1,0 +1,586 @@
+import * as fs from "node:fs/promises";
+import type { Stats } from "node:fs";
+import * as path from "node:path";
+import type { AgentTool, AgentToolResult, ToolApprovalDecision } from "@oh-my-pi/pi-agent-core";
+import { type } from "@oh-my-pi/omptype";
+import {
+	OPEN_DESIGN_ROUTES,
+	OpenDesignClient,
+	OpenDesignError,
+	type OpenDesignAction,
+	type OpenDesignErrorCode,
+	type OpenDesignExportDetails,
+	type OpenDesignRequest,
+	type OpenDesignToolDetails,
+	readPluginInstall,
+} from "@oh-my-pi/open-design";
+import {
+	errorMessage,
+	formatBytes,
+	isEexist,
+	isEnoent,
+	isRecord,
+	prompt,
+	sanitizeText,
+	truncate,
+} from "@oh-my-pi/pi-utils";
+import openDesignDescription from "../prompts/tools/open-design.md" with { type: "text" };
+import { shortenPath } from "../utils/render-utils";
+import type { ToolSession } from ".";
+import { truncateForPrompt } from "./approval";
+import { approvalTargetKey } from "./approval-targets";
+import { openDesignDetails } from "./open-design-details";
+import { resolveToCwd } from "./path-utils";
+import { cfgOpenDesignDaemonUrl, cfgOpenDesignEnabled } from "./settings";
+import { ToolAbortError, ToolError, throwIfAborted } from "./tool-errors";
+
+const DEFAULT_WAIT_TIMEOUT_MS = 120_000;
+const MIN_WAIT_TIMEOUT_MS = 1_000;
+const MAX_WAIT_TIMEOUT_MS = 600_000;
+const WAIT_POLL_MS = 250;
+const MAX_RESULT_TEXT_CHARS = 4_000;
+const MAX_ERROR_MESSAGE_CHARS = 600;
+/** Matches the proxy router's Claude Design ZIP limit. */
+const MAX_ZIP_BYTES = 100 * 1024 * 1024;
+
+const EXPORT_FORMATS = ["html", "pdf", "pptx", "mp4", "zip", "image"] as const;
+type ExportFormat = (typeof EXPORT_FORMATS)[number];
+const EXPORT_FORMAT_NAMES: Record<string, true> = {};
+for (const format of EXPORT_FORMATS) EXPORT_FORMAT_NAMES[format] = true;
+
+/** Actions that publish, start an agent, or install executable extension content. */
+const EXEC_ACTION_REASONS: Partial<Record<OpenDesignAction, string>> = {
+	startRun: "starts an Open Design agent run",
+	installPlugin: "installs executable plugin content",
+	runRoutine: "runs a saved automation routine",
+	deploy: "publishes the project to an external provider",
+	critique: "starts an Open Design critique run",
+};
+
+/** Daemon routes that require `query.projectId`. */
+const LIVE_ARTIFACT_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
+	liveArtifacts: true,
+	liveArtifactPreview: true,
+	refreshLiveArtifact: true,
+};
+
+const TERMINAL_RUN_STATUSES: Record<string, true> = {
+	succeeded: true,
+	failed: true,
+	canceled: true,
+};
+
+const TOOL_ROUTE_ACTIONS = (Object.keys(OPEN_DESIGN_ROUTES) as OpenDesignAction[]).filter(
+	action => action !== "runEvents",
+);
+
+const actionSchema = type
+	.enumerated(...TOOL_ROUTE_ACTIONS, "waitRun")
+	.describe("operation to perform; waitRun polls a run instead of opening its event stream");
+
+export const openDesignSchema = type({
+	action: actionSchema,
+	"id?": type("string").describe("project, run, design-system, skill, plugin, brand, live artifact, or routine id"),
+	"name?": type("string").describe("project file name, used by filePreview"),
+	"query?": type("Record<string, string>").describe("query-string parameters; live artifacts require { projectId }"),
+	"body?": type("Record<string, unknown>").describe("JSON request body for POST actions"),
+	"input?": type("string").describe("local path to the Claude Design ZIP for importClaudeDesign"),
+	"output?": type("string").describe(
+		"local destination file for exportProject; an existing file is never overwritten",
+	),
+	"timeoutMs?": type("number").describe(
+		"waitRun deadline in milliseconds (default 120000, clamped to 1..600000); other actions use the client timeout",
+	),
+});
+
+export type OpenDesignParams = typeof openDesignSchema.infer;
+type OpenDesignToolAction = OpenDesignAction | "waitRun";
+
+function paramsOf(args: unknown): Partial<OpenDesignParams> {
+	return typeof args === "object" && args !== null ? (args as Partial<OpenDesignParams>) : {};
+}
+
+function actionOf(args: unknown): OpenDesignToolAction | undefined {
+	const action = paramsOf(args).action;
+	return typeof action === "string" ? (action as OpenDesignToolAction) : undefined;
+}
+
+function requireId(params: OpenDesignParams): string {
+	const id = params.id?.trim();
+	if (!id) throw new ToolError(`action ${params.action} requires id`);
+	return id;
+}
+
+function requireString(value: string | undefined, field: string, action: string): string {
+	const trimmed = value?.trim();
+	if (!trimmed) throw new ToolError(`action ${action} requires ${field}`);
+	return trimmed;
+}
+
+function exportFormatOf(body: Record<string, unknown> | undefined): ExportFormat {
+	const format = body?.format;
+	if (typeof format !== "string" || EXPORT_FORMAT_NAMES[format] !== true) {
+		throw new ToolError(`exportProject requires body.format to be one of: ${EXPORT_FORMATS.join(", ")}`);
+	}
+	return format as ExportFormat;
+}
+
+function clampWaitTimeout(value: number | undefined): number {
+	if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_WAIT_TIMEOUT_MS;
+	return Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(MIN_WAIT_TIMEOUT_MS, Math.round(value)));
+}
+
+function formatTimeout(timeoutMs: number): string {
+	return timeoutMs < 1_000 ? `${timeoutMs}ms` : `${Math.round(timeoutMs / 1_000)}s`;
+}
+
+function validateParams(params: OpenDesignParams): void {
+	const action = params.action;
+	if (action === "waitRun") {
+		requireId(params);
+		return;
+	}
+	const route = OPEN_DESIGN_ROUTES[action];
+	if (!route) throw new ToolError(`unknown open_design action: ${String(action)}`);
+	if (route.path.includes(":id")) requireId(params);
+	if (route.path.includes(":name")) {
+		requireString(params.name, "name", action);
+	}
+	if (LIVE_ARTIFACT_ACTIONS[action] === true && !params.query?.projectId) {
+		throw new ToolError(`action ${action} requires query.projectId`);
+	}
+	if (action === "exportProject") {
+		requireString(params.output, "output", action);
+		exportFormatOf(params.body);
+	}
+	if (action === "importClaudeDesign") {
+		requireString(params.input, "input", action);
+		if (params.body !== undefined) {
+			throw new ToolError("importClaudeDesign takes the ZIP via input; do not pass body");
+		}
+	}
+	if (action === "installPlugin" && typeof params.body?.source !== "string") {
+		throw new ToolError("installPlugin requires body.source (marketplace name, github:, https://, or a local path)");
+	}
+}
+
+function requestOptions(params: OpenDesignParams, signal: AbortSignal | undefined): OpenDesignRequest {
+	const options: OpenDesignRequest = {};
+	if (params.id !== undefined) options.id = params.id;
+	if (params.name !== undefined) options.name = params.name;
+	if (params.query !== undefined) options.query = params.query;
+	if (params.body !== undefined) options.body = params.body;
+	if (signal) options.signal = signal;
+	return options;
+}
+
+function errorCodeForStatus(status: number): OpenDesignErrorCode {
+	switch (status) {
+		case 400:
+			return "BAD_REQUEST";
+		case 401:
+			return "UNAUTHORIZED";
+		case 403:
+			return "FORBIDDEN";
+		case 404:
+			return "NOT_FOUND";
+		default:
+			return "DAEMON_ERROR";
+	}
+}
+
+/** Read a bounded, token-free message from a non-ok streaming response. */
+async function streamingResponseError(response: Response): Promise<OpenDesignError> {
+	let text = "";
+	try {
+		text = await response.text();
+	} catch {
+		// The status alone still identifies the failure.
+	}
+	let message = `${response.status}${response.statusText ? ` ${response.statusText}` : ""}`;
+	if (text.trim()) {
+		try {
+			const payload: unknown = JSON.parse(text);
+			const record = isRecord(payload) ? payload : {};
+			const candidate = [record.error, record.message, record.detail].find(
+				value => typeof value === "string" && value.trim().length > 0,
+			);
+			message = typeof candidate === "string" ? candidate : message;
+		} catch {
+			message = truncate(text.trim(), 300);
+		}
+	}
+	return new OpenDesignError(errorCodeForStatus(response.status), redactSecrets(message), response.status);
+}
+
+function isAbortError(error: unknown): boolean {
+	if (typeof error !== "object" || error === null || !("name" in error)) return false;
+	const name = error.name;
+	return name === "AbortError" || name === "TimeoutError" || name === "ToolAbortError";
+}
+
+const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+	[/\b(Bearer\s+)[^\s"',;]+/gi, "$1[redacted]"],
+	[/\b((?:api[_-]?key|token|authorization|secret|password)\s*[=:]\s*)["']?[^\s"',;]+/gi, "$1[redacted]"],
+];
+
+/** Keep daemon/local error text single-object and free of credential-shaped values. */
+function redactSecrets(text: string): string {
+	let result = text;
+	for (const [pattern, replacement] of SECRET_PATTERNS) result = result.replace(pattern, replacement);
+	return truncate(sanitizeText(result), MAX_ERROR_MESSAGE_CHARS);
+}
+
+function classifyError(error: unknown): { code: OpenDesignErrorCode; message: string } {
+	if (error instanceof OpenDesignError) return { code: error.code, message: redactSecrets(error.message) };
+	if (error instanceof ToolError) return { code: "BAD_REQUEST", message: redactSecrets(error.message) };
+	return { code: "DAEMON_ERROR", message: redactSecrets(errorMessage(error)) };
+}
+
+function nameList(items: ReadonlyArray<{ name?: string; id?: string; title?: string }>, limit = 8): string {
+	const names = items
+		.slice(0, limit)
+		.map(item => item.name ?? item.title ?? item.id)
+		.filter((name): name is string => typeof name === "string" && name.length > 0);
+	const suffix = items.length > names.length ? `, +${items.length - names.length} more` : "";
+	return names.length > 0 ? `${names.join(", ")}${suffix}` : `${items.length} item(s)`;
+}
+
+function fallbackDetailsText(details: OpenDesignToolDetails): string {
+	switch (details.kind) {
+		case "status":
+			return `Open Design daemon at ${details.status.daemonUrl}: reachable=${details.status.reachable}, version=${details.status.version ?? "unknown"}, auth=${details.status.auth}`;
+		case "project":
+			return `Project ${details.project.id} "${details.project.name}"${details.files ? `, ${details.files.length} file(s)` : ""}`;
+		case "projectList":
+			return `${details.projects.length} project(s): ${nameList(details.projects)}`;
+		case "run": {
+			const error = details.run.error ? `: ${truncate(details.run.error, 200)}` : "";
+			return `Run ${details.run.id}: ${details.run.status}${details.progress === undefined ? "" : ` (${Math.round(details.progress * 100)}%)`}${error}`;
+		}
+		case "artifact":
+			return `Preview "${details.name}" (${details.id})`;
+		case "export":
+			return `Export ${details.format}: ${details.fileName}${details.bytes === undefined ? "" : ` (${formatBytes(details.bytes)})`}`;
+		case "designSystem":
+			return `Design system ${details.designSystem.id} "${details.designSystem.title}"`;
+		case "designSystemList":
+			return `${details.designSystems.length} design system(s): ${nameList(details.designSystems)}`;
+		case "skillList":
+			return `${details.skills.length} skill(s): ${nameList(details.skills)}`;
+		case "pluginList":
+			return `${details.plugins.length} plugin(s): ${nameList(details.plugins)}`;
+		case "deploy":
+			return `Deployment for ${details.projectId}: ${details.status ?? "unknown"}${details.url ? ` at ${details.url}` : ""}`;
+		case "error":
+			return `${details.code}: ${details.message}`;
+	}
+}
+
+function describeDetails(details: OpenDesignToolDetails): string {
+	const lines: string[] = [];
+	const summary = details.summary?.trim();
+	lines.push(summary && summary.length > 0 ? summary : fallbackDetailsText(details));
+	if (details.previewUrl) lines.push(`Preview: ${details.previewUrl}`);
+	return truncate(sanitizeText(lines.join("\n")), MAX_RESULT_TEXT_CHARS);
+}
+
+/** Refuse a destination that already exists before doing any export work. */
+async function assertDestinationFree(destination: string, label: string): Promise<void> {
+	try {
+		await fs.stat(destination);
+	} catch (error) {
+		if (isEnoent(error)) return;
+		throw error;
+	}
+	throw new ToolError(`Refusing to overwrite existing file: ${label}`);
+}
+
+/** The download name the daemon advertises, if it is safe to display. */
+function responseFileName(header: string | null): string | undefined {
+	if (!header) return undefined;
+	const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header)?.[1];
+	if (encoded) {
+		try {
+			return path.basename(decodeURIComponent(encoded));
+		} catch {
+			// Fall back to the plain filename parameter.
+		}
+	}
+	const plain = /filename="?([^";]+)"?/i.exec(header)?.[1]?.trim();
+	return plain ? path.basename(plain) : undefined;
+}
+
+/** Create the destination exclusively, refusing to replace an existing file. */
+async function openExclusive(destination: string, label: string): Promise<fs.FileHandle> {
+	await fs.mkdir(path.dirname(destination), { recursive: true });
+	try {
+		return await fs.open(destination, "wx");
+	} catch (error) {
+		if (isEexist(error)) throw new ToolError(`Refusing to overwrite existing file: ${label}`);
+		if (isEnoent(error)) throw new ToolError(`Cannot write ${label}: parent directory is missing`);
+		throw error;
+	}
+}
+
+/** Stream an export response into a new file; a failed or aborted write leaves no partial file. */
+async function writeExportResponse(
+	response: Response,
+	destination: string,
+	label: string,
+	signal: AbortSignal | undefined,
+): Promise<number> {
+	if (!response.body) {
+		throw new OpenDesignError("INVALID_RESPONSE", "export response has no body", response.status || 502);
+	}
+	const handle = await openExclusive(destination, label);
+	const reader = response.body.getReader();
+	let bytes = 0;
+	let completed = false;
+	try {
+		while (true) {
+			throwIfAborted(signal);
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (value && value.byteLength > 0) {
+				await handle.write(value);
+				bytes += value.byteLength;
+			}
+		}
+		completed = true;
+		return bytes;
+	} finally {
+		if (!completed) await reader.cancel().catch(() => {});
+		await handle.close().catch(() => {});
+		if (!completed) await fs.rm(destination, { force: true }).catch(() => {});
+	}
+}
+
+export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDesignToolDetails> {
+	readonly name = "open_design";
+	readonly label = "Open Design";
+	readonly description = prompt.render(openDesignDescription);
+	readonly parameters = openDesignSchema;
+	readonly strict = true;
+	readonly summary = "Create, run, export, and deploy Open Design projects, design systems, and brands";
+
+	/**
+	 * GET routes read; POST/DELETE routes mutate project state and are writes.
+	 * Starting agents/routines, installing plugins, deploying, and critiquing
+	 * cross into exec because they cause external or executable work.
+	 */
+	readonly approval = (args: unknown): ToolApprovalDecision => {
+		const action = actionOf(args);
+		if (action === undefined) return "exec";
+		if (action === "waitRun") return "read";
+		const reason = EXEC_ACTION_REASONS[action];
+		if (reason) return { tier: "exec", reason };
+		const route = OPEN_DESIGN_ROUTES[action];
+		if (!route) return "exec";
+		return route.method === "GET" ? "read" : "write";
+	};
+
+	/** Show the target and local paths, never a body that may carry page captures or HTML. */
+	readonly formatApprovalDetails = (args: unknown): string[] => {
+		const params = paramsOf(args);
+		const lines: string[] = [];
+		if (typeof params.action === "string") lines.push(`Action: ${params.action}`);
+		if (params.id) lines.push(`Id: ${truncateForPrompt(params.id)}`);
+		if (params.name) lines.push(`Name: ${truncateForPrompt(params.name)}`);
+		if (params.query) lines.push(`Query: ${truncateForPrompt(JSON.stringify(params.query))}`);
+		if (params.input) lines.push(`Input ZIP: ${truncateForPrompt(params.input)}`);
+		if (params.output) lines.push(`Output file: ${truncateForPrompt(params.output)}`);
+		if (params.body) lines.push(`Body keys: ${truncateForPrompt(Object.keys(params.body).join(", ") || "(none)")}`);
+		return lines;
+	};
+
+	/** Local ZIP inputs and export outputs are the only filesystem targets this tool touches. */
+	readonly approvalCacheTargets = (args: unknown): readonly string[] | undefined => {
+		const targets = this.#localPaths(args)
+			.map(target => approvalTargetKey(this.session.cwd, target))
+			.filter((target): target is string => target !== undefined);
+		return targets.length > 0 ? targets : undefined;
+	};
+
+	readonly approvalRestrictionPaths = (args: unknown): readonly string[] | undefined => {
+		try {
+			const targets = this.#localPaths(args).map(target => resolveToCwd(target, this.session.cwd));
+			return targets.length > 0 ? targets : undefined;
+		} catch {
+			return undefined;
+		}
+	};
+
+	readonly #client: OpenDesignClient;
+
+	constructor(private readonly session: ToolSession) {
+		const daemonUrl = cfgOpenDesignDaemonUrl.get(session.settings.grantAuthority())?.trim();
+		this.#client = new OpenDesignClient(daemonUrl ? { daemonUrl } : undefined);
+	}
+
+	static createIf(session: ToolSession): OpenDesignTool | null {
+		if (!cfgOpenDesignEnabled.get(session.settings.grantAuthority())) return null;
+		return new OpenDesignTool(session);
+	}
+
+	async execute(
+		_toolCallId: string,
+		params: OpenDesignParams,
+		signal?: AbortSignal,
+	): Promise<AgentToolResult<OpenDesignToolDetails>> {
+		try {
+			throwIfAborted(signal);
+			validateParams(params);
+			if (params.action === "waitRun") return await this.#waitForRun(params, signal);
+			if (params.action === "exportProject") return await this.#exportProject(params, signal);
+			if (params.action === "importClaudeDesign") return await this.#importClaudeDesign(params, signal);
+			if (params.action === "installPlugin") return await this.#installPlugin(params, signal);
+			return await this.#dispatch(params.action, params, signal);
+		} catch (error) {
+			if (signal?.aborted || error instanceof ToolAbortError) {
+				throw new ToolAbortError(undefined, { cause: signal?.reason ?? error });
+			}
+			if (isAbortError(error)) throw new ToolAbortError(undefined, { cause: error });
+			return this.#errorResult(paramsOf(params).action, error);
+		}
+	}
+
+	#localPaths(args: unknown): string[] {
+		const params = paramsOf(args);
+		const targets: string[] = [];
+		if (params.action === "importClaudeDesign" && typeof params.input === "string" && params.input.trim()) {
+			targets.push(params.input.trim());
+		}
+		if (params.action === "exportProject" && typeof params.output === "string" && params.output.trim()) {
+			targets.push(params.output.trim());
+		}
+		return targets;
+	}
+
+	#result(details: OpenDesignToolDetails): AgentToolResult<OpenDesignToolDetails> {
+		return {
+			content: [{ type: "text", text: describeDetails(details) }],
+			...(details.kind === "error" ? { isError: true as const } : {}),
+			details,
+		};
+	}
+
+	#errorResult(action: unknown, error: unknown): AgentToolResult<OpenDesignToolDetails> {
+		const { code, message } = classifyError(error);
+		const details: OpenDesignToolDetails = {
+			kind: "error",
+			code,
+			message,
+			summary: `open_design ${typeof action === "string" ? action : "call"} failed (${code}): ${message}`,
+		};
+		return this.#result(details);
+	}
+
+	async #dispatch(
+		action: OpenDesignAction,
+		params: OpenDesignParams,
+		signal: AbortSignal | undefined,
+	): Promise<AgentToolResult<OpenDesignToolDetails>> {
+		const options = requestOptions(params, signal);
+		const result = await this.#client.request(action, options);
+		const details = await openDesignDetails(this.#client, action, options, result);
+		return this.#result(details);
+	}
+
+	async #waitForRun(
+		params: OpenDesignParams,
+		signal: AbortSignal | undefined,
+	): Promise<AgentToolResult<OpenDesignToolDetails>> {
+		const id = requireId(params);
+		const timeoutMs = clampWaitTimeout(params.timeoutMs);
+		const deadline = Date.now() + timeoutMs;
+		const options: OpenDesignRequest = { id };
+		if (signal) options.signal = signal;
+
+		while (true) {
+			throwIfAborted(signal);
+			const run = await this.#client.request("run", options);
+			if (TERMINAL_RUN_STATUSES[run.status] === true) {
+				const details = await openDesignDetails(this.#client, "run", options, run);
+				return this.#result(details);
+			}
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) {
+				throw new OpenDesignError(
+					"TIMEOUT",
+					`run ${id} is still ${run.status} after ${formatTimeout(timeoutMs)}; call waitRun again with a larger timeoutMs`,
+					0,
+				);
+			}
+			await Bun.sleep(Math.min(WAIT_POLL_MS, remaining));
+		}
+	}
+
+	async #exportProject(
+		params: OpenDesignParams,
+		signal: AbortSignal | undefined,
+	): Promise<AgentToolResult<OpenDesignToolDetails>> {
+		const id = requireId(params);
+		const output = requireString(params.output, "output", "exportProject");
+		const format = exportFormatOf(params.body);
+		const destination = resolveToCwd(output, this.session.cwd);
+		await assertDestinationFree(destination, output);
+		const options = requestOptions(params, signal);
+		const response = await this.#client.request("exportProject", options);
+		if (!response.ok) throw await streamingResponseError(response);
+		const fileName = responseFileName(response.headers.get("content-disposition")) ?? path.basename(destination);
+		const bytes = await writeExportResponse(response, destination, output, signal);
+		const details: OpenDesignExportDetails = {
+			kind: "export",
+			format,
+			fileName,
+			bytes,
+			summary: `Exported project ${id} as ${format} to ${shortenPath(destination)} (${formatBytes(bytes)})`,
+		};
+		return this.#result(details);
+	}
+
+	async #importClaudeDesign(
+		params: OpenDesignParams,
+		signal: AbortSignal | undefined,
+	): Promise<AgentToolResult<OpenDesignToolDetails>> {
+		const input = requireString(params.input, "input", "importClaudeDesign");
+		const resolved = resolveToCwd(input, this.session.cwd);
+		const file = Bun.file(resolved);
+		let stat: Stats;
+		try {
+			stat = await file.stat();
+		} catch (error) {
+			if (isEnoent(error)) throw new ToolError(`Claude Design ZIP not found: ${input}`);
+			throw error;
+		}
+		if (!stat.isFile()) throw new ToolError(`Claude Design ZIP is not a regular file: ${input}`);
+		if (stat.size === 0) throw new ToolError(`Claude Design ZIP is empty: ${input}`);
+		if (stat.size > MAX_ZIP_BYTES) {
+			throw new ToolError(
+				`Claude Design ZIP is ${formatBytes(stat.size)}; the limit is ${formatBytes(MAX_ZIP_BYTES)}`,
+			);
+		}
+		if (!/\.zip$/i.test(path.basename(resolved))) {
+			throw new ToolError("Claude Design import requires a .zip file");
+		}
+
+		const options = requestOptions(params, signal);
+		options.body = new File([file], path.basename(resolved), { type: "application/zip" });
+		const result = await this.#client.request("importClaudeDesign", options);
+		const details = await openDesignDetails(this.#client, "importClaudeDesign", options, result);
+		return this.#result(details);
+	}
+
+	async #installPlugin(
+		params: OpenDesignParams,
+		signal: AbortSignal | undefined,
+	): Promise<AgentToolResult<OpenDesignToolDetails>> {
+		const options = requestOptions(params, signal);
+		const response = await this.#client.request("installPlugin", options);
+		if (!response.ok) throw await streamingResponseError(response);
+		const plugin = await readPluginInstall(response);
+		const details = await openDesignDetails(this.#client, "installPlugin", options, plugin);
+		return this.#result(details);
+	}
+}
