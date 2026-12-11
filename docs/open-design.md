@@ -312,6 +312,20 @@ Export details: `html` streams a standalone HTML file, `zip` streams the whole-p
 already-rendered `.mp4` from the project's file manifest (the first one, or `body.fileName`); without one the
 export fails with `NOT_FOUND`. `fileName` defaults to the project's entry file for the other formats.
 
+Availability depends on the daemon build, not on omp:
+
+| Format | What serves it | Works on a headless/source daemon |
+| --- | --- | --- |
+| `html` | daemon standalone-HTML bundler | yes |
+| `zip` | daemon project archive (`/api/projects/:id/archive`) | yes |
+| `mp4` | an existing rendered `.mp4` in the project | yes, when one exists |
+| `pdf`, `pptx`, `image` | daemon desktop screenshot renderer | **no** — they answer `501` with "screenshot export is only available in the desktop runtime" until the desktop runtime is present |
+
+Observed on the pinned headless daemon: `html` 200 `text/html`, `zip` 200 `application/zip`, `mp4` 400 when the
+named file is not a rendered video, and `pdf`/`pptx`/`image` 501 with "screenshot export is only available
+in the desktop runtime". The proxy reports the daemon's own message, so a dashboard or agent reads the real
+reason; do not retry those three against a headless daemon.
+
 Deploy notes: `providerId` is `vercel-self` or `cloudflare-pages`; `fileName` is the entry file; `target` is `preview` or
 `production` where the provider supports it. Vercel rejects an explicit `target: "production"` on the
 pinned daemon (use preview or omit `target`). Run `deploy-preflight` first to see file sizes and
