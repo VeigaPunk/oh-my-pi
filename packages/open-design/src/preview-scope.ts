@@ -29,6 +29,8 @@ export function isSafePreviewPath(path: string): boolean {
 export interface PreviewScopeEntry {
 	/** Project every path under this scope resolves against. */
 	readonly projectId: string;
+	/** Whoever minted it (a relay bearer, for example); revoking that owner drops the scope. */
+	readonly owner?: string;
 	/** Epoch ms when the scope stops authorizing. */
 	readonly expiresAt: number;
 	/** Last resolution, for least-recently-used eviction. */
@@ -59,8 +61,8 @@ export class PreviewScopeStore {
 		return this.#scopes.size;
 	}
 
-	/** Mint a scope for one project; the caller decides what URL to hand out. */
-	mint(projectId: string): { scope: string; expiresAt: number } {
+	/** Mint a scope for one project, optionally tied to an owner that can revoke it early. */
+	mint(projectId: string, owner?: string): { scope: string; expiresAt: number } {
 		const now = this.#now();
 		this.#sweep(now);
 		while (this.#scopes.size >= this.#limit) {
@@ -70,7 +72,7 @@ export class PreviewScopeStore {
 		}
 		const scope = randomScope();
 		const expiresAt = now + this.#ttlMs;
-		this.#scopes.set(scope, { projectId, expiresAt, lastUsedAt: now });
+		this.#scopes.set(scope, { projectId, ...(owner ? { owner } : {}), expiresAt, lastUsedAt: now });
 		return { scope, expiresAt };
 	}
 
@@ -88,6 +90,17 @@ export class PreviewScopeStore {
 		this.#scopes.delete(scope);
 		this.#scopes.set(scope, entry);
 		return entry;
+	}
+
+	/** Drop every live scope minted by `owner`; a revoked credential must not keep its previews alive. */
+	revokeOwner(owner: string): number {
+		let removed = 0;
+		for (const [scope, entry] of this.#scopes) {
+			if (entry.owner !== owner) continue;
+			this.#scopes.delete(scope);
+			removed++;
+		}
+		return removed;
 	}
 
 	#sweep(now: number): void {

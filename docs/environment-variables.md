@@ -585,6 +585,10 @@ daemon's own names; omp adds no prefix and no separate token setting.
 | `OD_DAEMON_URL` | Daemon base URL when `openDesign.daemonUrl` is empty (default `http://127.0.0.1:7456`). The setting wins over the variable.         |
 | `OD_API_TOKEN`  | Bearer token for the daemon, sent as `Authorization: Bearer` by the server-side client. Never exposed to a browser surface or a transcript. |
 
+Only a **launch-shell** value counts: a name any dotenv file of the current project defines is ignored, so a
+cloned repository cannot re-point the daemon or feed it a token. Set these in your shell, `~/.env`, or the
+agent directory's `.env` — not in a checkout's `.env`.
+
 ### Hindsight memory backend
 
 Each supported environment variable overrides the corresponding `hindsight.*` setting, which in
