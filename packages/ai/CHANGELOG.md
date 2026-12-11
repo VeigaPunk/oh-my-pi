@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `keys.setConfig` accepts an ordered list of key references; requests use the first unblocked entry, and `limits.rotate`/`limits.markReached` block a rejected entry so requests fall over to the next one ([#18247](https://github.com/can1357/oh-my-pi/pull/18247) by [@VeigaPunk](https://github.com/VeigaPunk))
+
 ## [19.5.1] - 2026-12-11
 
 ### Changed
