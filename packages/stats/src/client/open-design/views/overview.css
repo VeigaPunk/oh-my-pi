@@ -1,0 +1,67 @@
+/* ==========================================================================
+   Open Design overview — daemon connection, setup steps, and clickable stats.
+   ========================================================================== */
+
+.od-conn {
+	display: grid;
+	gap: 12px;
+	min-width: 0;
+}
+
+.od-conn-error {
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--bad);
+	overflow-wrap: anywhere;
+}
+
+.od-steps {
+	margin: 0;
+	padding-left: 18px;
+	display: grid;
+	gap: 6px;
+	font-size: 12.5px;
+	line-height: 1.55;
+	color: var(--ink-2);
+}
+
+.od-steps a {
+	color: var(--accent);
+}
+
+.od-steps code {
+	padding: 0 4px;
+	border: 1px solid var(--line-1);
+	border-radius: 4px;
+	background: var(--raised);
+	font-size: 11.5px;
+}
+
+/* A Stat is inert, so counting tiles wrap it in a real button. */
+.od-stat-link {
+	display: flex;
+	flex-direction: column;
+	appearance: none;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	min-width: 0;
+	cursor: pointer;
+	transition: background var(--dur-1) var(--ease);
+}
+
+.od-stat-link > .stat {
+	flex: 1;
+}
+
+.od-stat-link:hover {
+	background: var(--hover);
+}
+
+.od-stat-link:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: -2px;
+}

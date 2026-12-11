@@ -1,0 +1,23 @@
+/* ==========================================================================
+   Design systems — gallery toolbar, detail header, and import form.
+   ========================================================================== */
+
+.od-ds-count {
+	margin-left: auto;
+}
+
+.od-ds-head.stack {
+	gap: 10px;
+}
+
+.od-swatches-lg {
+	max-width: 480px;
+}
+
+.od-swatches-lg .od-swatch {
+	height: 44px;
+}
+
+.od-show-more {
+	align-self: center;
+}

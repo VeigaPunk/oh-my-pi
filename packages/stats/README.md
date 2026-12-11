@@ -73,6 +73,36 @@ console.log(stats.byModel[0].avgTokensPerSecond);
 | `GET /api/status`           | Current live status (same shape as the events)                       |
 | `POST /api/sync`            | Start a background sync; progress arrives on `/api/events`           |
 
+## Open Design
+
+The dashboard has an **Open Design** page (sidebar → Integrations, or <kbd>G</kbd> <kbd>D</kbd>) for a local [Open Design](https://github.com/nexu-io/open-design) workspace. Step between its tabs with <kbd>[</kbd> and <kbd>]</kbd>; the tab and the selected item live in the URL (`#/open-design?od=projects/<id>`), so views are linkable.
+
+| Tab            | What it shows and does                                                                                                                                                                                     |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Overview       | Daemon reachability, URL, version and auth mode; setup steps when the daemon is unreachable; counts of projects, runs, design systems, skills, plugins and agents; recent projects; critique conformance |
+| Projects       | List, search, create; detail with a sandboxed file preview, files, conversations, media tasks; export (HTML, PDF, PPTX, MP4, ZIP, image); deploy preflight, deploy and history; duplicate; critique; delete |
+| Runs           | Run list with status filter; start a run (project, prompt, agent, model, skill, design system); live event stream; cancel                                                                                   |
+| Design systems | Gallery with swatches, search, category and surface filters; showcase, preview and `DESIGN.md`; import from GitHub, a local folder or a shadcn registry; start a project from a system                    |
+| Skills         | Search and filter skills; detail with triggers, example prompt, body and a sandboxed example                                                                                                                |
+| Plugins        | Search installed plugins; install from a source with live progress; apply to a project; uninstall                                                                                                           |
+| Templates      | Design templates, prompt templates and project templates                                                                                                                                                   |
+| Brands         | Extract a brand from a website; brand colors and details                                                                                                                                                   |
+| Live artifacts | A project's live artifacts with a sandboxed preview and refresh                                                                                                                                            |
+| Media          | Image, video and audio models and providers                                                                                                                                                                 |
+| Agents         | Detected agent CLIs, their versions and models                                                                                                                                                              |
+| Routines       | Routines with a run-now action                                                                                                                                                                              |
+| Import         | Claude Design `.zip` export or a local folder as a new project                                                                                                                                              |
+
+### Enable
+
+Run Open Design; the page finds its daemon in this order: the `openDesign.daemonUrl` setting, `OD_DAEMON_URL`, then `http://127.0.0.1:7456`. Set `OD_API_TOKEN` when the daemon requires a token. When the daemon is unreachable the Overview tab shows these steps and every other tab shows the connection error.
+
+### Security
+
+- The page never calls the daemon. It calls `/api/open-design/*` on the stats server, which forwards a fixed list of routes to the daemon (the daemon refuses foreign origins, and the token stays in the server process).
+- Every write (create, delete, duplicate, export, deploy, run, cancel, import, install, apply, uninstall, extract, refresh) carries the `X-Omp-Stats-Action` header, so a cross-site page cannot trigger it.
+- Daemon HTML (file previews, showcases, examples, live artifacts) renders only in `<iframe sandbox="allow-scripts">` without `allow-same-origin`. Daemon strings render as text; colors pass a CSS color-literal check before they reach a `style`.
+
 ## Data Storage
 
 - **Session logs**: `~/.omp/agent/sessions/` (JSONL files)

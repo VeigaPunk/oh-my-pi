@@ -1,0 +1,81 @@
+/* ==========================================================================
+   Brands, live artifacts and import surfaces. Tokens only.
+   ========================================================================== */
+
+/* Tile metadata row (status + relative time). */
+.od-brand-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	font-size: 11.5px;
+}
+
+/* Live artifacts: tile + its project shortcut (no nested buttons). */
+.od-live-card {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+
+.od-live-card .od-tile {
+	flex: 1;
+}
+
+.od-live-project {
+	align-self: flex-start;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Claude Design drop zone: the visually hidden file input inside makes the
+   label keyboard-focusable; focus-within draws the ring on the zone. */
+.od-dropzone {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	padding: 22px 16px;
+	border: 1px dashed var(--line-3);
+	border-radius: var(--r-control);
+	background: var(--raised);
+	color: var(--ink-2);
+	font-size: 12.5px;
+	line-height: 1.45;
+	text-align: center;
+	cursor: pointer;
+	transition:
+		border-color var(--dur-1) var(--ease),
+		background var(--dur-1) var(--ease);
+}
+
+.od-dropzone:hover {
+	border-color: var(--line-4);
+	background: var(--hover);
+}
+
+.od-dropzone:focus-within {
+	outline: 2px solid var(--focus);
+	outline-offset: 1px;
+}
+
+.od-dropzone-icon {
+	color: var(--ink-3);
+}
+
+.od-dropzone-hint {
+	color: var(--ink-3);
+	font-size: 11.5px;
+}
+
+.od-picked {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	font-size: 12.5px;
+	color: var(--ink-1);
+}
