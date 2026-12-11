@@ -73,6 +73,66 @@ describe("createOpenDesignGateway", () => {
 		expect(authorizations).toEqual(["Bearer relay-1", "Bearer relay-2"]);
 	});
 
+	it("mints a scoped HTML preview without fetching the file through filePreview", async () => {
+		const requests: string[] = [];
+		let scopeBody = "";
+		Reflect.set(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+			const target = String(input);
+			requests.push(target);
+			if (target.endsWith("/projects/project-one/preview-url")) {
+				return Response.json({
+					url: "daemon://ignored",
+					file: "index.html",
+					csp: "",
+					iframeSandbox: "",
+					opaqueOrigin: true,
+					expiresAt: 0,
+				});
+			}
+			if (target.endsWith("/projects/project-one/preview-scope")) {
+				scopeBody = String(init?.body);
+				return Response.json({
+					scope: "scope-one",
+					url: "/api/open-design/preview/scope-one/index.html",
+					expiresAt: 1_800_000_000_000,
+				});
+			}
+			throw new Error(`Unexpected request: ${target}`);
+		});
+
+		const gateway = await createOpenDesignGateway(credentialWorker());
+		expect(await gateway.preview("project-one")).toEqual({
+			contentType: "text/html; charset=utf-8",
+			url: "http://127.0.0.1:43123/api/open-design/preview/scope-one/index.html",
+			expiresAt: 1_800_000_000_000,
+		});
+		expect(JSON.parse(scopeBody)).toEqual({ entry: "index.html" });
+		expect(requests.some(target => target.includes("/files/"))).toBe(false);
+		expect(requests.some(target => target.includes("daemon://"))).toBe(false);
+	});
+
+	it("requests ZIP as the contract format and names the downloaded archive", async () => {
+		let exportBody = "";
+		Reflect.set(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+			const target = String(input);
+			if (!target.endsWith("/projects/project-one/export")) throw new Error(`Unexpected request: ${target}`);
+			exportBody = String(init?.body);
+			return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
+				headers: {
+					"content-type": "application/zip",
+					"content-disposition": `attachment; filename="project-one.zip"`,
+				},
+			});
+		});
+
+		const gateway = await createOpenDesignGateway(credentialWorker());
+		const archive = await gateway.exportProject("project-one", "zip");
+		expect(JSON.parse(exportBody)).toEqual({ format: "zip" });
+		expect(archive.filename).toBe("project-one.zip");
+		expect(archive.blob.size).toBe(4);
+		expect(archive.blob.type).toBe("application/zip");
+	});
+
 	it("consumes a staged plugin snapshot only after the project's next accepted run", async () => {
 		const runBodies: Record<string, unknown>[] = [];
 		let applyBody = "";

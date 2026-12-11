@@ -15,6 +15,7 @@ import type {
 	DocumentPreviewSection,
 	Plugin,
 	Project,
+	Run,
 	Skill,
 } from "@oh-my-pi/open-design/contract";
 import type {
@@ -35,6 +36,8 @@ import type {
 	OpenDesignSystem,
 } from "./open-design-model";
 import { documentPreviewHtml, parseExportFilename } from "./open-design-gateway-utils";
+
+const HTML_FILE = /\.html?$/i;
 
 const DOCUMENT_PREVIEW_KINDS: Readonly<Record<string, true>> = {
 	pdf: true,
@@ -80,6 +83,10 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 	const client = createOpenDesignBrowserClient({ baseUrl, fetch: authorizedFetch });
 	/** Plugin snapshots staged for a project, consumed by its next accepted run. */
 	const stagedPluginSnapshots = new Map<string, string>();
+	const readRun = async (runId: string): Promise<OpenDesignRun> => {
+		const response = await client.run({ id: runId });
+		return toRun(response);
+	};
 
 	return {
 		async status(): Promise<OpenDesignStatus> {
@@ -145,11 +152,14 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 			});
 			// Keep the snapshot staged when the run was not accepted (the client throws above).
 			if (appliedPluginSnapshotId !== undefined) stagedPluginSnapshots.delete(input.projectId);
-			return { id: response.runId, projectId: input.projectId };
+			return { id: response.runId, projectId: input.projectId, status: "queued" };
 		},
 
-		async cancelRun(runId: string): Promise<void> {
-			await client.cancelRun({ id: runId });
+		run: readRun,
+
+		async cancelRun(runId: string): Promise<OpenDesignRun> {
+			const response = await client.cancelRun({ id: runId });
+			return response.run === undefined ? await readRun(runId) : toRun(response.run);
 		},
 
 		async *runEvents(runId: string, signal: AbortSignal): AsyncGenerator<OpenDesignRunEvent, void, undefined> {
@@ -162,6 +172,15 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 				throw new Error(`Open Design returned no preview file for project ${projectId}`);
 			}
 
+			if (HTML_FILE.test(file)) {
+				const scope = await client.createPreviewScope(projectId, file);
+				return {
+					contentType: "text/html; charset=utf-8",
+					url: new URL(scope.url, baseUrl).toString(),
+					expiresAt: scope.expiresAt,
+				};
+			}
+
 			const response = await client.filePreview({ id: projectId, name: file });
 			if (response.body === null) {
 				throw new Error(`Open Design returned an empty preview for project ${projectId}`);
@@ -169,14 +188,6 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 
 			const header = response.headers.get("content-type");
 			const mediaType = (header ?? "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
-
-			if (mediaType === "text/html" || mediaType === "application/xhtml+xml") {
-				const html = await response.text();
-				if (html === "") {
-					throw new Error(`Open Design returned an empty HTML preview for project ${projectId}`);
-				}
-				return { contentType: header?.trim() || "text/html", html };
-			}
 
 			if (mediaType === "application/json") {
 				const text = await response.text();
@@ -228,6 +239,14 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 
 function toProject(project: Project): OpenDesignProject {
 	return { id: project.id, name: project.name, updatedAt: project.updatedAt };
+}
+
+function toRun(run: Run): OpenDesignRun {
+	return {
+		id: run.id,
+		status: run.status,
+		...(run.projectId === null ? {} : { projectId: run.projectId }),
+	};
 }
 
 function toDesignSystem(system: DesignSystem): OpenDesignSystem {

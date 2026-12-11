@@ -44,7 +44,7 @@ export interface OpenDesignPlugin {
 export interface OpenDesignRun {
 	id: string;
 	projectId?: string;
-	status?: string;
+	status: string;
 }
 
 export interface OpenDesignRunEvent {
@@ -66,6 +66,10 @@ export interface OpenDesignPreview {
 	html?: string;
 	/** Image, video, PDF or other media for a sandboxed blob-URL iframe. */
 	blob?: Blob;
+	/** Scope-addressed HTML entry; loads the entry and sibling assets without request headers. */
+	url?: string;
+	/** Epoch ms after which the scope no longer authorizes; re-mint before showing it again. */
+	expiresAt?: number;
 }
 
 export type OpenDesignClipTarget =
@@ -100,7 +104,8 @@ export interface OpenDesignGateway {
 	plugins(): Promise<readonly OpenDesignPlugin[]>;
 	clip(input: OpenDesignClipInput): Promise<void>;
 	startRun(input: OpenDesignRunInput): Promise<OpenDesignRun>;
-	cancelRun(runId: string): Promise<void>;
+	run(runId: string): Promise<OpenDesignRun>;
+	cancelRun(runId: string): Promise<OpenDesignRun>;
 	runEvents(runId: string, signal: AbortSignal): AsyncIterable<OpenDesignRunEvent>;
 	preview(projectId: string): Promise<OpenDesignPreview>;
 	exportProject(projectId: string, format: OpenDesignExportFormat): Promise<OpenDesignDownload>;

@@ -446,6 +446,61 @@
 	font-size: 10.5px;
 }
 
+.od-log-tools {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+}
+
+.od-log-toggle {
+	padding: 1px 7px;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	background: transparent;
+	color: var(--fg-muted);
+	font-size: 10.5px;
+	cursor: pointer;
+}
+
+.od-log-toggle:hover,
+.od-log-toggle[aria-pressed="true"] {
+	border-color: var(--border-strong);
+	background: var(--hover);
+	color: var(--fg);
+}
+
+.od-log-kind {
+	flex: none;
+	min-width: 48px;
+	color: var(--fg-faint);
+	text-transform: uppercase;
+}
+
+.od-log-kind--text {
+	color: var(--fg);
+}
+
+.od-log-kind--thinking {
+	color: var(--fg-muted);
+	font-style: italic;
+}
+
+.od-log-kind--tool {
+	color: var(--accent);
+}
+
+.od-log-kind--status {
+	color: var(--fg-muted);
+}
+
+.od-log-kind--error {
+	color: var(--err);
+}
+
+.od-log-kind--end {
+	color: var(--ok);
+}
+
 .od-log {
 	max-height: 220px;
 	margin: 0;

@@ -27,6 +27,7 @@ import type {
 	OpenDesignStatus,
 	OpenDesignSystem,
 } from "./open-design-model";
+import { appendRunLine, describeRunEvent, type RunEventLine } from "./open-design-run-events";
 import type { WorkerClient } from "./worker-client";
 
 type Section = "create" | "projects" | "library";
@@ -176,7 +177,9 @@ export function OpenDesignPanel(props: {
 	const [prompt, setPrompt] = useState("");
 	const [runPhase, setRunPhase] = useState<RunPhase>("idle");
 	const [run, setRun] = useState<OpenDesignRun | null>(null);
-	const [runLog, setRunLog] = useState<readonly LogEntry[]>([]);
+	const [runEvents, setRunEvents] = useState<readonly LogEntry[]>([]);
+	const [runLines, setRunLines] = useState<readonly RunEventLine[]>([]);
+	const [runRaw, setRunRaw] = useState(false);
 	const [runError, setRunError] = useState<string | null>(null);
 	const [runNotice, setRunNotice] = useState<string | null>(null);
 	const [runCancelling, setRunCancelling] = useState(false);
@@ -203,6 +206,7 @@ export function OpenDesignPanel(props: {
 	const runAbortRef = useRef<AbortController | null>(null);
 	const logSequenceRef = useRef(0);
 	const previewRequestRef = useRef(0);
+	const previewTimerRef = useRef<number | null>(null);
 	const createGatewayRef = useRef(props.createGateway);
 	const objectUrlsRef = useRef(new Map<number, string>());
 	const tabRefs = useRef<Record<Section, HTMLButtonElement | null>>({
@@ -224,6 +228,8 @@ export function OpenDesignPanel(props: {
 		runAbortRef.current?.abort();
 		runAbortRef.current = null;
 		previewRequestRef.current++;
+		if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
+		previewTimerRef.current = null;
 		setGateway(null);
 		setConnecting(true);
 		setConnectionError(null);
@@ -241,7 +247,8 @@ export function OpenDesignPanel(props: {
 		setClipNotice(null);
 		setRunPhase("idle");
 		setRun(null);
-		setRunLog([]);
+		setRunEvents([]);
+		setRunLines([]);
 		setRunError(null);
 		setRunNotice(null);
 		setRunCancelling(false);
@@ -311,6 +318,7 @@ export function OpenDesignPanel(props: {
 	useEffect(() => {
 		return () => {
 			runAbortRef.current?.abort();
+			if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
 			for (const [timer, url] of objectUrlsRef.current) {
 				window.clearTimeout(timer);
 				URL.revokeObjectURL(url);
@@ -350,6 +358,8 @@ export function OpenDesignPanel(props: {
 		setProjectError(null);
 		setPreview(null);
 		setPreviewError(null);
+		if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
+		previewTimerRef.current = null;
 		const client = gateway;
 		if (client === null) return;
 		const generation = generationRef.current;
@@ -361,6 +371,15 @@ export function OpenDesignPanel(props: {
 				next => {
 					if (generation !== generationRef.current || request !== previewRequestRef.current) return;
 					setPreview(next);
+					if (next.url !== undefined && next.expiresAt !== undefined) {
+						previewTimerRef.current = window.setTimeout(
+							() => {
+								previewTimerRef.current = null;
+								chooseProject(projectId);
+							},
+							Math.max(1_000, next.expiresAt - Date.now() + 1_000),
+						);
+					}
 				},
 				(error: unknown) => {
 					if (generation !== generationRef.current || request !== previewRequestRef.current) return;
@@ -384,6 +403,8 @@ export function OpenDesignPanel(props: {
 			if (generation !== generationRef.current || list === null) return;
 			if (selectedProjectId !== null && !list.some(project => project.id === selectedProjectId)) {
 				previewRequestRef.current++;
+				if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
+				previewTimerRef.current = null;
 				setSelectedProjectId(null);
 				setPreview(null);
 				setPreviewError(null);
@@ -428,6 +449,8 @@ export function OpenDesignPanel(props: {
 			if (generation !== generationRef.current) return;
 			if (selectedProjectId === project.id) {
 				previewRequestRef.current++;
+				if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
+				previewTimerRef.current = null;
 				setSelectedProjectId(null);
 				setPreview(null);
 				setPreviewError(null);
@@ -548,7 +571,8 @@ export function OpenDesignPanel(props: {
 		};
 		setRunPhase("starting");
 		setRun(null);
-		setRunLog([]);
+		setRunEvents([]);
+		setRunLines([]);
 		setRunError(null);
 		setRunNotice(null);
 		let controller: AbortController | null = null;
@@ -564,9 +588,17 @@ export function OpenDesignPanel(props: {
 				if (generation !== generationRef.current || controller.signal.aborted) break;
 				logSequenceRef.current += 1;
 				const entry: LogEntry = { key: logSequenceRef.current, event };
-				setRunLog(current => [...current.slice(-(RUN_LOG_LIMIT - 1)), entry]);
+				setRunEvents(current => [...current.slice(-(RUN_LOG_LIMIT - 1)), entry]);
+				const line = describeRunEvent(event);
+				if (line !== null) setRunLines(current => appendRunLine(current, line));
 			}
 			if (generation === generationRef.current && !controller.signal.aborted) {
+				try {
+					const finished = await client.run(started.id);
+					if (generation === generationRef.current) setRun(finished);
+				} catch {
+					// The stream still ended; the log and notice remain informative without a final fetch.
+				}
 				setRunNotice("The run stream ended.");
 			}
 		} catch (error) {
@@ -595,7 +627,8 @@ export function OpenDesignPanel(props: {
 		runAbortRef.current?.abort();
 		runAbortRef.current = null;
 		try {
-			await client.cancelRun(current.id);
+			const cancelled = await client.cancelRun(current.id);
+			if (generation === generationRef.current) setRun(cancelled);
 		} catch (error) {
 			if (generation === generationRef.current) setRunError(`Cancel failed: ${errorText(error)}`);
 			return;
@@ -605,7 +638,7 @@ export function OpenDesignPanel(props: {
 				setRunCancelling(false);
 			}
 		}
-		if (generation === generationRef.current) setRunNotice("Run cancelled.");
+		if (generation === generationRef.current) setRunNotice("Cancel accepted.");
 	};
 
 	const applyPlugin = async (plugin: OpenDesignPlugin): Promise<void> => {
@@ -1016,32 +1049,68 @@ export function OpenDesignPanel(props: {
 							<span>
 								Run <span className="pn-mono">{run.id}</span>
 							</span>
-							{run.status !== undefined && <span className="od-badge">{run.status}</span>}
-							<span className="od-run-phase">
-								{runPhase === "starting" ? "starting" : runPhase === "streaming" ? "streaming" : "finished"}
-							</span>
+							<span className="od-badge">{run.status}</span>
+							{runPhase !== "idle" && (
+								<span className="od-run-phase">{runPhase === "starting" ? "starting" : "streaming"}</span>
+							)}
 						</div>
 					)}
 					{runError !== null && <Notice tone="error">{runError}</Notice>}
 					{runNotice !== null && <Notice tone="info">{runNotice}</Notice>}
 					<div className="od-log-head">
 						<span>Run log</span>
-						<span className="od-log-count">
-							{runLog.length}
-							{runLog.length === RUN_LOG_LIMIT ? "+" : ""} events
+						<span className="od-log-tools">
+							<span className="od-log-count">
+								{runRaw ? `${runEvents.length} raw events` : `${runLines.length} lines`}
+								{(runRaw ? runEvents.length : runLines.length) === RUN_LOG_LIMIT ? "+" : ""}
+							</span>
+							<button
+								type="button"
+								className="od-log-toggle"
+								aria-pressed={runRaw}
+								onClick={() => setRunRaw(raw => !raw)}
+							>
+								{runRaw ? "Human" : "Raw"}
+							</button>
 						</span>
 					</div>
-					{runLog.length === 0 ? (
+					{runRaw ? (
+						runEvents.length === 0 ? (
+							<EmptyState
+								title={runPhase === "idle" ? "No run yet" : "Waiting for events…"}
+								hint="Events appear here as the run streams."
+							/>
+						) : (
+							<ol className="od-log" role="log" aria-live="polite" aria-label="Raw Open Design run events">
+								{runEvents.map(entry => (
+									<li key={entry.key} className="od-log-row">
+										<span className="od-log-event">{entry.event.event}</span>
+										<span className="od-log-data">{entry.event.data}</span>
+									</li>
+								))}
+							</ol>
+						)
+					) : runLines.length === 0 ? (
 						<EmptyState
-							title={runPhase === "idle" ? "No run yet" : "Waiting for events…"}
-							hint="Events appear here as the run streams."
+							title={
+								runEvents.length === 0
+									? runPhase === "idle"
+										? "No run yet"
+										: "Waiting for events…"
+									: "No readable events"
+							}
+							hint={
+								runEvents.length === 0
+									? "Events appear here as the run streams."
+									: "Switch to Raw to inspect every frame."
+							}
 						/>
 					) : (
-						<ol className="od-log" role="log" aria-live="polite" aria-label="Open Design run events">
-							{runLog.map(entry => (
-								<li key={entry.key} className="od-log-row">
-									<span className="od-log-event">{entry.event.event}</span>
-									<span className="od-log-data">{entry.event.data}</span>
+						<ol className="od-log" role="log" aria-live="polite" aria-label="Readable Open Design run log">
+							{runLines.map((line, index) => (
+								<li key={`${index}:${line.kind}`} className="od-log-row">
+									<span className={`od-log-kind od-log-kind--${line.kind}`}>{line.kind}</span>
+									<span className="od-log-data">{line.text}</span>
 								</li>
 							))}
 						</ol>
@@ -1114,6 +1183,16 @@ export function OpenDesignPanel(props: {
 								{selectedProject.summary}
 							</span>
 						)}
+						<button
+							type="button"
+							className="pn-icon-btn"
+							aria-label="Reload preview"
+							title="Reload preview"
+							disabled={previewBusy}
+							onClick={() => chooseProject(selectedProject.id)}
+						>
+							<RefreshCw size={14} aria-hidden="true" />
+						</button>
 					</div>
 					<div className="od-actions">
 						<button
@@ -1153,6 +1232,15 @@ export function OpenDesignPanel(props: {
 									Load preview
 								</button>
 							</div>
+						) : preview.url !== undefined ? (
+							<iframe
+								key={`${selectedProject.id}:${preview.url}`}
+								className="od-preview"
+								title={`Preview of ${selectedProject.name}`}
+								sandbox="allow-scripts"
+								referrerPolicy="no-referrer"
+								src={preview.url}
+							/>
 						) : preview.html !== undefined ? (
 							<iframe
 								key={selectedProject.id}
