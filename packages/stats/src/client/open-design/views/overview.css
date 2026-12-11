@@ -18,6 +18,7 @@
 .od-steps {
 	margin: 0;
 	padding-left: 18px;
+	list-style: decimal;
 	display: grid;
 	gap: 6px;
 	font-size: 12.5px;

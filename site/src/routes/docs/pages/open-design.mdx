@@ -10,6 +10,7 @@ lede: Drive a local Open Design workspace from omp. Create design projects, run 
 | You want to | Use |
 | --- | --- |
 | Ask omp to design something in Open Design | The `open_design` tool, from any session |
+| Script it from a shell | `omp open-design <action>` |
 | Browse projects, watch runs, preview and export | `omp stats`, then **Open Design** in the sidebar |
 | Send the page you are looking at to Open Design | The browser relay side panel |
 | Show a design result to collab guests | Tool results in a [collab](/docs/collab) session |
@@ -22,15 +23,27 @@ Start Open Design first. omp finds the daemon in this order:
 2. The `OD_DAEMON_URL` environment variable.
 3. `http://127.0.0.1:7456`.
 
-When the daemon requires a token, set `OD_API_TOKEN`. omp sends it as a bearer token from its own process. It never reaches a browser page, a collab guest, or a log line.
+When the daemon requires a token, set `OD_API_TOKEN`. omp sends it as a bearer token from its own process. It never reaches a browser page, a collab guest, or a log line. There is no token setting or flag. For a daemon that is not on loopback, use HTTPS and a token.
+
+The agent tool is off by default. Turn it on in **Settings → Tools → Open Design**, or in `~/.omp/config.yml`:
+
+```yaml
+openDesign:
+  enabled: true
+  daemonUrl: http://127.0.0.1:7456
+```
+
+A repository's `.omp/config.yml` cannot turn the tool on or move the daemon URL. Check the connection with:
 
 ```bash
-OD_DAEMON_URL=http://127.0.0.1:7456 OD_API_TOKEN=… omp stats
+omp open-design status
 ```
+
+The command works whether or not the tool is enabled. The tool's actions are also commands, for example `omp open-design projects --json` or `omp open-design create-project --body '{"name":"Landing page"}'`.
 
 ## Ask omp to design
 
-The `open_design` tool takes an `action` and covers the same areas as the dashboard: status, projects, runs, exports, deploys, design systems, skills, plugins, templates, brands, live artifacts, media models, routines, critique, and imports. Ask for the outcome:
+The `open_design` tool takes an `action` and covers the same areas as the dashboard: status, projects, runs, exports, deploys, design systems, skills, plugins, templates, brands, live artifacts, media models, routines, critique, and imports. Reads run on their own; writes follow your [tool approvals](/docs/approvals). Ask for the outcome:
 
 ```text
 Create an Open Design project called "Launch page", use the Linear design system,
