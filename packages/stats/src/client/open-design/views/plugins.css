@@ -1,0 +1,49 @@
+/* ==========================================================================
+   Plugins and routines — table toolbars plus the plugin detail sections.
+   Shared Open Design classes live in `../open-design.css`; these rules only
+   add layout and use dashboard tokens.
+   ========================================================================== */
+
+.od-plugin-toolbar {
+	padding: 0 16px 10px;
+}
+
+.od-plugin-count {
+	margin-left: auto;
+}
+
+.od-plugin-filter {
+	width: auto;
+	min-width: 130px;
+}
+
+.od-plugin-description {
+	margin: 0;
+	color: var(--ink-2);
+	font-size: 13px;
+	line-height: 1.55;
+}
+
+.od-plugin-apply-result {
+	margin-top: 16px;
+}
+
+.od-routine-schedule {
+	display: inline-block;
+	max-width: 36ch;
+	vertical-align: bottom;
+}
+
+.od-routine-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	max-width: 340px;
+}
+
+.od-routine-actions .od-action-status {
+	max-width: 240px;
+	white-space: normal;
+}

@@ -1,0 +1,35 @@
+/* ==========================================================================
+   Catalog views (skills and templates) — long text, preview imagery, paging.
+   ========================================================================== */
+
+.od-long-text {
+	margin: 0;
+	color: var(--ink-2);
+	line-height: 1.5;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.od-template-thumb {
+	width: 100%;
+	aspect-ratio: 16 / 9;
+	object-fit: cover;
+	border-radius: var(--r-control);
+	border: 1px solid var(--line-1);
+	background: var(--raised);
+}
+
+.od-template-preview {
+	width: 100%;
+	max-height: 360px;
+	object-fit: contain;
+	border-radius: var(--r-control);
+	border: 1px solid var(--line-1);
+	background: var(--raised);
+}
+
+.od-catalog-more {
+	display: flex;
+	justify-content: center;
+	padding-top: 12px;
+}

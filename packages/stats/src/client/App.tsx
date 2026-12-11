@@ -3,6 +3,7 @@ import type { DashboardSection } from "./app/nav";
 import { Shell } from "./app/Shell";
 import { LiveProvider } from "./data/live";
 import { useHashRoute } from "./data/useHashRoute";
+import { OpenDesignRoute } from "./open-design/OpenDesignRoute";
 import {
 	CostsRoute,
 	ErrorsRoute,
@@ -28,7 +29,7 @@ export default function App() {
 }
 
 function Dashboard() {
-	const { section, setSection, range, setRange, session, setSession } = useHashRoute();
+	const { section, setSection, range, setRange, session, setSession, od, setOd } = useHashRoute();
 	const [selectedRequestId, setSelectedRequestId] = useState<number | null>(null);
 	// Stable identity so the drawer's effects don't tear down on every render.
 	const closeDrawer = useCallback(() => setSelectedRequestId(null), []);
@@ -65,6 +66,8 @@ function Dashboard() {
 				return <GainRoute active={active} range={range} />;
 			case "spotlight":
 				return <SpotlightRoute active={active} range={range} />;
+			case "open-design":
+				return <OpenDesignRoute active={active} path={od} onPathChange={setOd} />;
 		}
 	};
 

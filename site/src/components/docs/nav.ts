@@ -78,6 +78,11 @@ export const docsNav: ReadonlyArray<DocsNavGroup> = [
 				summary: "Language servers and debuggers for safer changes.",
 			},
 			{ path: "web", title: "Web & browser", summary: "Search the web, read pages, and drive a browser." },
+			{
+				path: "open-design",
+				title: "Open Design",
+				summary: "Design projects, runs, previews, and exports in a local Open Design workspace.",
+			},
 			{ path: "computer", title: "Desktop control", summary: "Let omp operate apps on your desktop." },
 			{ path: "review", title: "Code review", summary: "Review changes, pull requests, and plans." },
 			{ path: "commit", title: "Commits & git", summary: "Clean commits, a git view, and worktrees." },

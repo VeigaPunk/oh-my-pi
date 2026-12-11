@@ -8,6 +8,8 @@ export interface HashRoute {
 	range: TimeRange;
 	/** Deep-linked trace session file (traces only). */
 	session: string | null;
+	/** Open Design sub-location, `<tab>[/<id>]` (open-design only). */
+	od: string | null;
 }
 
 export function parseHash(hash: string): HashRoute {
@@ -16,12 +18,13 @@ export function parseHash(hash: string): HashRoute {
 	const params = new URLSearchParams(queryPart ?? "");
 	const rangeParam = params.get("range");
 	const range = (TIME_RANGES as readonly string[]).includes(rangeParam ?? "") ? (rangeParam as TimeRange) : "24h";
-	return { section, range, session: params.get("s") };
+	return { section, range, session: params.get("s"), od: params.get("od") };
 }
 
-export function buildHash({ section, range, session }: HashRoute): string {
+export function buildHash({ section, range, session, od }: HashRoute): string {
 	const sessionPart = session ? `&s=${encodeURIComponent(session)}` : "";
-	return `#/${section}?range=${range}${sessionPart}`;
+	const odPart = od ? `&od=${encodeURIComponent(od)}` : "";
+	return `#/${section}?range=${range}${sessionPart}${odPart}`;
 }
 
 /**
@@ -54,11 +57,17 @@ export function useHashRoute() {
 	const setSection = useCallback(
 		(section: DashboardSection) =>
 			// The deep-linked session only applies to the traces view.
-			navigate({ ...route, section, session: section === "traces" ? route.session : null }),
+			navigate({
+				...route,
+				section,
+				session: section === "traces" ? route.session : null,
+				od: section === "open-design" ? route.od : null,
+			}),
 		[route, navigate],
 	);
+	const setOd = useCallback((od: string | null) => navigate({ ...route, od }), [route, navigate]);
 	const setRange = useCallback((range: TimeRange) => navigate({ ...route, range }), [route, navigate]);
 	const setSession = useCallback((session: string | null) => navigate({ ...route, session }), [route, navigate]);
 
-	return { ...route, setSection, setRange, setSession };
+	return { ...route, setSection, setRange, setSession, setOd };
 }

@@ -1,0 +1,65 @@
+/* ==========================================================================
+   Projects tab — project list and per-project workspace. Tokens only.
+   ========================================================================== */
+
+.od-project-heading {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 10px;
+	min-width: 0;
+}
+
+.od-project-title {
+	font-size: 19px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	color: var(--ink-1);
+	overflow-wrap: anywhere;
+}
+
+.od-project-id {
+	font-size: 11.5px;
+	color: var(--ink-3);
+	overflow-wrap: anywhere;
+}
+
+.od-project-prompt {
+	white-space: pre-wrap;
+}
+
+.od-preview-picker {
+	max-width: 240px;
+}
+
+.od-deploy-controls {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 0 16px 14px;
+}
+
+.od-deploy-history-label {
+	margin: 0;
+	padding: 2px 16px 6px;
+}
+
+.od-external-link {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	max-width: 260px;
+	color: var(--accent);
+	overflow: hidden;
+	white-space: nowrap;
+}
+
+.od-external-link:hover {
+	text-decoration: underline;
+}
+
+.od-external-link span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}

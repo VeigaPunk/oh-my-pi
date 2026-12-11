@@ -1,0 +1,79 @@
+---
+group: Tools & capabilities
+slug: open-design
+title: Open Design
+lede: Drive a local Open Design workspace from omp. Create design projects, run design agents, preview and export the results, and browse design systems, skills, and plugins from the session, the stats dashboard, the browser side panel, and collab.
+---
+
+[Open Design](https://github.com/nexu-io/open-design) is a local-first design workspace. Its daemon keeps projects, design systems, skills, plugins, and agent runs on your machine and serves them on `http://127.0.0.1:7456`. omp talks to that daemon so the agent and every omp web surface can use it.
+
+| You want to | Use |
+| --- | --- |
+| Ask omp to design something in Open Design | The `open_design` tool, from any session |
+| Script it from a shell | `omp open-design <action>` |
+| Browse projects, watch runs, preview and export | `omp stats`, then **Open Design** in the sidebar |
+| Send the page you are looking at to Open Design | The browser relay side panel |
+| Show a design result to collab guests | Tool results in a [collab](/docs/collab) session |
+
+## Connect to the daemon
+
+Start Open Design first. omp finds the daemon in this order:
+
+1. The `openDesign.daemonUrl` setting.
+2. The `OD_DAEMON_URL` environment variable.
+3. `http://127.0.0.1:7456`.
+
+When the daemon requires a token, set `OD_API_TOKEN`. omp sends it as a bearer token from its own process. It never reaches a browser page, a collab guest, or a log line. There is no token setting or flag. For a daemon that is not on loopback, use HTTPS and a token.
+
+The agent tool is off by default. Turn it on in **Settings → Tools → Open Design**, or in `~/.omp/config.yml`:
+
+```yaml
+openDesign:
+  enabled: true
+  daemonUrl: http://127.0.0.1:7456
+```
+
+A repository's `.omp/config.yml` cannot turn the tool on or move the daemon URL. Check the connection with:
+
+```bash
+omp open-design status
+```
+
+The command works whether or not the tool is enabled. The tool's actions are also commands, for example `omp open-design projects --json` or `omp open-design create-project --body '{"name":"Landing page"}'`.
+
+## Ask omp to design
+
+The `open_design` tool takes an `action` and covers the same areas as the dashboard: status, projects, runs, exports, deploys, design systems, skills, plugins, templates, brands, live artifacts, media models, routines, critique, and imports. Reads run on their own; writes follow your [tool approvals](/docs/approvals). Ask for the outcome:
+
+```text
+Create an Open Design project called "Launch page", use the Linear design system,
+and start a run that builds a one-page product launch site. Export it as PDF when it finishes.
+```
+
+Each result carries a preview reference and a small inline thumbnail, so the transcript, the collab web client, and exported HTML transcripts show the design without reaching the daemon.
+
+## Open Design in the stats dashboard
+
+Run `omp stats` and pick **Open Design** in the sidebar, or press <kbd>G</kbd> then <kbd>D</kbd>. Step between its tabs with <kbd>[</kbd> and <kbd>]</kbd>.
+
+| Tab | What you can do |
+| --- | --- |
+| Overview | Daemon status, version, and URL; setup steps when it is unreachable; counts and recent projects; critique conformance |
+| Projects | Create, open, duplicate, critique, and delete projects; preview any file, with HTML pages loading their own stylesheets, scripts, and images; export HTML, PDF, PPTX, MP4, ZIP, or an image; deploy preflight, deploy, and deploy history; conversations and media tasks |
+| Runs | Start a run with a project, prompt, agent, model, skill, and design system; watch its event stream live; cancel it |
+| Design systems | Search and filter the gallery by category and surface; view the showcase, preview, and `DESIGN.md`; import from GitHub, a local folder, or a shadcn registry |
+| Skills, Templates | Browse skills, design templates, prompt templates, and project templates, with example previews |
+| Plugins | Search installed plugins; install from a source; apply to a project; uninstall |
+| Brands | Extract a brand from a website and review its colors |
+| Live artifacts | Preview a project's live artifacts and refresh them |
+| Media, Agents, Routines | Image, video, and audio models; detected agent CLIs and their models; run a routine on demand |
+| Import | Import a Claude Design `.zip` export or a local folder as a new project |
+
+The selected tab and item live in the URL, so a link such as `#/open-design?od=projects/<id>` opens that project directly.
+
+## Security
+
+- **Proxy only.** The daemon refuses requests from foreign origins. Browser pages call `/api/open-design` on the omp server that served them, and that server calls the daemon. The proxy answers only the routes omp uses; there is no generic passthrough.
+- **Writes are guarded.** Creating, deleting, exporting, deploying, and installing go through the host server's write checks. In the stats dashboard a cross-site page cannot trigger them.
+- **Sandboxed previews.** Daemon HTML (project files, showcases, examples, live artifacts) renders only inside `<iframe sandbox="allow-scripts">` without `allow-same-origin`, so a design can run its scripts but cannot read the dashboard or call its API. An HTML page previews through a link bound to its project that expires after 30 minutes.
+- **Collab guests read only.** Guests see Open Design results inside tool output. They cannot call the daemon or the proxy.

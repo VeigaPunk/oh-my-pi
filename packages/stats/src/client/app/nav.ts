@@ -7,6 +7,7 @@ import {
 	Frown,
 	LayoutGrid,
 	type LucideIcon,
+	Palette,
 	PlugZap,
 	ScanSearch,
 	Sparkles,
@@ -26,7 +27,8 @@ export type DashboardSection =
 	| "frustration"
 	| "projects"
 	| "gain"
-	| "spotlight";
+	| "spotlight"
+	| "open-design";
 
 export interface NavItem {
 	id: DashboardSection;
@@ -69,6 +71,10 @@ export const NAV: readonly NavGroup[] = [
 			{ id: "gain", label: "Gain", icon: Sparkles, hotkey: "g" },
 			{ id: "spotlight", label: "Spotlight", icon: ScanSearch, hotkey: "s" },
 		],
+	},
+	{
+		heading: "Integrations",
+		items: [{ id: "open-design", label: "Open Design", icon: Palette, hotkey: "d" }],
 	},
 ];
 

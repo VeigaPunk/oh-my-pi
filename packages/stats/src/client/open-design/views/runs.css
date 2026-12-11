@@ -1,0 +1,126 @@
+/* ==========================================================================
+   Runs — start form, run table and the live event log.
+   ========================================================================== */
+
+.od-run-start {
+	gap: 14px;
+}
+
+.od-new-project {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding-top: 12px;
+	border-top: 1px solid var(--line-1);
+}
+
+.od-new-project .input {
+	width: 220px;
+	max-width: 100%;
+}
+
+.od-run-status-cell {
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+/* Text-link buttons in the run table and detail panel. */
+.od-run-link {
+	appearance: none;
+	padding: 0;
+	border: 0;
+	border-radius: 3px;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	font-size: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.od-run-link:hover {
+	text-decoration: underline;
+}
+
+.od-run-link:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+
+/* Live event log */
+.od-run-log {
+	min-height: 140px;
+	max-height: 440px;
+	overflow: auto;
+	padding: 10px 14px;
+	border: 1px solid var(--line-1);
+	border-radius: var(--r-control);
+	background: var(--raised);
+	font-size: 12px;
+	line-height: 1.55;
+	scrollbar-gutter: stable;
+}
+
+.od-run-line {
+	margin: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.od-run-line + .od-run-line {
+	margin-top: 4px;
+}
+
+.od-run-tool {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	color: var(--ink-2);
+}
+
+.od-run-tool svg {
+	flex: 0 0 auto;
+	margin-top: 3px;
+	color: var(--accent);
+}
+
+.od-run-status {
+	color: var(--ink-3);
+}
+
+/* Reasoning stays quiet and collapsed to a couple of lines. */
+.od-run-thinking {
+	display: -webkit-box;
+	overflow: hidden;
+	color: var(--ink-3);
+	font-style: italic;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+}
+
+.od-run-artifacts {
+	margin: 0;
+	padding-left: 16px;
+}
+
+.od-run-stream-error {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 10px;
+}
+
+.od-run-stream-error .error-state {
+	flex: 1 1 260px;
+	margin: 0;
+}
+
+.od-run-stream-indicator {
+	white-space: nowrap;
+}
+
+.od-run-json {
+	margin-top: 14px;
+}
