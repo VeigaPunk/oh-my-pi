@@ -575,6 +575,16 @@ Shell subprocess filtering is separate (`packages/utils/src/env.ts`): it strips 
 | `STENCIL_SPOTLIGHT_URL`      | Overrides `spotlight.url`, the Spotlight ranking endpoint (default `https://cloud.stencil.so/v1/spotlight`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `OMP_DAEMON_IDLE_GRACE_MS`   | Milliseconds the per-user daemon lingers, once no `omp` client is connected and no unit holds it, before it exits (default `3000`). Every unit that has not stopped holds the daemon, detached ones excepted: a persistent service, and a unit waiting out its own idle timeout after its last client left; text prediction and speech engines stay warm, and keep the daemon running, for up to 15 minutes after their last use. Read by the daemon when an `omp` process launches it, as a JavaScript number (`2.5` reads as `2.5`, `5s` is not a number); zero, negative, and non-numeric values use the default. The daemon starts without the launching project's `.env` values, so set this in the shell environment |
 
+### Open Design
+
+omp reads these variables when it talks to a local [Open Design](./open-design.md) daemon. They are the
+daemon's own names; omp adds no prefix and no separate token setting.
+
+| Variable        | Behavior                                                                                                                          |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `OD_DAEMON_URL` | Daemon base URL when `openDesign.daemonUrl` is empty (default `http://127.0.0.1:7456`). The setting wins over the variable.         |
+| `OD_API_TOKEN`  | Bearer token for the daemon, sent as `Authorization: Bearer` by the server-side client. Never exposed to a browser surface or a transcript. |
+
 ### Hindsight memory backend
 
 Each supported environment variable overrides the corresponding `hindsight.*` setting, which in

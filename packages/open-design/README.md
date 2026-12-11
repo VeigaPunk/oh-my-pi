@@ -90,6 +90,12 @@ keys. Only those routes are forwarded: there is no generic passthrough.
 Preview responses (`…/preview`) and export downloads stream through unchanged with their original content
 type.
 
+Two capability routes sit beside the table: `POST /projects/:id/preview-scope` (a write) mints a
+short-lived token bound to one project, and `GET /preview/:scope/<path>` serves that project's files
+read-only without any header, which is what a sandboxed iframe needs. Mint with
+`client.createPreviewScope(projectId, entry?)` and use the returned `url` as the iframe `src`. The scope is
+the authorization for the file route only; every other request keeps its host's credentials.
+
 ## Security
 
 - **The daemon is never exposed to a browser.** All daemon requests originate from the host server, so the

@@ -6,10 +6,13 @@
 
 import {
 	OPEN_DESIGN_PREFIX,
+	OPEN_DESIGN_PREVIEW_SEGMENT,
 	OPEN_DESIGN_ROUTES,
 	type OpenDesignAction,
 	type OpenDesignErrorCode,
+	type OpenDesignPreviewScope,
 	type OpenDesignResponses,
+	previewScopePath,
 } from "./contract";
 
 /** Fetch shape accepted by the client, injected for browsers and tests. */
@@ -76,6 +79,13 @@ export interface OpenDesignBrowserClientCore {
 	url(action: OpenDesignAction, options?: OpenDesignRequestOptions): string;
 	/** Consume `GET /runs/:id/events` as decoded server-sent events. */
 	events(id: string, signal?: AbortSignal): AsyncGenerator<OpenDesignServerSentEvent, void, undefined>;
+	/**
+	 * Mint a project preview capability. Use the returned `url` as a sandboxed `<iframe src>`: its
+	 * pages and sibling assets load without a header, and the scope dies on its own.
+	 */
+	createPreviewScope(projectId: string, entry?: string, signal?: AbortSignal): Promise<OpenDesignPreviewScope>;
+	/** Address one file under a live scope; `path` is project-relative ("styles.css", "img/logo.png"). */
+	previewScopeUrl(scope: string, path?: string): string;
 }
 
 /** Generic transport plus one method per route action. */
@@ -165,7 +175,59 @@ export function createOpenDesignBrowserClient(options: OpenDesignBrowserClientOp
 		yield* readOpenDesignEvents(await request("runEvents", { id, signal }));
 	};
 
-	const client = { request, url, events } as OpenDesignBrowserClient;
+	const previewScopeUrl = (scope: string, path = "index.html"): string =>
+		`${baseUrl}/${OPEN_DESIGN_PREVIEW_SEGMENT}/${encodeURIComponent(scope)}/${path
+			.split("/")
+			.map(segment => encodeURIComponent(segment))
+			.join("/")}`;
+
+	const createPreviewScope = async (
+		projectId: string,
+		entry?: string,
+		signal?: AbortSignal,
+	): Promise<OpenDesignPreviewScope> => {
+		if (projectId.length === 0) {
+			throw new OpenDesignBrowserError("Open Design preview scope requires a project id", {
+				code: "BAD_REQUEST",
+			});
+		}
+		const init: RequestInit = { method: "POST" };
+		if (entry !== undefined) {
+			init.headers = { "Content-Type": "application/json" };
+			init.body = JSON.stringify({ entry });
+		}
+		if (signal) init.signal = signal;
+		let response: Response;
+		try {
+			response = await fetchImpl(`${baseUrl}${previewScopePath(projectId)}`, init);
+		} catch (error) {
+			if (isAbortError(error) || signal?.aborted) throw error;
+			throw new OpenDesignBrowserError("Open Design preview scope request failed", {
+				code: "UNREACHABLE",
+				cause: error,
+			});
+		}
+		if (!response.ok) throw await createHttpError(response);
+		let payload: unknown;
+		try {
+			payload = await response.json();
+		} catch (error) {
+			throw new OpenDesignBrowserError("Open Design returned an invalid preview scope", {
+				code: "INVALID_RESPONSE",
+				status: response.status,
+				cause: error,
+			});
+		}
+		if (!isPreviewScopePayload(payload)) {
+			throw new OpenDesignBrowserError("Open Design returned an invalid preview scope", {
+				code: "INVALID_RESPONSE",
+				status: response.status,
+			});
+		}
+		return payload;
+	};
+
+	const client = { request, url, events, createPreviewScope, previewScopeUrl } as OpenDesignBrowserClient;
 	for (const action of Object.keys(OPEN_DESIGN_ROUTES) as OpenDesignAction[]) {
 		Object.defineProperty(client, action, {
 			enumerable: true,
@@ -327,7 +389,7 @@ function serializeBody(body: unknown): SerializedBody {
 	}
 }
 
-async function createHttpError(response: Response, action: OpenDesignAction): Promise<OpenDesignBrowserError> {
+async function createHttpError(response: Response, action?: OpenDesignAction): Promise<OpenDesignBrowserError> {
 	let text = "";
 	try {
 		text = await response.text();
@@ -349,7 +411,7 @@ async function createHttpError(response: Response, action: OpenDesignAction): Pr
 	const fields = proxyErrorFields(payload);
 	const message = fields.message ?? (payload === undefined && trimmed ? trimmed.slice(0, 300) : statusText);
 
-	return new OpenDesignBrowserError(`Open Design ${action} failed: ${message}`, {
+	return new OpenDesignBrowserError(`Open Design ${action ?? "preview scope"} failed: ${message}`, {
 		code: errorCode(response.status, fields.code),
 		status: response.status,
 		action,
@@ -423,4 +485,18 @@ function errorCode(status: number, serverCode: unknown): OpenDesignErrorCode {
 function isAbortError(error: unknown): boolean {
 	if (typeof error !== "object" || error === null || !("name" in error)) return false;
 	return error.name === "AbortError";
+}
+
+/** Shape check for a minted scope: opaque token, prefixed URL path, numeric expiry. */
+function isPreviewScopePayload(value: unknown): value is OpenDesignPreviewScope {
+	if (value === null || typeof value !== "object") return false;
+	const record: Record<string, unknown> = value as Record<string, unknown>;
+	return (
+		typeof record.scope === "string" &&
+		record.scope.length > 0 &&
+		typeof record.url === "string" &&
+		record.url.length > 0 &&
+		typeof record.expiresAt === "number" &&
+		Number.isFinite(record.expiresAt)
+	);
 }
