@@ -40,7 +40,7 @@ The package is intentionally standalone — no dependency on `@oh-my-pi/pi-codin
 
 Collab guests and static HTML exports render `open_design` tool results as read-only, offline-capable rich cards. This is not a guest-side setting: when the host's `omp` agent calls the `open_design` tool, its structured `details` travel with the normal encrypted transcript (or exported session HTML) and the shared tool renderer picks them up. Guests get no Open Design mutation controls — the only interactive affordances are local expand/collapse and preview toggles. There is no collab host proxy mount for the daemon, and the renderer never requests `/api/open-design` or any daemon endpoint.
 
-All twelve `details.kind` values are covered:
+All thirteen `details.kind` values are covered:
 
 | `kind` | Card |
 | --- | --- |
@@ -48,6 +48,7 @@ All twelve `details.kind` values are covered:
 | `project` | Project name, id, design system, status and file count; optional thumbnail, preview link, and a file table (first 8 rows, expandable). |
 | `projectList` | Table of name, id, status and design system (first 8 rows, expandable). |
 | `run` | Run id, status badge, project id, artifact count, progress bar, last six events and an error note. |
+| `mediaTask` | Submission receipt or wait snapshot: task id, project, surface/model, progress lines, completed file name/size/MIME, explicit placeholder labels for stubs, and failure/interruption messages with the classified next step. |
 | `artifact` | Name/id and optional thumbnail, plus an inline preview only when the result carries inline content. |
 | `export` | Export file name, format badge and formatted byte size. |
 | `designSystem` | Title, status, category, surface, source, summary, up to 12 palette swatches (colored only for valid hex values) and up to 8 font names. |
@@ -66,8 +67,9 @@ Safety and offline behavior:
 - Thumbnails are limited to inline `data:image/(png|jpeg|webp|gif);base64,` payloads whose decoded size is at most 64 KiB. SVG, remote URLs and every other MIME type or scheme are rejected.
 - An `artifact` card shows an inline preview only when inline content was captured. The preview is a manually expanded `<iframe sandbox="allow-scripts">` — never `allow-same-origin` — whose document is prefixed with a CSP that denies network access, forms, `<base>` and objects, allowing only inline scripts and styles, `data:` fonts, and `data:`/`blob:` images and media.
 - Open Design cards and their inline previews make no daemon or proxy requests in static exports. Standard session exports retain their existing `marked`/`highlight.js` downloads; only an external link the user chooses to click adds another request.
+- Media task cards never submit generation or poll the daemon; they render only the receipt or wait snapshot stored in the tool result. Outputs flagged `intentionalStub` or `usedStubFallback` are labeled as placeholders and never presented as generated deliverables.
 
-To explore the cards without a daemon, run `bun run mock-host` and `bun run dev`: the scripted host includes a built-in gallery of captured reference-daemon-style results covering the kinds above. For visual verification, screenshots (light and dark, one per card kind) can be saved to `/fast/scratch/opendesign/collab/shots/`; those captures are development artifacts and are not shipped with the package.
+To explore the cards without a daemon, run `bun run mock-host` and `bun run dev`: the scripted host includes a built-in gallery of captured reference-daemon-style results covering most kinds above. For visual verification, screenshots (light and dark, one per card kind) can be saved to `/fast/scratch/opendesign/collab/shots/`; those captures are development artifacts and are not shipped with the package.
 
 To exercise the same renderers in a real exported session, keep `omp` on `PATH` and run:
 

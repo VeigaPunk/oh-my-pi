@@ -8,11 +8,16 @@
 import type { OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
 import type { ReactNode } from "react";
 import { useState } from "react";
-import { Badge, Kv, KvGrid, Note, ResultText, type Tone } from "../parts";
+import { Badge, Kv, KvGrid, Note, ResultText, Row, type Tone } from "../parts";
 import type { ToolRenderer, ToolRenderProps, ToolResultLike } from "../types";
 import { detailsRecord, isRecord, normalizeWs, num, str, truncate } from "../util";
 import {
 	formatByteSize,
+	isMediaTaskSnapshot,
+	mediaNextStep,
+	mediaProgressLines,
+	mediaStubLabels,
+	mediaTaskState,
 	safeExternalUrl,
 	safeImageDataUrl,
 	sandboxedPreviewDocument,
@@ -27,6 +32,7 @@ const DETAILS_KINDS: readonly DetailsKind[] = [
 	"project",
 	"projectList",
 	"run",
+	"mediaTask",
 	"artifact",
 	"export",
 	"designSystem",
@@ -42,6 +48,7 @@ const KIND_LABELS: Record<DetailsKind, string> = {
 	project: "project",
 	projectList: "projects",
 	run: "run",
+	mediaTask: "media task",
 	artifact: "artifact",
 	export: "export",
 	designSystem: "design system",
@@ -112,6 +119,15 @@ function displaySummary(details: Details | null): string | null {
 		case "run": {
 			const run = isRecord(details.run) ? details.run : {};
 			return [firstText(run, ["id"]), statusText(run.status)].filter(Boolean).join(" · ") || null;
+		}
+		case "mediaTask": {
+			const task = isRecord(details.task) ? details.task : {};
+			const file = isRecord(task.file) ? task.file : {};
+			return (
+				[str(task.taskId), str(file.surface), str(file.model), statusText(task.status)]
+					.filter(Boolean)
+					.join(" · ") || null
+			);
 		}
 		case "artifact":
 			return firstText(details, ["name", "id"]);
@@ -329,6 +345,111 @@ function RunBody({ details }: { details: Details }): ReactNode {
 				</div>
 			)}
 			{error && <Note tone="err">{error}</Note>}
+		</>
+	);
+}
+
+const MEDIA_PROGRESS_LINE_LIMIT = 12;
+
+/** Offline card for a media submission receipt or wait snapshot. Never calls the daemon. */
+function MediaTaskBody({ details, isError }: { details: Details; isError: boolean }): ReactNode {
+	const task = isRecord(details.task) ? details.task : {};
+	const file = isRecord(task.file) ? task.file : null;
+	const error = isRecord(task.error) ? task.error : null;
+	const taskId = str(task.taskId) ?? "Media task";
+	const status = statusText(task.status);
+	const state = mediaTaskState(status, isError);
+	const snapshot = isMediaTaskSnapshot(task);
+	const projectId = str(details.projectId) ?? str(task.projectId);
+	const surface = (file && str(file.surface)) ?? str(task.surface);
+	const model = (file && str(file.model)) ?? str(task.model);
+	const providerId = file ? str(file.providerId) : null;
+	const progress = mediaProgressLines(task.progress);
+	const shownProgress = progress.slice(-MEDIA_PROGRESS_LINE_LIMIT);
+	const stubLabels = mediaStubLabels(file);
+	const fileName = file ? firstText(file, ["name", "fileName"]) : null;
+	const fileSize = file ? formatByteSize(file.size ?? file.bytes) : null;
+	const fileMime = file ? str(file.mime) : null;
+	const errorMessage = error ? firstText(error, ["message"]) : null;
+	const errorCode = error ? firstText(error, ["code"]) : null;
+	const errorStatus = error ? num(error.status) : null;
+	const retryable = error && typeof error.retryable === "boolean" ? error.retryable : null;
+	const nextStep = error ? mediaNextStep(error.nextStep) : null;
+	const tone = state === "done" ? "ok" : state === "pending" ? "warn" : "err";
+	const badgeStatus = state === "failed" ? "failed" : state === "interrupted" ? "interrupted" : status;
+	return (
+		<>
+			<DetailSummary details={details} />
+			<div className="tv-od-project-heading">
+				<strong>{taskId}</strong>
+				{badgeStatus && <Badge tone={tone}>{badgeStatus}</Badge>}
+				{stubLabels.length > 0 && <Badge tone="warn">placeholder</Badge>}
+			</div>
+			<KvGrid>
+				{projectId && <Kv k="project">{projectId}</Kv>}
+				{surface && <Kv k="surface">{surface}</Kv>}
+				{model && <Kv k="model">{model}</Kv>}
+				{providerId && <Kv k="provider">{providerId}</Kv>}
+				{state === "done" && fileName && <Kv k="file">{fileName}</Kv>}
+				{state === "done" && fileSize && <Kv k="size">{fileSize}</Kv>}
+				{state === "done" && fileMime && <Kv k="mime">{fileMime}</Kv>}
+			</KvGrid>
+			{state === "pending" && (
+				<Note tone="warn">
+					{snapshot
+						? "The task is still queued or running; no output file exists yet."
+						: "The submission was accepted; the task is queued or running and no output file exists yet."}
+				</Note>
+			)}
+			{state === "done" && !file && <Note tone="warn">The task finished without a recorded output file.</Note>}
+			{state === "done" && stubLabels.length > 0 && (
+				<Note tone="warn">
+					{`Placeholder output (${stubLabels.join(" · ")}): this file is not a generated deliverable.`}
+				</Note>
+			)}
+			{(state === "failed" || state === "interrupted") && (
+				<>
+					<Note tone="err">
+						{errorMessage ??
+							(state === "interrupted"
+								? "The media task was interrupted without an error message."
+								: "The media task failed without an error message.")}
+					</Note>
+					{(errorCode || errorStatus !== null || retryable !== null) && (
+						<KvGrid>
+							{errorCode && <Kv k="error code">{errorCode}</Kv>}
+							{errorStatus !== null && <Kv k="http status">{errorStatus}</Kv>}
+							{retryable !== null && <Kv k="retryable">{retryable ? "yes" : "no"}</Kv>}
+						</KvGrid>
+					)}
+					{nextStep ? (
+						<div className="tv-od-section">
+							<div className="tv-od-section-title">Next step · {nextStep.id}</div>
+							<div>
+								<strong>{nextStep.label}</strong>
+								<span className="tv-muted"> — {nextStep.guidance}</span>
+							</div>
+						</div>
+					) : (
+						<div className="tv-od-host-only">No next-step guidance was recorded.</div>
+					)}
+				</>
+			)}
+			{progress.length > 0 && (
+				<div className="tv-od-section">
+					<div className="tv-od-section-title">Progress · {countLabel(progress.length, "line")}</div>
+					<div className="tv-list">
+						{shownProgress.map((line, index) => (
+							<Row key={`${index}-${line}`}>{line}</Row>
+						))}
+					</div>
+					{progress.length > shownProgress.length && (
+						<div className="tv-od-host-only">
+							Showing the last {shownProgress.length} of {progress.length} progress lines.
+						</div>
+					)}
+				</div>
+			)}
 		</>
 	);
 }
@@ -711,6 +832,8 @@ function Body({ result, running }: ToolRenderProps): ReactNode {
 			return <ProjectListBody details={details} />;
 		case "run":
 			return <RunBody details={details} />;
+		case "mediaTask":
+			return <MediaTaskBody details={details} isError={result?.isError === true} />;
 		case "artifact":
 			return <ArtifactBody details={details} />;
 		case "export":
