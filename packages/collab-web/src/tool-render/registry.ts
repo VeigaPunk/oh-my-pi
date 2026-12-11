@@ -20,6 +20,7 @@ import { goalRenderer } from "./tools/goal";
 import { grepRenderer } from "./tools/grep";
 import { waitRenderer } from "./tools/wait";
 import { lspRenderer } from "./tools/lsp";
+import { openDesignRenderer } from "./tools/open-design";
 import { recallRenderer } from "./tools/memory-recall";
 import { reflectRenderer } from "./tools/memory-reflect";
 import { retainRenderer } from "./tools/memory-retain";
@@ -56,6 +57,7 @@ const RENDERERS: Record<string, ToolRenderer> = {
 	goal: goalRenderer,
 	wait: waitRenderer,
 	lsp: lspRenderer,
+	open_design: openDesignRenderer,
 	recall: recallRenderer,
 	reflect: reflectRenderer,
 	retain: retainRenderer,

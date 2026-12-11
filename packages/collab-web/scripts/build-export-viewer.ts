@@ -122,6 +122,12 @@ export async function buildExportViewer(options: ExportViewerBuildOptions = {}):
 }
 
 if (import.meta.main) {
-	const metadata = await buildExportViewer();
+	const args = Bun.argv.slice(2);
+	const outDirIndex = args.indexOf("--out-dir");
+	const outDir = outDirIndex >= 0 ? args[outDirIndex + 1] : undefined;
+	if (args.length !== 0 && (args.length !== 2 || outDirIndex !== 0 || !outDir)) {
+		throw new Error("Usage: bun scripts/build-export-viewer.ts [--out-dir <directory>]");
+	}
+	const metadata = await buildExportViewer(outDir ? { outDir: path.resolve(outDir) } : {});
 	console.log(`Generated ${metadata.file} (${(metadata.size / 1024).toFixed(1)} KiB)`);
 }

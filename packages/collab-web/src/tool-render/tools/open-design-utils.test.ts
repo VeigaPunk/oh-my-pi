@@ -1,0 +1,211 @@
+import { describe, expect, it } from "bun:test";
+import {
+	MAX_IMAGE_DATA_URL_BYTES,
+	formatByteSize,
+	safeExternalUrl,
+	safeImageDataUrl,
+	sandboxedPreviewDocument,
+	stringList,
+} from "./open-design-utils";
+
+const CSP_META_RE = /<meta http-equiv="Content-Security-Policy" content="([^"]*)">/;
+
+function externalUrl(value: unknown): string {
+	const result = safeExternalUrl(value);
+	if (result === null) throw new Error(`expected an external URL for ${String(value)}`);
+	return result;
+}
+
+function preview(value: unknown): string {
+	const result = sandboxedPreviewDocument(value);
+	if (result === null) throw new Error(`expected a preview document for ${String(value)}`);
+	return result;
+}
+
+function cspOf(document: string): string {
+	const match = CSP_META_RE.exec(document);
+	if (match === null) throw new Error(`preview has no CSP meta: ${document}`);
+	return match[1];
+}
+
+describe("safeExternalUrl", () => {
+	it("keeps absolute http(s) URLs but rejects embedded credentials", () => {
+		const parsed = new URL(externalUrl("https://example.com:8443/path?q=1#frag"));
+		expect(parsed.protocol).toBe("https:");
+		expect(parsed.hostname).toBe("example.com");
+		expect(parsed.port).toBe("8443");
+		expect(safeExternalUrl("https://user:pass@example.com/private")).toBeNull();
+	});
+
+	it("accepts either protocol in any case and normalizes the scheme", () => {
+		expect(externalUrl("HTTPS://Example.COM/Path")).toBe("https://example.com/Path");
+		expect(new URL(externalUrl("HTTP://example.com")).protocol).toBe("http:");
+		expect(externalUrl("  https://example.com/a  ")).toBe("https://example.com/a");
+	});
+
+	it("rejects non-http schemes, relative URLs and non-strings", () => {
+		for (const value of [
+			"javascript:alert(1)",
+			"JavaScript:alert(1)",
+			"data:text/html,<script>alert(1)</script>",
+			"file:///etc/passwd",
+			"ftp://example.com/file",
+			"//example.com/path",
+			"/relative/path",
+			"example.com",
+			"http://",
+			"https://",
+			"   ",
+			null,
+			42,
+		]) {
+			expect(safeExternalUrl(value)).toBeNull();
+		}
+	});
+});
+
+describe("safeImageDataUrl", () => {
+	it("accepts png/jpeg/webp/gif base64 payloads and preserves the input", () => {
+		const png = "data:image/png;base64,iVBORw0KGgo=";
+		expect(safeImageDataUrl(png)).toBe(png);
+		for (const mime of ["jpeg", "webp", "gif"]) {
+			const url = `data:image/${mime};base64,AAAA`;
+			expect(safeImageDataUrl(url)).toBe(url);
+		}
+		expect(safeImageDataUrl("DATA:IMAGE/PNG;BASE64,iVBORw0KGgo=")).toBe("DATA:IMAGE/PNG;BASE64,iVBORw0KGgo=");
+		expect(safeImageDataUrl("data:image/png;base64,AA==")).toBe("data:image/png;base64,AA==");
+	});
+
+	it("rejects SVG, other schemes and malformed base64", () => {
+		for (const value of [
+			"data:image/svg+xml;base64,PHN2Zy8+",
+			"data:text/html;base64,PGI+",
+			"https://example.com/a.png",
+			"data:image/png,AAAA",
+			"data:image/png;base64,",
+			"data:image/png;base64,@@@@",
+			"data:image/png;base64,AAAA=AAA",
+			"data:image/png;base64,AAAAA",
+			"data:image/png;base64,iVBO Rw0K",
+			"data:image/jpg;base64,AAAA",
+			"data:image/png;charset=utf-8;base64,AAAA",
+			null,
+			42,
+		]) {
+			expect(safeImageDataUrl(value)).toBeNull();
+		}
+	});
+
+	it("enforces the 64 KiB decoded-size boundary", () => {
+		const atLimit = `data:image/png;base64,${btoa("A".repeat(MAX_IMAGE_DATA_URL_BYTES))}`;
+		expect(safeImageDataUrl(atLimit)).toBe(atLimit);
+		const overLimit = `data:image/png;base64,${btoa("A".repeat(MAX_IMAGE_DATA_URL_BYTES + 1))}`;
+		expect(safeImageDataUrl(overLimit)).toBeNull();
+	});
+});
+
+describe("formatByteSize", () => {
+	it("formats byte counts in 1024-based units", () => {
+		expect(formatByteSize(0)).toBe("0 B");
+		expect(formatByteSize(512)).toBe("512 B");
+		expect(formatByteSize(1023)).toBe("1023 B");
+		expect(formatByteSize(1024)).toBe("1 KB");
+		expect(formatByteSize(1536)).toBe("1.5 KB");
+		expect(formatByteSize(10 * 1024)).toBe("10 KB");
+		expect(formatByteSize(1024 * 1024)).toBe("1 MB");
+		expect(formatByteSize(Math.round(2.3 * 1024 * 1024))).toBe("2.3 MB");
+		expect(formatByteSize(5 * 1024 ** 3)).toBe("5 GB");
+		expect(formatByteSize(2 * 1024 ** 4)).toBe("2 TB");
+	});
+
+	it("rejects negative, non-finite and non-number input", () => {
+		for (const value of [-1, Number.NaN, Number.POSITIVE_INFINITY, "1024", null, undefined]) {
+			expect(formatByteSize(value)).toBeNull();
+		}
+	});
+});
+
+describe("sandboxedPreviewDocument", () => {
+	it("injects the CSP meta immediately after an existing head", () => {
+		const input = '<html><head><title>T</title></head><body><img src="https://example.com/x.png"></body></html>';
+		const result = preview(input);
+		expect(result.startsWith('<html><head><meta http-equiv="Content-Security-Policy"')).toBe(true);
+		expect(result.endsWith('<title>T</title></head><body><img src="https://example.com/x.png"></body></html>')).toBe(
+			true,
+		);
+	});
+
+	it("writes a CSP that forbids every network source", () => {
+		const csp = cspOf(preview("<html><head></head><body></body></html>"));
+		for (const directive of [
+			"default-src 'none'",
+			"img-src data: blob:",
+			"media-src data: blob:",
+			"font-src data:",
+			"style-src 'unsafe-inline'",
+			"script-src 'unsafe-inline'",
+		]) {
+			expect(csp).toContain(directive);
+		}
+		expect(csp).not.toContain("http:");
+		expect(csp).not.toContain("https:");
+		expect(csp).not.toContain("*");
+	});
+
+	it("matches an uppercase head tag and keeps its attributes", () => {
+		const result = preview('<!doctype html><HEAD data-theme="dark"><title>x</title></HEAD><body>y</body>');
+		expect(result.startsWith('<!doctype html><HEAD data-theme="dark"><meta ')).toBe(true);
+		expect(result.endsWith("<title>x</title></HEAD><body>y</body>")).toBe(true);
+	});
+
+	it("inserts a new head after html instead of treating header as head", () => {
+		const result = preview("<html><body><header>Nav</header></body></html>");
+		expect(result.startsWith("<html><head><meta ")).toBe(true);
+		expect(result).toContain("<body><header>Nav</header></body>");
+	});
+
+	it("does not confuse > inside an html attribute for the tag end", () => {
+		const result = preview('<html data-note="a>b"><body>x</body></html>');
+		expect(result.startsWith('<html data-note="a>b"><head><meta ')).toBe(true);
+		expect(result.endsWith("<body>x</body></html>")).toBe(true);
+	});
+
+	it("ignores head tags inside comments", () => {
+		const result = preview("<!-- <head><title>fake</title></head> --><html><body>x</body></html>");
+		expect(result.startsWith("<!-- <head><title>fake</title></head> --><html><head><meta ")).toBe(true);
+		expect(result).toContain("<body>x</body>");
+	});
+
+	it("prefixes fragments without head or html and leaves them intact", () => {
+		const input = '<p class="intro">Hello <strong>design</strong></p>';
+		const result = preview(input);
+		expect(result.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true);
+		expect(result.endsWith(input)).toBe(true);
+		expect(cspOf(result)).toContain("default-src 'none'");
+	});
+
+	it("rejects empty and non-string documents", () => {
+		expect(sandboxedPreviewDocument("")).toBeNull();
+		expect(sandboxedPreviewDocument("   \n\t")).toBeNull();
+		expect(sandboxedPreviewDocument(null)).toBeNull();
+		expect(sandboxedPreviewDocument(42)).toBeNull();
+	});
+});
+
+describe("stringList", () => {
+	it("trims, drops empty values and de-duplicates in first-seen order", () => {
+		expect(stringList([" b ", "a", "b", "", "   ", 7, null, "a "])).toEqual(["b", "a"]);
+	});
+
+	it("caps the list at 12 items by default", () => {
+		const many = Array.from({ length: 20 }, (_, index) => `item-${index}`);
+		expect(stringList(many)).toEqual(many.slice(0, 12));
+	});
+
+	it("honors an explicit limit and rejects non-arrays", () => {
+		expect(stringList(["a", "a", "b", "c"], 2)).toEqual(["a", "b"]);
+		expect(stringList(["a", "b"], 0)).toEqual([]);
+		expect(stringList(["a", "b"], -3)).toEqual([]);
+		expect(stringList("a")).toEqual([]);
+	});
+});
