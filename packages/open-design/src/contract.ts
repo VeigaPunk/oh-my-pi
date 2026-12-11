@@ -1,0 +1,214 @@
+/**
+ * Shared contract for the Open Design proxy: DTO re-exports, route table, response
+ * map, agent-tool details payload and error codes.
+ *
+ * Types and pure constants only — safe to import from browser, server and tests.
+ * Upstream pinned: `nexu-io/open-design@5898d2fe` (v0.27.4). DTO field names follow
+ * the daemon at the pinned commit; each DTO in `workspace.ts` / `catalog.ts` cites
+ * its upstream source path.
+ */
+
+import type { CatalogResponses, DesignSystem, Plugin, Skill } from "./catalog";
+import type { ExportFormat, OpenDesignStatus, Project, Run, WorkspaceResponses } from "./workspace";
+
+export * from "./catalog";
+export * from "./workspace";
+
+/** Every proxy route is relative to this prefix. */
+export const OPEN_DESIGN_PREFIX = "/api/open-design";
+
+export type OpenDesignMethod = "GET" | "POST" | "DELETE";
+
+export interface OpenDesignRoute {
+	readonly method: OpenDesignMethod;
+	readonly path: string;
+}
+
+/**
+ * Proxy routes in CONTRACT.md order. Paths are relative to {@link OPEN_DESIGN_PREFIX}
+ * and use `:id` / `:name` for path parameters; the router refuses any other path.
+ */
+export const OPEN_DESIGN_ROUTES = {
+	status: { method: "GET", path: "/status" },
+	agents: { method: "GET", path: "/agents" },
+	projects: { method: "GET", path: "/projects" },
+	createProject: { method: "POST", path: "/projects" },
+	project: { method: "GET", path: "/projects/:id" },
+	deleteProject: { method: "DELETE", path: "/projects/:id" },
+	files: { method: "GET", path: "/projects/:id/files" },
+	filePreview: { method: "GET", path: "/projects/:id/files/:name/preview" },
+	conversations: { method: "GET", path: "/projects/:id/conversations" },
+	previewUrl: { method: "GET", path: "/projects/:id/preview-url" },
+	duplicateProject: { method: "POST", path: "/projects/:id/duplicate" },
+	runs: { method: "GET", path: "/runs" },
+	startRun: { method: "POST", path: "/runs" },
+	run: { method: "GET", path: "/runs/:id" },
+	cancelRun: { method: "POST", path: "/runs/:id/cancel" },
+	runEvents: { method: "GET", path: "/runs/:id/events" },
+	exportManifest: { method: "GET", path: "/projects/:id/export/manifest" },
+	exportProject: { method: "POST", path: "/projects/:id/export" },
+	deployPreflight: { method: "POST", path: "/projects/:id/deploy/preflight" },
+	deploy: { method: "POST", path: "/projects/:id/deploy" },
+	deployments: { method: "GET", path: "/projects/:id/deployments" },
+	designSystems: { method: "GET", path: "/design-systems" },
+	designSystem: { method: "GET", path: "/design-systems/:id" },
+	designSystemPreview: { method: "GET", path: "/design-systems/:id/preview" },
+	designSystemShowcase: { method: "GET", path: "/design-systems/:id/showcase" },
+	importDesignSystem: { method: "POST", path: "/design-systems/import" },
+	skills: { method: "GET", path: "/skills" },
+	skill: { method: "GET", path: "/skills/:id" },
+	skillExample: { method: "GET", path: "/skills/:id/example" },
+	plugins: { method: "GET", path: "/plugins" },
+	plugin: { method: "GET", path: "/plugins/:id" },
+	installPlugin: { method: "POST", path: "/plugins/install" },
+	applyPlugin: { method: "POST", path: "/plugins/:id/apply" },
+	uninstallPlugin: { method: "POST", path: "/plugins/:id/uninstall" },
+	templates: { method: "GET", path: "/templates" },
+	designTemplates: { method: "GET", path: "/design-templates" },
+	promptTemplates: { method: "GET", path: "/prompt-templates" },
+	brands: { method: "GET", path: "/brands" },
+	brand: { method: "GET", path: "/brands/:id" },
+	extractBrand: { method: "POST", path: "/brands/extract" },
+	liveArtifacts: { method: "GET", path: "/live-artifacts" },
+	liveArtifactPreview: { method: "GET", path: "/live-artifacts/:id/preview" },
+	refreshLiveArtifact: { method: "POST", path: "/live-artifacts/:id/refresh" },
+	mediaModels: { method: "GET", path: "/media/models" },
+	mediaTasks: { method: "GET", path: "/projects/:id/media/tasks" },
+	importClaudeDesign: { method: "POST", path: "/import/claude-design" },
+	importFolder: { method: "POST", path: "/import/folder" },
+	critique: { method: "POST", path: "/projects/:id/critique" },
+	conformance: { method: "GET", path: "/critique/conformance" },
+	routines: { method: "GET", path: "/routines" },
+	runRoutine: { method: "POST", path: "/routines/:id/run" },
+	clip: { method: "POST", path: "/clip" },
+} as const satisfies Record<string, OpenDesignRoute>;
+
+export type OpenDesignAction = keyof typeof OPEN_DESIGN_ROUTES;
+
+/**
+ * Response body for each proxy action. Preview bodies (`…/preview`), export
+ * downloads and the `runEvents` SSE stream resolve to a raw `Response`.
+ */
+export interface OpenDesignResponses extends WorkspaceResponses, CatalogResponses {}
+
+type AssertRouteResponseKeys<K extends PropertyKey, T extends Record<K, unknown>> = T;
+
+/**
+ * Response body per action. Also a compile-time guard that {@link OpenDesignResponses}
+ * carries exactly one key per route: a missing response fails the indexed access, an
+ * extra response with no route fails the `Record` constraint.
+ */
+export type OpenDesignResponseMap = AssertRouteResponseKeys<
+	keyof OpenDesignResponses,
+	{ [A in OpenDesignAction]: OpenDesignResponses[A] }
+>;
+
+export type OpenDesignErrorCode =
+	| "UNREACHABLE"
+	| "TIMEOUT"
+	| "BAD_REQUEST"
+	| "UNAUTHORIZED"
+	| "FORBIDDEN"
+	| "NOT_FOUND"
+	| "DAEMON_ERROR"
+	| "INVALID_RESPONSE";
+
+/** Fields every `open_design` tool result carries, regardless of kind. */
+export interface OpenDesignToolDetailsBase {
+	/** Preview path relative to {@link OPEN_DESIGN_PREFIX}; absent when there is no preview. */
+	previewUrl?: string;
+	/** Inline preview thumbnail as a data URL (≤ 64 KiB), so transcripts render offline. */
+	thumbnailDataUrl?: string;
+	/** One-line human-readable summary for renderers. */
+	summary?: string;
+}
+
+export interface OpenDesignStatusDetails extends OpenDesignToolDetailsBase {
+	kind: "status";
+	status: OpenDesignStatus;
+}
+
+export interface OpenDesignProjectDetails extends OpenDesignToolDetailsBase {
+	kind: "project";
+	project: Project;
+	/** Files of the project when the daemon reports them. */
+	files?: { name: string; kind?: string; bytes?: number }[];
+}
+
+export interface OpenDesignProjectListDetails extends OpenDesignToolDetailsBase {
+	kind: "projectList";
+	projects: Project[];
+}
+
+export interface OpenDesignRunDetails extends OpenDesignToolDetailsBase {
+	kind: "run";
+	run: Run;
+	/** Completion progress in the range 0..1 when the daemon reports it. */
+	progress?: number;
+	/** Recent run event lines when available. */
+	events?: string[];
+}
+
+export interface OpenDesignArtifactDetails extends OpenDesignToolDetailsBase {
+	kind: "artifact";
+	id: string;
+	name: string;
+	/** Bounded inline HTML for sandboxed `srcDoc` rendering with a restrictive CSP. */
+	content?: string;
+}
+
+export interface OpenDesignExportDetails extends OpenDesignToolDetailsBase {
+	kind: "export";
+	format: ExportFormat;
+	fileName: string;
+	/** Download size in bytes when known. */
+	bytes?: number;
+}
+
+export interface OpenDesignDesignSystemDetails extends OpenDesignToolDetailsBase {
+	kind: "designSystem";
+	designSystem: DesignSystem;
+}
+
+export interface OpenDesignDesignSystemListDetails extends OpenDesignToolDetailsBase {
+	kind: "designSystemList";
+	designSystems: DesignSystem[];
+}
+
+export interface OpenDesignSkillListDetails extends OpenDesignToolDetailsBase {
+	kind: "skillList";
+	skills: Skill[];
+}
+
+export interface OpenDesignPluginListDetails extends OpenDesignToolDetailsBase {
+	kind: "pluginList";
+	plugins: Plugin[];
+}
+
+export interface OpenDesignDeployDetails extends OpenDesignToolDetailsBase {
+	kind: "deploy";
+	projectId: string;
+	url?: string;
+	status?: string;
+}
+
+export interface OpenDesignErrorDetails extends OpenDesignToolDetailsBase {
+	kind: "error";
+	code: OpenDesignErrorCode;
+	message: string;
+}
+
+/** Payload attached to every `open_design` tool result, discriminated by `kind`. */
+export type OpenDesignToolDetails =
+	| OpenDesignStatusDetails
+	| OpenDesignProjectDetails
+	| OpenDesignProjectListDetails
+	| OpenDesignRunDetails
+	| OpenDesignArtifactDetails
+	| OpenDesignExportDetails
+	| OpenDesignDesignSystemDetails
+	| OpenDesignDesignSystemListDetails
+	| OpenDesignSkillListDetails
+	| OpenDesignPluginListDetails
+	| OpenDesignDeployDetails
+	| OpenDesignErrorDetails;

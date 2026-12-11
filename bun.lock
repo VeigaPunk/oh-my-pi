@@ -51,6 +51,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@oh-my-pi/collab-web": "workspace:*",
+        "@oh-my-pi/open-design": "catalog:",
         "@oh-my-pi/pi-utils": "catalog:",
         "@oh-my-pi/pi-wire": "catalog:",
         "gifenc": "1.0.3",
@@ -89,6 +90,7 @@
         "@babel/parser": "catalog:",
         "@oh-my-pi/omp-stats": "catalog:",
         "@oh-my-pi/omptype": "catalog:",
+        "@oh-my-pi/open-design": "catalog:",
         "@oh-my-pi/pi-agent-core": "catalog:",
         "@oh-my-pi/pi-ai": "catalog:",
         "@oh-my-pi/pi-catalog": "catalog:",
@@ -121,6 +123,7 @@
       "version": "16.3.6",
       "dependencies": {
         "@oh-my-pi/omp-stats": "catalog:",
+        "@oh-my-pi/open-design": "catalog:",
         "@oh-my-pi/pi-utils": "catalog:",
         "@oh-my-pi/pi-wire": "catalog:",
         "katex": "catalog:",
@@ -206,6 +209,13 @@
         "@types/bun": "catalog:",
       },
     },
+    "packages/open-design": {
+      "name": "@oh-my-pi/open-design",
+      "version": "19.5.1",
+      "devDependencies": {
+        "@types/bun": "catalog:",
+      },
+    },
     "packages/snapcompact": {
       "name": "@oh-my-pi/snapcompact",
       "version": "19.5.1",
@@ -228,6 +238,7 @@
         "omp-stats": "./src/index.ts",
       },
       "dependencies": {
+        "@oh-my-pi/open-design": "catalog:",
         "@oh-my-pi/pi-ai": "catalog:",
         "@oh-my-pi/pi-catalog": "catalog:",
         "@oh-my-pi/pi-utils": "catalog:",
@@ -318,6 +329,7 @@
     "@napi-rs/cli": "3.11.1",
     "@oh-my-pi/omp-stats": "19.5.1",
     "@oh-my-pi/omptype": "19.5.1",
+    "@oh-my-pi/open-design": "19.5.1",
     "@oh-my-pi/pi-agent-core": "19.5.1",
     "@oh-my-pi/pi-ai": "19.5.1",
     "@oh-my-pi/pi-catalog": "19.5.1",
@@ -612,6 +624,8 @@
     "@oh-my-pi/omp-stats": ["@oh-my-pi/omp-stats@workspace:packages/stats"],
 
     "@oh-my-pi/omptype": ["@oh-my-pi/omptype@workspace:packages/omptype"],
+
+    "@oh-my-pi/open-design": ["@oh-my-pi/open-design@workspace:packages/open-design"],
 
     "@oh-my-pi/pi-agent-core": ["@oh-my-pi/pi-agent-core@workspace:packages/agent"],
 
