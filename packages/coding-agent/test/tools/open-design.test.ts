@@ -20,9 +20,13 @@ const DAEMON_VERSION = "0.27.4";
 const EXEC_ACTIONS: Record<string, true> = {
 	startRun: true,
 	installPlugin: true,
+	applyPlugin: true,
 	runRoutine: true,
 	deploy: true,
 	critique: true,
+	refreshLiveArtifact: true,
+	extractBrand: true,
+	importFolder: true,
 };
 const TOKEN = "od-test-token-not-a-real-credential";
 
@@ -229,6 +233,13 @@ describe("open_design activation", () => {
 			const expected = route.method === "GET" ? "read" : EXEC_ACTIONS[action] === true ? "exec" : "write";
 			expect(approvalTier(tool, { action })).toBe(expected);
 		}
+		// A local design-system import reads a host directory, so it is exec only for that source.
+		expect(approvalTier(tool, { action: "importDesignSystem", body: { source: "local", baseDir: "/tmp/x" } })).toBe(
+			"exec",
+		);
+		expect(approvalTier(tool, { action: "importDesignSystem", body: { source: "github", url: "https://x" } })).toBe(
+			"write",
+		);
 		expect(approvalTier(tool, { action: "waitRun", id: "r1" })).toBe("read");
 	});
 });

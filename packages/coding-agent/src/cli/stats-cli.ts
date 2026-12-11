@@ -11,7 +11,7 @@ import { postmortem } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
 import { openStandaloneJudge } from "../judgment/standalone";
 import { openTernPage } from "../tools/browser/tern/user-page";
-import { cfgOpenDesignDaemonUrl } from "../tools/settings";
+import { resolveOpenDesignConnection } from "../tools/open-design-config";
 import { openPath } from "../utils/open";
 
 /**
@@ -109,13 +109,13 @@ export async function runStatsCommand(cmd: StatsCommandArgs): Promise<void> {
 	// it (its Close, Esc, Ctrl+C, or Tern's Close block), which stops the
 	// dashboard; elsewhere the system browser shows it.
 	const cwd = process.cwd();
-	// The operator's Open Design daemon URL is the only layer the dashboard proxy honors; the project layer is
-	// skipped like every other authority-scoped setting. Read it only when the dashboard actually serves.
-	const openDesignDaemonUrl =
-		cfgOpenDesignDaemonUrl.get((await Settings.loadReadOnly({ cwd })).grantAuthority()) || undefined;
+	// The daemon URL and token come from the operator's layers, then a launch-shell variable; a project `.env`
+	// is never consulted, so a checkout cannot point the dashboard at its own daemon or feed it a token.
+	const openDesign = resolveOpenDesignConnection(await Settings.loadReadOnly({ cwd }), { cwd });
 	const { hostname, port, reused } = await startServer(cmd.port, cmd.host, {
 		judge: async () => (await openStandaloneJudge(cwd, "stats_frustration")).judge,
-		openDesignDaemonUrl,
+		openDesignDaemonUrl: openDesign.daemonUrl,
+		openDesignToken: openDesign.token,
 	});
 	const url = formatStatsDashboardUrl(hostname, port);
 	console.log(chalk.green(`Dashboard available at: ${url}`));

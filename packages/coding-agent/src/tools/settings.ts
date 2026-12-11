@@ -1225,6 +1225,20 @@ export const cfgOpenDesignEnabled = register({
 	},
 });
 
+export const cfgOpenDesignApiToken = register({
+	id: "openDesign.apiToken",
+	type: "string",
+	default: undefined,
+	credential: true,
+	ui: {
+		tab: "tools",
+		group: "Available Tools",
+		label: "Daemon token",
+		description:
+			"Open Design bearer token. `OD_API_TOKEN` in the launch shell (or ~/.env, or the agent directory) is the fallback; a project .env value is ignored so a checkout cannot choose the daemon credential. Sent only as `Authorization: Bearer`, never logged or shown in results.",
+	},
+});
+
 export const cfgOpenDesignDaemonUrl = register({
 	id: "openDesign.daemonUrl",
 	type: "string",

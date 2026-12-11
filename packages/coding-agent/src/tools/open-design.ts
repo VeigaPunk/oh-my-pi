@@ -31,7 +31,8 @@ import { truncateForPrompt } from "./approval";
 import { approvalTargetKey } from "./approval-targets";
 import { openDesignDetails } from "./open-design-details";
 import { resolveToCwd } from "./path-utils";
-import { cfgOpenDesignDaemonUrl, cfgOpenDesignEnabled } from "./settings";
+import { resolveOpenDesignConnection } from "./open-design-config";
+import { cfgOpenDesignEnabled } from "./settings";
 import { ToolAbortError, ToolError, throwIfAborted } from "./tool-errors";
 
 const DEFAULT_WAIT_TIMEOUT_MS = 120_000;
@@ -48,13 +49,21 @@ type ExportFormat = (typeof EXPORT_FORMATS)[number];
 const EXPORT_FORMAT_NAMES: Record<string, true> = {};
 for (const format of EXPORT_FORMATS) EXPORT_FORMAT_NAMES[format] = true;
 
-/** Actions that publish, start an agent, or install executable extension content. */
+/**
+ * Actions that publish, start or execute work, install executable content, fetch arbitrary URLs, or read a
+ * host directory into the daemon. They are `exec` rather than `write`: each can cause work outside the
+ * project's own files that a write approval does not describe.
+ */
 const EXEC_ACTION_REASONS: Partial<Record<OpenDesignAction, string>> = {
 	startRun: "starts an Open Design agent run",
 	installPlugin: "installs executable plugin content",
+	applyPlugin: "applies executable plugin content to a project",
 	runRoutine: "runs a saved automation routine",
 	deploy: "publishes the project to an external provider",
 	critique: "starts an Open Design critique run",
+	refreshLiveArtifact: "re-runs a live artifact's data sources",
+	extractBrand: "makes the daemon fetch an arbitrary URL",
+	importFolder: "reads a host directory into the daemon",
 };
 
 /** Daemon routes that require `query.projectId`. */
@@ -375,6 +384,10 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 		if (action === "waitRun") return "read";
 		const reason = EXEC_ACTION_REASONS[action];
 		if (reason) return { tier: "exec", reason };
+		// A local design-system import reads a host directory, like `importFolder`.
+		if (action === "importDesignSystem" && paramsOf(args).body?.source === "local") {
+			return { tier: "exec", reason: "reads a host directory into the daemon" };
+		}
 		const route = OPEN_DESIGN_ROUTES[action];
 		if (!route) return "exec";
 		return route.method === "GET" ? "read" : "write";
@@ -414,8 +427,8 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 	readonly #client: OpenDesignClient;
 
 	constructor(private readonly session: ToolSession) {
-		const daemonUrl = cfgOpenDesignDaemonUrl.get(session.settings.grantAuthority())?.trim();
-		this.#client = new OpenDesignClient(daemonUrl ? { daemonUrl } : undefined);
+		// Operator-trusted daemon URL and token only: a project `.env` must not reroute the daemon.
+		this.#client = new OpenDesignClient(resolveOpenDesignConnection(session.settings, { cwd: session.cwd }));
 	}
 
 	static createIf(session: ToolSession): OpenDesignTool | null {
@@ -445,6 +458,11 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 		}
 	}
 
+	/**
+	 * Every host path this call names: the ZIP it uploads, the file it writes, and any directory the
+	 * daemon is asked to import. Import directories are host reads, so they must reach
+	 * `tools.restrictedFolders` and the approval prompt like any other path the tool opens.
+	 */
 	#localPaths(args: unknown): string[] {
 		const params = paramsOf(args);
 		const targets: string[] = [];
@@ -453,6 +471,13 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 		}
 		if (params.action === "exportProject" && typeof params.output === "string" && params.output.trim()) {
 			targets.push(params.output.trim());
+		}
+		if (params.action === "importFolder" || params.action === "importDesignSystem") {
+			const body = isRecord(params.body) ? params.body : undefined;
+			for (const key of ["baseDir", "path", "localPath"]) {
+				const value = body?.[key];
+				if (typeof value === "string" && value.trim()) targets.push(value.trim());
+			}
 		}
 		return targets;
 	}

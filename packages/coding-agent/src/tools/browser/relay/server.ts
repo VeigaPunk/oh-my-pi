@@ -13,12 +13,13 @@ import {
 	OPEN_DESIGN_PREFIX,
 	OpenDesignClient,
 	type OpenDesignRouter,
+	PreviewScopeStore,
 } from "@oh-my-pi/open-design";
 import { macOSFrontApp } from "@oh-my-pi/pi-natives";
 import { parseFlag } from "@oh-my-pi/pi-utils";
 import { VERSION } from "@oh-my-pi/pi-utils/dirs";
 import { Settings } from "../../../config/settings";
-import { cfgOpenDesignDaemonUrl } from "../../settings";
+import { resolveOpenDesignConnection } from "../../open-design-config";
 import { RelayBridge } from "./bridge";
 import { extensionIdForPath, installedRelayExtensionStamp } from "./extension-files";
 import { readRelayInstalls, registeredRelayExtensionIds, syncRelayInstalls } from "./installs";
@@ -66,13 +67,45 @@ const OPEN_DESIGN_METHODS = "GET, POST, DELETE, OPTIONS";
  * Build the Open Design proxy on its first request: the operator's daemon URL and the daemon client are only
  * needed once something asks for Open Design, never at relay startup.
  */
-async function mountOpenDesign(bridge: RelayBridge): Promise<OpenDesignRouter> {
-	const daemonUrl =
-		cfgOpenDesignDaemonUrl.get((await Settings.loadReadOnly({ cwd: process.cwd() })).grantAuthority()) || undefined;
-	return createOpenDesignRouter({
-		client: new OpenDesignClient({ daemonUrl }),
-		authorizeWrite: req => bridge.openDesignAccess(req).state === "ok",
+async function mountOpenDesign(bridge: RelayBridge, scopes: PreviewScopeStore): Promise<OpenDesignRouter> {
+	const connection = resolveOpenDesignConnection(await Settings.loadReadOnly({ cwd: process.cwd() }), {
+		cwd: process.cwd(),
 	});
+	return createOpenDesignRouter({
+		client: new OpenDesignClient(connection),
+		authorizeWrite: req => bridge.openDesignAccess(req).state === "ok",
+		previewScopes: scopes,
+		// A scope belongs to the bearer that minted it: revoking the bearer (socket closed, replaced) drops it.
+		scopeOwner: req => bearerOf(req),
+	});
+}
+
+/** The bearer a request carries, as the scope owner key. */
+function bearerOf(req: Request): string | undefined {
+	const header = req.headers.get("authorization")?.trim();
+	const match = header?.match(/^Bearer\s+([A-Za-z0-9_-]+)$/i);
+	return match?.[1];
+}
+
+/** Hosts the relay answers on: the loopback literals with the port it actually serves. */
+function isLoopbackRequestHost(host: string | null, port: number): boolean {
+	if (host === null) return false;
+	const [name, hostPort] = splitHostPort(host);
+	if (!LOOPBACK_HOSTS.has(name)) return false;
+	return hostPort === "" || hostPort === String(port);
+}
+
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+function splitHostPort(host: string): [string, string] {
+	if (host.startsWith("[")) {
+		const end = host.indexOf("]");
+		if (end === -1) return [host, ""];
+		return [host.slice(0, end + 1), host.slice(end + 2)];
+	}
+	const separator = host.lastIndexOf(":");
+	if (separator === -1) return [host, ""];
+	return [host.slice(0, separator), host.slice(separator + 1)];
 }
 
 /** Copy `response`, stamping the paired extension's exact origin so Chrome lets the extension read it. */
@@ -93,12 +126,18 @@ function withOpenDesignCors(response: Response, origin: string | null): Response
 async function handleOpenDesign(
 	req: Request,
 	pathname: string,
+	hostHeader: string | null,
+	port: number,
 	server: Bun.Server<SocketData>,
 	bridge: RelayBridge,
 	route: () => Promise<OpenDesignRouter>,
 	origin: string | null,
 	log: (message: string, data?: Record<string, unknown>) => void,
 ): Promise<Response> {
+	// A DNS-rebound page reaches this port under its own Host; only the loopback literals may use the proxy.
+	if (!isLoopbackRequestHost(hostHeader, port)) {
+		return new Response("Open Design answers only on 127.0.0.1, localhost, or [::1]", { status: 403 });
+	}
 	if (req.method === "OPTIONS") {
 		const paired = await bridge.openDesignCorsOrigin(origin);
 		if (paired === null) return new Response("Forbidden", { status: 403 });
@@ -116,11 +155,17 @@ async function handleOpenDesign(
 	if (req.method !== "GET" && req.method !== "POST" && req.method !== "DELETE")
 		return new Response("Method not allowed", { status: 405, headers: { Allow: OPEN_DESIGN_METHODS } });
 	// A preview file under a live scope is a sandboxed iframe navigation: no bearer, no Origin, no CORS.
-	// The scope is the capability; the relay never mints it, the page's action handler does.
+	// The scope is the capability, minted by the panel through this same mount; the Host rule above still applies.
 	if (req.method === "GET" && isPreviewScopePath(pathname)) {
 		server.timeout(req, 0);
-		const openDesign = await route();
-		return (await openDesign(req)) ?? new Response("Not found", { status: 404 });
+		try {
+			const openDesign = await route();
+			return (await openDesign(req)) ?? new Response("Not found", { status: 404 });
+		} catch {
+			// Never relay the caught error: it may name a path or the daemon.
+			log("open design preview request failed");
+			return new Response("Open Design request failed", { status: 502 });
+		}
 	}
 	const access = bridge.openDesignAccess(req);
 	if (access.state !== "ok")
@@ -157,12 +202,15 @@ function isWsAuthority(raw: string): boolean {
 export function startRelayServer(opts: RelayServerOptions): RelayServer {
 	const log = opts.log ?? (() => {});
 	const registry = { registryFile: opts.installRegistryFile };
+	// Preview scopes minted through this relay die with the bearer that minted them.
+	const openDesignScopes = new PreviewScopeStore();
 	const bridge = new RelayBridge({
 		log,
 		openDesign: {
 			baseUrl: () => `http://127.0.0.1:${actualPort}${OPEN_DESIGN_PREFIX}`,
 			registeredExtensionIds: () => registeredRelayExtensionIds(registry),
 			isDirectSocket: socket => sockets.has(socket as RelayWebSocket),
+			revokedBearer: token => openDesignScopes.revokeOwner(token),
 		},
 		group: opts.group === false ? null : typeof opts.group === "object" ? opts.group : DEFAULT_GROUP,
 		async installedStamp(extensionId) {
@@ -188,7 +236,7 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 	// The Open Design client is built once, on the first request under its prefix; mount failures retry.
 	let openDesign: Promise<OpenDesignRouter> | null = null;
 	const routeOpenDesign = (): Promise<OpenDesignRouter> => {
-		openDesign ??= mountOpenDesign(bridge).catch(error => {
+		openDesign ??= mountOpenDesign(bridge, openDesignScopes).catch(error => {
 			openDesign = null;
 			throw error;
 		});
@@ -216,7 +264,17 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 			const path = url.pathname.replace(/\/+$/, "") || "/";
 			const origin = req.headers.get("origin");
 			if (path === OPEN_DESIGN_PREFIX || path.startsWith(`${OPEN_DESIGN_PREFIX}/`))
-				return handleOpenDesign(req, path, srv, bridge, routeOpenDesign, origin, log);
+				return handleOpenDesign(
+					req,
+					path,
+					req.headers.get("host"),
+					actualPort,
+					srv,
+					bridge,
+					routeOpenDesign,
+					origin,
+					log,
+				);
 			if (path === "/cdp" || (path === "/ext" && !opts.chatOnly)) {
 				const ext = path === "/ext";
 				// Browsers set Origin on websocket upgrades; native CDP clients don't. `/cdp` rejects any Origin so a web

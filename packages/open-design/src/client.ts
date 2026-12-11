@@ -132,6 +132,50 @@ const PREVIEW_RAW_EXTENSIONS: Record<string, true> = {
 	xhtml: true,
 };
 
+/**
+ * Query keys each action may forward, derived from what the pinned daemon actually reads per route.
+ * Workspace identity (`workspaceId`, `workspaceMemberId`) and preview-bridge switches are deliberately
+ * absent: the proxy does not forward workspace headers, and `odPreviewBridge` would hand the daemon's own
+ * preview scope to a browser. An action absent from this table forwards no query at all.
+ */
+const QUERY_KEYS: Partial<Record<OpenDesignAction, readonly string[]>> = {
+	projects: ["view", "owner", "visibility"],
+	project: ["ensureDir"],
+	files: ["since"],
+	previewUrl: ["file"],
+	runs: ["after"],
+	runEvents: ["after"],
+	liveArtifacts: ["projectId"],
+	liveArtifactPreview: ["projectId", "variant"],
+	refreshLiveArtifact: ["projectId"],
+	mediaModels: ["cloud", "projectId"],
+	mediaTasks: ["includeDone"],
+	conformance: ["windowDays", "shippedThreshold", "cleanParseThreshold"],
+};
+
+/** Reject query keys the action does not document, so nothing rides through to the daemon unseen. */
+function filteredQuery(
+	action: OpenDesignAction,
+	query: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+	if (query === undefined) return undefined;
+	const allowed = QUERY_KEYS[action];
+	const keys = Object.keys(query);
+	if (keys.length === 0) return undefined;
+	if (allowed === undefined) {
+		throw new OpenDesignError("BAD_REQUEST", `Open Design action ${action} accepts no query parameters`, 400);
+	}
+	const unknown = keys.filter(key => !allowed.includes(key));
+	if (unknown.length > 0) {
+		throw new OpenDesignError(
+			"BAD_REQUEST",
+			`Open Design action ${action} does not accept query parameter${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}`,
+			400,
+		);
+	}
+	return query;
+}
+
 /** One daemon call in proxy-action terms. */
 export interface OpenDesignRequest {
 	/** `:id` route parameter. */
@@ -149,9 +193,13 @@ export interface OpenDesignRequest {
 }
 
 export interface OpenDesignClientOptions {
-	/** Daemon base URL; `OD_DAEMON_URL` is the environment fallback, then the loopback default. */
+	/**
+	 * Daemon base URL. There is deliberately no environment fallback: a project `.env` is writable by the
+	 * repository, and a daemon URL smuggled in there would receive the bearer token. Hosts resolve a trusted
+	 * value (operator settings, then a launch-environment variable) and pass it here.
+	 */
 	daemonUrl?: string;
-	/** Bearer token; `OD_API_TOKEN` is the environment fallback. */
+	/** Bearer token, from an operator-trusted source only. Never read from the environment here. */
 	token?: string;
 	/** Budget for one non-streaming call; `0` disables it. */
 	timeoutMs?: number;
@@ -181,13 +229,12 @@ export class OpenDesignClient {
 	readonly #configError: OpenDesignError | undefined;
 
 	constructor(options: OpenDesignClientOptions = {}) {
-		const rawUrl = options.daemonUrl?.trim() || process.env.OD_DAEMON_URL?.trim() || DEFAULT_OPEN_DESIGN_DAEMON_URL;
+		const rawUrl = options.daemonUrl?.trim() || DEFAULT_OPEN_DESIGN_DAEMON_URL;
 		const resolvedUrl = resolveDaemonUrl(rawUrl);
 		this.#configuredUrl = resolvedUrl.url;
 		let configError = resolvedUrl.error;
 
-		const rawToken = options.token !== undefined ? options.token : process.env.OD_API_TOKEN;
-		const token = typeof rawToken === "string" ? rawToken.trim() : "";
+		const token = typeof options.token === "string" ? options.token.trim() : "";
 		if (token.length > 0 && CONTROL_CHARACTERS.test(token)) {
 			this.#token = undefined;
 			configError ??= new OpenDesignError("BAD_REQUEST", "Open Design token is invalid", 400);
@@ -349,7 +396,9 @@ export class OpenDesignClient {
 		const path = raw
 			? `/api/projects/${encodeURIComponent(id)}/raw/${encoded}`
 			: `/api/projects/${encodeURIComponent(id)}/files/${encoded}/preview`;
-		return this.send(`${path}${queryString(options.query)}`, {
+		// Query is never forwarded here: the raw route reads preview-bridge switches that would leak the
+		// daemon's own preview scope (and project id) into HTML handed to a browser.
+		return this.send(path, {
 			method: "GET",
 			...(options.signal ? { signal: options.signal } : {}),
 		});
@@ -437,7 +486,7 @@ export class OpenDesignClient {
 			delete forwarded.path;
 			delete forwarded.localPath;
 		}
-		return this.#sendJson(path, "POST", forwarded, options);
+		return this.#sendJson(path, "POST", forwarded, options, "importDesignSystem");
 	}
 
 	/** Upload the ZIP as the daemon's `file` multipart field. */
@@ -475,15 +524,16 @@ export class OpenDesignClient {
 		}
 		const forwarded: Record<string, unknown> = { ...body, baseDir };
 		delete forwarded.path;
-		return this.#sendJson("/api/import/folder", "POST", forwarded, options);
+		return this.#sendJson("/api/import/folder", "POST", forwarded, options, "importFolder");
 	}
 
 	async #sendWithBody(path: string, action: OpenDesignAction, options: OpenDesignRequest): Promise<Response> {
 		const timeoutMs = isRawResponse(action) ? 0 : this.#timeoutMs;
 		const method = OPEN_DESIGN_ROUTES[action].method;
+		const query = filteredQuery(action, options.query);
 		if (method === "GET") {
 			return this.#send(
-				`${path}${queryString(options.query)}`,
+				`${path}${queryString(query)}`,
 				{
 					method: "GET",
 					...(options.signal ? { signal: options.signal } : {}),
@@ -492,7 +542,7 @@ export class OpenDesignClient {
 				timeoutMs,
 			);
 		}
-		return this.#sendJson(path, method, options.body, options, timeoutMs);
+		return this.#sendJson(path, method, options.body, options, action, { timeoutMs, query });
 	}
 
 	async #sendJson(
@@ -500,8 +550,10 @@ export class OpenDesignClient {
 		method: string,
 		body: unknown,
 		options: OpenDesignRequest,
-		timeoutMs: number = this.#timeoutMs,
+		action: OpenDesignAction,
+		transport: { timeoutMs?: number; query?: Record<string, string> } = {},
 	): Promise<Response> {
+		const query = transport.query ?? filteredQuery(action, options.query);
 		let payload: string | undefined;
 		if (body !== undefined) {
 			try {
@@ -514,13 +566,13 @@ export class OpenDesignClient {
 			}
 		}
 		return this.#send(
-			`${path}${queryString(options.query)}`,
+			`${path}${queryString(query)}`,
 			{
 				method,
 				...(payload === undefined ? {} : { headers: { "content-type": "application/json" }, body: payload }),
 				...(options.signal ? { signal: options.signal } : {}),
 			},
-			timeoutMs,
+			transport.timeoutMs ?? this.#timeoutMs,
 		);
 	}
 

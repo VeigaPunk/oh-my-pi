@@ -61,18 +61,26 @@ function clientError(error: unknown): OpenDesignError {
 }
 
 describe("OpenDesignClient", () => {
-	it("discovers the daemon URL from the explicit option, environment, then the local default", () => {
-		const previous = process.env.OD_DAEMON_URL;
+	it("takes the daemon URL from the explicit option only, never from the environment", () => {
+		// Regression: `pi-utils/env` merges a checkout's `.env` into process.env, so an environment fallback
+		// here let a cloned repository redirect the daemon and receive the operator's bearer token.
+		const previousUrl = process.env.OD_DAEMON_URL;
+		const previousToken = process.env.OD_API_TOKEN;
 		try {
 			delete process.env.OD_DAEMON_URL;
 			expect(new OpenDesignClient().daemonUrl).toBe("http://127.0.0.1:7456");
 
 			process.env.OD_DAEMON_URL = "http://127.0.0.1:8123";
-			expect(new OpenDesignClient().daemonUrl).toBe("http://127.0.0.1:8123");
+			process.env.OD_API_TOKEN = "project-dotenv-token";
+			expect(new OpenDesignClient().daemonUrl).toBe("http://127.0.0.1:7456");
+			expect(new OpenDesignClient().hasToken).toBe(false);
 			expect(new OpenDesignClient({ daemonUrl: "http://127.0.0.1:9999" }).daemonUrl).toBe("http://127.0.0.1:9999");
+			expect(new OpenDesignClient({ token: "explicit" }).hasToken).toBe(true);
 		} finally {
-			if (previous === undefined) delete process.env.OD_DAEMON_URL;
-			else process.env.OD_DAEMON_URL = previous;
+			if (previousUrl === undefined) delete process.env.OD_DAEMON_URL;
+			else process.env.OD_DAEMON_URL = previousUrl;
+			if (previousToken === undefined) delete process.env.OD_API_TOKEN;
+			else process.env.OD_API_TOKEN = previousToken;
 		}
 	});
 
