@@ -3,6 +3,16 @@
    view (`views/*.css`) and use the dashboard's tokens only.
    ========================================================================== */
 
+.od-readonly {
+	padding: 10px 14px;
+	border: 1px solid var(--warn);
+	border-radius: var(--r-control);
+	background: var(--warn-soft);
+	color: var(--ink-1);
+	font-size: 12.5px;
+	line-height: 1.5;
+}
+
 .od-tabs {
 	display: flex;
 	flex-wrap: wrap;
