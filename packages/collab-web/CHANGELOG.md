@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Shared sessions and static HTML exports now render read-only Open Design project/run/artifact/export/catalog/deploy/status/error cards with offline thumbnails and sandboxed inline previews.
+
 ## [19.5.1] - 2026-12-11
 
 ### Fixed

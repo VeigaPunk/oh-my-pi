@@ -1,0 +1,277 @@
+import { describe, expect, it } from "bun:test";
+import type { SessionEntry, ToolResultMessage } from "@oh-my-pi/pi-wire";
+import { renderToStaticMarkup } from "react-dom/server";
+import { makeOpenDesignFixtureEntries } from "../../../scripts/open-design-fixture";
+import type { ToolResultLike } from "../types";
+import { ToolView } from "../ToolView";
+
+const EXPECTED_KINDS = [
+	"status",
+	"project",
+	"projectList",
+	"run",
+	"artifact",
+	"export",
+	"designSystem",
+	"designSystemList",
+	"skillList",
+	"pluginList",
+	"deploy",
+	"error",
+] as const;
+
+const FIXTURE_ENTRIES = makeOpenDesignFixtureEntries("open-design-test", 1_797_027_766_477, "test/model");
+
+function toolResultMessages(entries: readonly SessionEntry[]): ToolResultMessage[] {
+	const messages: ToolResultMessage[] = [];
+	for (const entry of entries) {
+		if (entry.type !== "message") continue;
+		if (entry.message.role !== "toolResult") continue;
+		messages.push(entry.message);
+	}
+	return messages;
+}
+
+function detailsKind(message: ToolResultMessage): string {
+	const details = message.details;
+	if (typeof details !== "object" || details === null || Array.isArray(details)) {
+		throw new Error("fixture toolResult has no details object");
+	}
+	const kind = (details as Record<string, unknown>).kind;
+	if (typeof kind !== "string") throw new Error("fixture toolResult has no details.kind");
+	return kind;
+}
+
+function render(result?: ToolResultLike, running = false): string {
+	return renderToStaticMarkup(
+		<ToolView name="open_design" defaultOpen args={{ action: "status" }} result={result} running={running} />,
+	);
+}
+
+function detailsResult(details: Record<string, unknown>): ToolResultLike {
+	return { content: [], details };
+}
+
+const CARDS = new Map<string, string>();
+for (const message of toolResultMessages(FIXTURE_ENTRIES)) CARDS.set(detailsKind(message), render(message));
+
+function card(kind: string): string {
+	const html = CARDS.get(kind);
+	if (html === undefined) throw new Error(`fixture has no rendered card for kind ${kind}`);
+	return html;
+}
+
+describe("open_design fixture gallery", () => {
+	it("dispatches every details kind to a dedicated card instead of the generic JSON body", () => {
+		expect([...CARDS.keys()].sort()).toEqual([...EXPECTED_KINDS].sort());
+		for (const kind of EXPECTED_KINDS) {
+			const html = card(kind);
+			expect(html).toContain('class="tv-body"');
+			// The generic fallback prints the args as a titled JSON block.
+			expect(html).not.toContain('class="tv-out-title"');
+		}
+	});
+
+	it("renders daemon status with version, endpoint and reachability", () => {
+		const html = card("status");
+		expect(html).toContain("<strong>Open Design daemon</strong>");
+		expect(html).toContain('<span class="tv-badge tv-badge--ok">reachable</span>');
+		expect(html).toContain('<span class="tv-kv-key">version</span><span class="tv-kv-val">0.27.4</span>');
+		expect(html).toContain('<span class="tv-kv-val">http://127.0.0.1:7456/</span>');
+		expect(html).toContain('<span class="tv-kv-key">auth</span><span class="tv-kv-val">configured=no</span>');
+		expect(html).toContain("Open Design 0.27.4 is reachable on the host.");
+	});
+
+	it("renders a project with its files, thumbnail and safe https preview link", () => {
+		const html = card("project");
+		expect(html).toContain("<strong>OMP Collab Fixture</strong>");
+		expect(html).toContain('<span class="tv-kv-key">project</span><span class="tv-kv-val">omp-collab-fixture</span>');
+		expect(html).toContain('<span class="tv-kv-key">design system</span><span class="tv-kv-val">airbnb</span>');
+		expect(html).toContain("Files · 4");
+		expect(html).toContain('<span class="tv-od-file-name" role="cell" title="index.html">index.html</span>');
+		expect(html).toContain('<span class="tv-od-file-meta" role="cell">html · 13 KB</span>');
+		expect(html).toContain(
+			'<span class="tv-od-file-name" role="cell" title="assets/hero.png">assets/hero.png</span>',
+		);
+		expect(html).toContain('<span class="tv-od-file-meta" role="cell">image · 180 KB</span>');
+		expect(html).toContain('<img class="tv-od-thumbnail" src="data:image/png;base64,');
+		expect(html).toContain('alt="OMP Collab Fixture thumbnail"');
+		expect(html).toContain(
+			'<a class="tv-od-link" href="https://preview.open-design.test/omp-collab-fixture" target="_blank" rel="noopener noreferrer">',
+		);
+		expect(html).toContain("Open preview");
+	});
+
+	it("renders the project table with all three rows", () => {
+		const html = card("projectList");
+		expect(html).toContain("<caption>3 projects</caption>");
+		expect(html).toContain(
+			"<tr><td>OMP Collab Fixture</td><td>omp-collab-fixture</td><td>running</td><td>airbnb</td></tr>",
+		);
+		expect(html).toContain(
+			"<tr><td>Airbnb launch deck</td><td>airbnb-launch-deck</td><td>succeeded</td><td>airbnb</td></tr>",
+		);
+		expect(html).toContain(
+			"<tr><td>Agentic operations dashboard</td><td>agentic-dashboard</td><td>awaiting_input</td><td>agentic</td></tr>",
+		);
+	});
+
+	it("renders run progress, status and recent events", () => {
+		const html = card("run");
+		expect(html).toContain("<strong>run_01KCEXAMPLECOLLAB</strong>");
+		expect(html).toContain('<span class="tv-badge tv-badge--warn">running</span>');
+		expect(html).toContain("<span>Progress</span><span>68%</span>");
+		expect(html).toContain('aria-valuenow="68"');
+		expect(html).toContain('<span style="width:68%"></span>');
+		expect(html).toContain('<span class="tv-kv-key">artifacts</span><span class="tv-kv-val">2</span>');
+		expect(html).toContain("Recent events");
+		expect(html).toContain("run_started · Airbnb design system loaded");
+		expect(html).toContain("artifact_write · index.html");
+		expect(html).toContain("preview_refresh · waiting for final layout");
+	});
+
+	it("renders the artifact inline preview toggle and thumbnail without an iframe until expanded", () => {
+		const html = card("artifact");
+		expect(html).toContain('<span class="tv-kv-val">omp-collab-fixture/index.html</span>');
+		expect(html).toContain('<img class="tv-od-thumbnail" src="data:image/png;base64,');
+		expect(html).toContain('alt="index.html thumbnail"');
+		expect(html).toContain('<button type="button" class="tv-od-preview-toggle">Show inline preview</button>');
+		expect(html).toContain("Scripts are isolated; network access is blocked.");
+		expect(html).not.toContain("<iframe");
+	});
+
+	it("renders export file name, format and human-readable size", () => {
+		const html = card("export");
+		expect(html).toContain(
+			'<span class="tv-kv-key">file</span><span class="tv-kv-val">omp-collab-fixture.html</span>',
+		);
+		expect(html).toContain('<span class="tv-badge tv-badge--accent">html</span>');
+		expect(html).toContain('<span class="tv-kv-key">size</span><span class="tv-kv-val">180 KB</span>');
+		expect(html).toContain("Standalone HTML export completed.");
+	});
+
+	it("renders design system palette, category and fonts", () => {
+		const html = card("designSystem");
+		expect(html).toContain("<strong>Airbnb</strong>");
+		expect(html).toContain('<span class="tv-badge tv-badge--ok">published</span>');
+		expect(html).toContain('<span class="tv-kv-val">E-Commerce &amp; Retail</span>');
+		expect(html).toContain('<span class="tv-od-section-title">Palette</span>');
+		expect(html).toContain('aria-label="Palette color #ff385c" style="background-color:#ff385c"');
+		expect(html).toContain('aria-label="Palette color #ffffff" style="background-color:#ffffff"');
+		expect(html).toContain(
+			'<span class="tv-od-section-title">Fonts</span><span>Airbnb Cereal · Inter · system-ui</span>',
+		);
+		expect(html).toContain('<img class="tv-od-thumbnail" src="data:image/png;base64,');
+		expect(html).toContain("Preview is available from the host; guests never call the daemon proxy.");
+	});
+
+	it("renders the design system table with per-row palettes", () => {
+		const html = card("designSystemList");
+		expect(html).toContain("<caption>3 design systems</caption>");
+		expect(html).toContain("<td>Agentic</td><td>Themed &amp; Unique</td>");
+		expect(html).toContain('aria-label="Palette color #ff5701"');
+		expect(html).toContain("<td>Airbnb</td><td>E-Commerce &amp; Retail</td>");
+		expect(html).toContain("<td>Airtable</td><td>Design &amp; Creative</td>");
+		expect(html).toContain('aria-label="Palette color #1b61c9"');
+	});
+
+	it("renders the skill table with all three skills", () => {
+		const html = card("skillList");
+		expect(html).toContain("<caption>3 skills</caption>");
+		expect(html).toContain("<td>motion-design</td><td>animation-motion</td><td>utility</td>");
+		expect(html).toContain("Apply motion craft to an active task: refine a brief, beat map");
+		expect(html).toContain("<td>deck-swiss-international</td><td>marketing</td><td>deck</td>");
+		expect(html).toContain("<td>deck-guizang-editorial</td><td>marketing</td><td>deck</td>");
+	});
+
+	it("renders the plugin table with title, version, trust and description", () => {
+		const html = card("pluginList");
+		expect(html).toContain("<caption>3 plugins</caption>");
+		expect(html).toContain("<td>3D Animated Boy Building Lego</td><td>0.1.0</td><td>bundled</td>");
+		expect(html).toContain("A multi-shot video prompt in 3D animation style");
+		expect(html).toContain("Travel marketplace. Warm coral accent, photography-driven, rounded UI.");
+		expect(html).toContain("Conversational AI-first interface with minimal controls");
+	});
+
+	it("renders a ready deployment with its https URL", () => {
+		const html = card("deploy");
+		expect(html).toContain("<strong>omp-collab-fixture</strong>");
+		expect(html).toContain('<span class="tv-badge tv-badge--ok">ready</span>');
+		expect(html).toContain('href="https://omp-collab-fixture.pages.dev/"');
+		expect(html).toContain("Cloudflare Pages deployment is ready.");
+	});
+
+	it("renders structured error code and message", () => {
+		const html = card("error");
+		expect(html).toContain('class="tv-card tv-card--error"');
+		expect(html).toContain('<span class="tv-badge tv-badge--err">NOT_FOUND</span>');
+		expect(html).toContain("Project ‘missing-project’ was not found on the host daemon.");
+	});
+});
+
+describe("open_design hostile details", () => {
+	it("escapes project names and rejects javascript previews and SVG thumbnails", () => {
+		const html = render(
+			detailsResult({
+				kind: "project",
+				project: { id: "xss", name: '<img src=x onerror="alert(1)">' },
+				previewUrl: "javascript:alert(1)",
+				thumbnailDataUrl: "data:image/svg+xml;base64,PHN2Zy8+",
+			}),
+		);
+		expect(html).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
+		expect(html).not.toContain("<img");
+		expect(html).not.toContain("javascript:alert(1)");
+		expect(html).not.toContain("href=");
+		expect(html).not.toContain("data:image/svg+xml");
+		expect(html).toContain("Preview is available from the host; guests never call the daemon proxy.");
+	});
+
+	it("reports an explicitly empty project file list as zero", () => {
+		const html = render(detailsResult({ kind: "project", project: { id: "empty", name: "Empty" }, files: [] }));
+		expect(html).toContain('<span class="tv-kv-key">files</span><span class="tv-kv-val">0</span>');
+	});
+
+	it("does not infer a successful deployment when status and URL are absent", () => {
+		const html = render(detailsResult({ kind: "deploy", projectId: "pending-project" }));
+		expect(html).toContain("<strong>pending-project</strong>");
+		expect(html).not.toContain("deployed");
+		expect(html).not.toContain("ready");
+	});
+
+	it("never turns a relative artifact preview path into a daemon href or src", () => {
+		const html = render(
+			detailsResult({
+				kind: "artifact",
+				id: "omp-collab-fixture/index.html",
+				name: "index.html",
+				previewUrl: "/projects/omp-collab-fixture/files/index.html/preview",
+			}),
+		);
+		expect(html).toContain("No inline preview was captured. Open this artifact from the host.");
+		expect(html).not.toContain("<iframe");
+		expect(html).not.toContain("href=");
+		expect(html).not.toContain("src=");
+		expect(html).not.toContain("/projects/");
+	});
+});
+
+describe("open_design pending results", () => {
+	it("shows the running state while the daemon call is in flight", () => {
+		const html = render(undefined, true);
+		expect(html).toContain('<span class="tv-spin" aria-label="running"></span>');
+		expect(html).toContain('<div class="tv-note">Open Design is running…</div>');
+	});
+
+	it("falls back to result text instead of crashing when details are absent", () => {
+		const html = render({ content: [{ type: "text", text: "Open Design daemon is starting." }] });
+		expect(html).toContain("Open Design daemon is starting.");
+		expect(html).not.toContain('aria-label="running"');
+		expect(html).not.toContain('class="tv-out-title"');
+	});
+
+	it("keeps the action label visible for an empty result without details", () => {
+		const html = render({ content: [] });
+		expect(html).toContain('<span class="tv-pattern">status</span>');
+	});
+});

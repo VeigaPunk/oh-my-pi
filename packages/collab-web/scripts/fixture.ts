@@ -1,8 +1,8 @@
 /**
  * Canned session data for the offline collab harness.
  *
- * One realistic host session (header + ~14 entries covering every renderer
- * branch), an agent registry (main + a running sub with ticking progress + a
+ * One realistic host session (core renderer branches plus a twelve-kind Open
+ * Design gallery), an agent registry (main + a running sub with ticking progress + a
  * parked sub with a transcript), a subagent transcript JSONL blob, and a
  * scripted streaming turn the mock host replays on every guest prompt.
  */
@@ -18,6 +18,7 @@ import type {
 	WireModel,
 	WireUsage,
 } from "@oh-my-pi/pi-wire";
+import { makeOpenDesignFixtureEntries } from "./open-design-fixture";
 
 export const HOST_DISPLAY_NAME = "kai";
 
@@ -340,6 +341,7 @@ export const fixtureEntries: SessionEntry[] = [
 			timestamp: NOW - 8 * MIN,
 		},
 	},
+	...makeOpenDesignFixtureEntries("e14", NOW - 6 * MIN, fixtureModel.id),
 ];
 
 // ─── agents ──────────────────────────────────────────────────────────────────
