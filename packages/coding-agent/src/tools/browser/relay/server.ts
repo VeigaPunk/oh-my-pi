@@ -5,14 +5,23 @@
  *   `ompRelayInstance`. `GET /json` / `/json/list` → page targets.
  * - `WS /cdp` → CDP clients (`?claim=<targetId>` from an omp tab worker); `WS /ext` → other browsers' native hosts.
  * - `POST /omp/extensions/recheck`, `POST /omp/relay/restart` → install-sync and upgrade hooks for the omp CLI.
+ * - `/api/open-design/*` → the Open Design proxy, reachable only with a bearer minted to a paired extension.
  */
+import {
+	createOpenDesignRouter,
+	OPEN_DESIGN_PREFIX,
+	OpenDesignClient,
+	type OpenDesignRouter,
+} from "@oh-my-pi/open-design";
 import { macOSFrontApp } from "@oh-my-pi/pi-natives";
 import { parseFlag } from "@oh-my-pi/pi-utils";
 import { VERSION } from "@oh-my-pi/pi-utils/dirs";
+import { Settings } from "../../../config/settings";
+import { cfgOpenDesignDaemonUrl } from "../../settings";
 import { RelayBridge } from "./bridge";
 import { extensionIdForPath, installedRelayExtensionStamp } from "./extension-files";
 import { readRelayInstalls, registeredRelayExtensionIds, syncRelayInstalls } from "./installs";
-import { RELAY_RECHECK_PATH, RELAY_RESTART_PATH } from "./protocol";
+import { RELAY_RECHECK_PATH, RELAY_RESTART_PATH, relayExtensionIdFromOrigin } from "./protocol";
 
 /** Options for {@link startRelayServer}. */
 export interface RelayServerOptions {
@@ -27,9 +36,6 @@ export interface RelayServerOptions {
 	installRegistryFile?: string;
 	log?: (message: string, data?: Record<string, unknown>) => void;
 }
-
-/** `chrome-extension://<id>` → `<id>`. */
-const EXTENSION_ORIGIN = /^chrome-extension:\/\/([a-p]{32})$/;
 
 /** A running relay server. */
 export interface RelayServer {
@@ -52,6 +58,81 @@ const WS_KEEPALIVE_MS = 30_000;
 /** Screenshots travel base64-encoded through both websocket legs. */
 const MAX_PAYLOAD_BYTES = 256 * 1024 * 1024;
 const DEFAULT_GROUP = { title: "omp", color: "cyan" } as const;
+/** Methods the Open Design mount answers; its router still refuses anything outside its own route table. */
+const OPEN_DESIGN_METHODS = "GET, POST, DELETE, OPTIONS";
+
+/**
+ * Build the Open Design proxy on its first request: the operator's daemon URL and the daemon client are only
+ * needed once something asks for Open Design, never at relay startup.
+ */
+async function mountOpenDesign(bridge: RelayBridge): Promise<OpenDesignRouter> {
+	const daemonUrl =
+		cfgOpenDesignDaemonUrl.get((await Settings.loadReadOnly({ cwd: process.cwd() })).grantAuthority()) || undefined;
+	return createOpenDesignRouter({
+		client: new OpenDesignClient({ daemonUrl }),
+		authorizeWrite: req => bridge.openDesignAccess(req).state === "ok",
+	});
+}
+
+/** Copy `response`, stamping the paired extension's exact origin so Chrome lets the extension read it. */
+function withOpenDesignCors(response: Response, origin: string | null): Response {
+	if (origin === null) return response;
+	const headers = new Headers(response.headers);
+	headers.set("Access-Control-Allow-Origin", origin);
+	headers.set("Access-Control-Expose-Headers", "Content-Disposition");
+	headers.set("Vary", "Origin");
+	return new Response(response.body, { status: response.status, headers });
+}
+
+/**
+ * One request under {@link OPEN_DESIGN_PREFIX}. Only a paired extension may call it: every method but `OPTIONS`
+ * requires a bearer minted to a live extension socket (and, when sent, that socket's exact `Origin`), and a
+ * preflight is answered only for a paired extension's origin. CORS never uses a wildcard.
+ */
+async function handleOpenDesign(
+	req: Request,
+	server: Bun.Server<SocketData>,
+	bridge: RelayBridge,
+	route: () => Promise<OpenDesignRouter>,
+	origin: string | null,
+	log: (message: string, data?: Record<string, unknown>) => void,
+): Promise<Response> {
+	if (req.method === "OPTIONS") {
+		const paired = await bridge.openDesignCorsOrigin(origin);
+		if (paired === null) return new Response("Forbidden", { status: 403 });
+		return new Response(null, {
+			status: 204,
+			headers: {
+				"Access-Control-Allow-Origin": paired,
+				"Access-Control-Allow-Methods": "GET, POST, DELETE",
+				"Access-Control-Allow-Headers": "Authorization, Content-Type, Last-Event-ID",
+				"Access-Control-Max-Age": "600",
+				Vary: "Origin",
+			},
+		});
+	}
+	if (req.method !== "GET" && req.method !== "POST" && req.method !== "DELETE")
+		return new Response("Method not allowed", { status: 405, headers: { Allow: OPEN_DESIGN_METHODS } });
+	const access = bridge.openDesignAccess(req);
+	if (access.state !== "ok")
+		return new Response(
+			access.state === "unauthorized"
+				? "Open Design requires the paired extension's bearer"
+				: "Open Design requires the paired extension's origin",
+			{ status: access.state === "unauthorized" ? 401 : 403 },
+		);
+	// The proxy talks to the daemon and streams runs and exports; a pending handler must not count as an idle connection.
+	server.timeout(req, 0);
+	try {
+		const openDesign = await route();
+		const response = (await openDesign(req)) ?? new Response("Not found", { status: 404 });
+		return withOpenDesignCors(response, access.origin);
+	} catch {
+		// Never relay a caught error: its message is not ours to expose.
+		log("open design request failed");
+		return new Response("Open Design request failed", { status: 502 });
+	}
+}
 
 /** True when `raw` is a URL-parseable `ws://` authority without whitespace, slashes, userinfo, fragments or controls. */
 function isWsAuthority(raw: string): boolean {
@@ -69,6 +150,11 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 	const registry = { registryFile: opts.installRegistryFile };
 	const bridge = new RelayBridge({
 		log,
+		openDesign: {
+			baseUrl: () => `http://127.0.0.1:${actualPort}${OPEN_DESIGN_PREFIX}`,
+			registeredExtensionIds: () => registeredRelayExtensionIds(registry),
+			isDirectSocket: socket => sockets.has(socket as RelayWebSocket),
+		},
 		group: opts.group === false ? null : typeof opts.group === "object" ? opts.group : DEFAULT_GROUP,
 		async installedStamp(extensionId) {
 			if (opts.chatOnly) return null;
@@ -90,16 +176,26 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 		},
 	});
 	const sockets = new Set<RelayWebSocket>();
+	// The Open Design client is built once, on the first request under its prefix; mount failures retry.
+	let openDesign: Promise<OpenDesignRouter> | null = null;
+	const routeOpenDesign = (): Promise<OpenDesignRouter> => {
+		openDesign ??= mountOpenDesign(bridge).catch(error => {
+			openDesign = null;
+			throw error;
+		});
+		return openDesign;
+	};
 	const instance = crypto.randomUUID();
 	// Only macOS can hand the front app back; elsewhere the relay never reads it.
 	if (process.platform === "darwin" && parseFlag(process.env.PI_BROWSER_RELAY_KEEP_FRONT, true)) {
 		bridge.keepFrontAppWith(macOSFrontApp);
 	}
 
+	let actualPort = opts.port;
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: opts.port,
-		fetch(req, srv): Response | undefined {
+		fetch(req, srv): Response | Promise<Response> | undefined {
 			const fallback = `127.0.0.1:${opts.port}`;
 			const rawHost = req.headers.get("host")?.trim();
 			const host = rawHost && isWsAuthority(rawHost) ? rawHost : fallback;
@@ -110,6 +206,8 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 			const url = new URL(requestUrl, `http://${fallback}`);
 			const path = url.pathname.replace(/\/+$/, "") || "/";
 			const origin = req.headers.get("origin");
+			if (path === OPEN_DESIGN_PREFIX || path.startsWith(`${OPEN_DESIGN_PREFIX}/`))
+				return handleOpenDesign(req, srv, bridge, routeOpenDesign, origin, log);
 			if (path === "/cdp" || (path === "/ext" && !opts.chatOnly)) {
 				const ext = path === "/ext";
 				// Browsers set Origin on websocket upgrades; native CDP clients don't. `/cdp` rejects any Origin so a web
@@ -117,7 +215,7 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 				if (origin && (!ext || !origin.startsWith("chrome-extension://")))
 					return new Response("Forbidden", { status: 403 });
 				const data: SocketData = ext
-					? { role: "ext", extensionId: origin?.match(EXTENSION_ORIGIN)?.[1] }
+					? { role: "ext", extensionId: relayExtensionIdFromOrigin(origin) ?? undefined }
 					: { role: "cdp", claim: url.searchParams.get("claim") ?? undefined };
 				if (srv.upgrade(req, { data })) return undefined;
 				return new Response("websocket upgrade required", { status: 426 });
@@ -178,11 +276,12 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 		for (const ws of sockets) ws.ping();
 	}, WS_KEEPALIVE_MS);
 	keepalive.unref();
+	actualPort = server.port!;
 
-	log("relay listening", { port: opts.port });
+	log("relay listening", { port: actualPort });
 	return {
 		bridge,
-		port: server.port!,
+		port: actualPort,
 		stop() {
 			clearInterval(keepalive);
 			server.stop(true);

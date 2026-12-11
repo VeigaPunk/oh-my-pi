@@ -1,0 +1,436 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { OpenDesignClient } from "../src/client";
+import { createOpenDesignRouter, type OpenDesignRouter } from "../src/router";
+
+interface DaemonRequest {
+	method: string;
+	path: string;
+	search: string;
+	headers: Headers;
+	body: string;
+}
+
+const servers: Array<{ stop(force?: boolean): void }> = [];
+
+function startDaemon(handler: (request: DaemonRequest) => Response | Promise<Response>): {
+	url: string;
+	requests: DaemonRequest[];
+} {
+	const requests: DaemonRequest[] = [];
+	const server = Bun.serve({
+		port: 0,
+		fetch: async raw => {
+			const url = new URL(raw.url);
+			const request: DaemonRequest = {
+				method: raw.method,
+				path: url.pathname,
+				search: url.search,
+				headers: raw.headers,
+				body: await raw.text(),
+			};
+			requests.push(request);
+			return handler(request);
+		},
+	});
+	servers.push(server);
+	return { url: server.url.origin, requests };
+}
+
+afterEach(() => {
+	for (const server of servers.splice(0)) server.stop(true);
+});
+
+function routerFor(
+	daemonUrl: string,
+	authorizeWrite?: (request: Request) => boolean | Promise<boolean>,
+): OpenDesignRouter {
+	const client = new OpenDesignClient({ daemonUrl, token: "daemon-secret" });
+	return createOpenDesignRouter(authorizeWrite === undefined ? { client } : { client, authorizeWrite });
+}
+
+function proxyRequest(path: string, init?: RequestInit): Request {
+	return new Request(`http://surface.local${path}`, init);
+}
+
+async function mustRespond(promise: Promise<Response | null>): Promise<Response> {
+	const response = await promise;
+	if (response === null) throw new Error("expected a proxy response, got null");
+	return response;
+}
+
+async function proxyError(response: Response, status: number, code: string): Promise<void> {
+	expect(response.status).toBe(status);
+	expect(response.headers.get("content-type")).toContain("application/json");
+	const body = (await response.json()) as { error: { code: string; message: string } };
+	expect(body.error.code).toBe(code);
+	expect(typeof body.error.message).toBe("string");
+}
+
+describe("createOpenDesignRouter", () => {
+	it("returns null off-prefix and refuses unknown, wrong-method and reserved routes", async () => {
+		const daemon = startDaemon(() => new Response("unexpected", { status: 500 }));
+		const router = routerFor(daemon.url);
+
+		expect(await router(proxyRequest("/health"))).toBeNull();
+		expect(await router(proxyRequest("/api/open-design-extra/status"))).toBeNull();
+
+		await proxyError(await mustRespond(router(proxyRequest("/api/open-design"))), 404, "NOT_FOUND");
+		await proxyError(await mustRespond(router(proxyRequest("/api/open-design/unknown"))), 404, "NOT_FOUND");
+
+		const wrongMethod = await mustRespond(router(proxyRequest("/api/open-design/projects", { method: "PATCH" })));
+		await proxyError(wrongMethod, 405, "BAD_REQUEST");
+		expect(wrongMethod.headers.get("allow")).toBe("GET, POST");
+
+		for (const path of [
+			"/api/open-design/plugins/events",
+			"/api/open-design/plugins/stats",
+			"/api/open-design/runs/active-count",
+		]) {
+			await proxyError(await mustRespond(router(proxyRequest(path))), 404, "NOT_FOUND");
+		}
+		expect(daemon.requests).toHaveLength(0);
+	});
+
+	it("rejects traversal and accepts a nested encoded file name", async () => {
+		const daemon = startDaemon(request => {
+			if (request.path === "/api/projects/p1/raw/folder/file.html") {
+				return new Response("<!doctype html><h1>nested</h1>", {
+					headers: {
+						"content-type": "text/html; charset=utf-8",
+						"content-disposition": 'inline; filename="file.html"',
+						"x-frame-options": "DENY",
+						"set-cookie": "a=b",
+						"access-control-allow-origin": "*",
+					},
+				});
+			}
+			return new Response(`unexpected ${request.path}`, { status: 500 });
+		});
+		const router = routerFor(daemon.url);
+
+		const nested = await mustRespond(
+			router(proxyRequest("/api/open-design/projects/p1/files/folder%2Ffile.html/preview")),
+		);
+		expect(nested.status).toBe(200);
+		expect(await nested.text()).toContain("nested");
+		expect(nested.headers.get("content-type")).toContain("text/html");
+		expect(nested.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+		expect(nested.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(nested.headers.get("cache-control")).toBe("no-store");
+		expect(nested.headers.get("x-frame-options")).toBeNull();
+		expect(nested.headers.get("set-cookie")).toBeNull();
+		expect(nested.headers.get("access-control-allow-origin")).toBeNull();
+		expect(decodeURIComponent(daemon.requests[0]?.path ?? "")).toBe("/api/projects/p1/raw/folder/file.html");
+
+		for (const path of [
+			"/api/open-design/projects/p1/files/..%2F..%2Fsecret/preview",
+			"/api/open-design/projects/p1/files/%252e%252e/preview",
+			"/api/open-design/projects/p1/files/%00/preview",
+			"/api/open-design/projects/p1/files/%5C/preview",
+		]) {
+			await proxyError(await mustRespond(router(proxyRequest(path))), 400, "BAD_REQUEST");
+		}
+		// The URL parser normalizes a literal percent-encoded dot segment before
+		// the router sees it; the result is still an unknown path, never a proxy call.
+		await proxyError(
+			await mustRespond(router(proxyRequest("/api/open-design/projects/%2e%2e/files"))),
+			404,
+			"NOT_FOUND",
+		);
+		expect(daemon.requests).toHaveLength(1);
+	});
+
+	it("denies writes by default and checks authorization before reading the body", async () => {
+		const daemon = startDaemon(() => new Response("unexpected", { status: 500 }));
+		const denyAll = routerFor(daemon.url);
+		await proxyError(
+			await mustRespond(
+				denyAll(
+					proxyRequest("/api/open-design/projects", {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: '{"name":"x"}',
+					}),
+				),
+			),
+			403,
+			"FORBIDDEN",
+		);
+
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+		const gate = createOpenDesignRouter({ client, authorizeWrite: () => false });
+		await proxyError(
+			await mustRespond(
+				gate(
+					proxyRequest("/api/open-design/projects", {
+						method: "POST",
+						headers: { "content-type": "text/csv" },
+						body: "a,b",
+					}),
+				),
+			),
+			403,
+			"FORBIDDEN",
+		);
+
+		const throwing = createOpenDesignRouter({
+			client,
+			authorizeWrite: () => {
+				throw new Error("gate failed");
+			},
+		});
+		await proxyError(
+			await mustRespond(
+				throwing(
+					proxyRequest("/api/open-design/projects", {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: '{"name":"x"}',
+					}),
+				),
+			),
+			403,
+			"FORBIDDEN",
+		);
+		expect(daemon.requests).toHaveLength(0);
+	});
+
+	it("forwards an authorized write with only the daemon token", async () => {
+		const daemon = startDaemon(request => {
+			if (request.method === "POST" && request.path === "/api/projects") {
+				return Response.json({ project: { id: "p1", name: "Demo" }, conversationId: "c1" });
+			}
+			return new Response(`unexpected ${request.method} ${request.path}`, { status: 500 });
+		});
+		const router = routerFor(daemon.url, request => request.headers.get("x-host-csrf") === "ok");
+
+		const response = await mustRespond(
+			router(
+				proxyRequest("/api/open-design/projects", {
+					method: "POST",
+					headers: {
+						"content-type": "application/json",
+						"x-host-csrf": "ok",
+						origin: "http://evil.example",
+						authorization: "Bearer user-session",
+						cookie: "sid=123",
+					},
+					body: JSON.stringify({ name: "Demo" }),
+				}),
+			),
+		);
+		expect(response.status).toBe(200);
+		const body = (await response.json()) as { project: { id: string } };
+		expect(body.project.id).toBe("p1");
+		expect(response.headers.get("access-control-allow-origin")).toBeNull();
+		expect(response.headers.get("set-cookie")).toBeNull();
+		expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(response.headers.get("cache-control")).toBe("no-store");
+
+		const call = daemon.requests[0];
+		expect(call?.method).toBe("POST");
+		expect(call?.path).toBe("/api/projects");
+		expect(call?.headers.get("authorization")).toBe("Bearer daemon-secret");
+		expect(call?.headers.get("origin")).toBeNull();
+		expect(call?.headers.get("cookie")).toBeNull();
+		expect(call?.headers.get("x-host-csrf")).toBeNull();
+		expect(JSON.parse(call?.body ?? "{}")).toEqual({ id: expect.any(String), name: "Demo" });
+	});
+
+	it("clips into an existing project without clobbering an existing file", async () => {
+		const daemon = startDaemon(request => {
+			if (request.method === "GET" && request.path === "/api/projects/p1") {
+				return Response.json({ project: { id: "p1", name: "Existing" } });
+			}
+			if (request.method === "GET" && request.path === "/api/projects/p1/files") {
+				return Response.json({
+					files: [{ name: "clip.html", path: "clip.html", type: "file", size: 1, mtime: 1 }],
+				});
+			}
+			if (request.method === "POST" && request.path === "/api/projects/p1/files") {
+				return Response.json({ file: { name: "clip-2.html" } });
+			}
+			return new Response(`unexpected ${request.method} ${request.path}`, { status: 500 });
+		});
+		const router = routerFor(daemon.url, () => true);
+
+		await proxyError(
+			await mustRespond(
+				router(
+					proxyRequest("/api/open-design/clip", {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({
+							url: "https://example.com/article",
+							title: "Example article",
+							html: "<h1>captured</h1>",
+							target: { projectId: "../evil" },
+						}),
+					}),
+				),
+			),
+			400,
+			"BAD_REQUEST",
+		);
+		expect(daemon.requests).toHaveLength(0);
+
+		const response = await mustRespond(
+			router(
+				proxyRequest("/api/open-design/clip", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({
+						url: "https://example.com/article",
+						title: "Example article",
+						html: "<h1>captured</h1>",
+						target: { projectId: "p1" },
+					}),
+				}),
+			),
+		);
+		expect(response.status).toBe(200);
+		const body = (await response.json()) as { project: { id: string } };
+		expect(body.project.id).toBe("p1");
+
+		const upload = daemon.requests.find(request => request.method === "POST");
+		expect(upload?.path).toBe("/api/projects/p1/files");
+		expect(upload?.headers.get("content-type")).toContain("multipart/form-data");
+		expect(upload?.body).toContain('name="clip-2.html"');
+		expect(upload?.body).toContain("<h1>captured</h1>");
+		expect(daemon.requests.some(request => request.method === "POST" && request.path === "/api/projects")).toBe(
+			false,
+		);
+	});
+
+	it("streams HTML and ZIP exports with hardened download headers", async () => {
+		const daemon = startDaemon(request => {
+			if (request.method === "POST" && request.path === "/api/projects/p1/export") {
+				return new Response("<!doctype html><h1>exported</h1>", {
+					headers: {
+						"content-type": "text/html; charset=utf-8",
+						"content-disposition": 'attachment; filename="index.html"',
+						"content-security-policy": "default-src 'none'",
+						"x-frame-options": "DENY",
+						"set-cookie": "a=b",
+						"access-control-allow-origin": "*",
+					},
+				});
+			}
+			if (request.method === "GET" && request.path === "/api/projects/p1/archive") {
+				return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
+					headers: {
+						"content-type": "application/zip",
+						"content-disposition": 'attachment; filename="project.zip"',
+					},
+				});
+			}
+			return new Response(`unexpected ${request.method} ${request.path}`, { status: 500 });
+		});
+		const router = routerFor(daemon.url, () => true);
+
+		const html = await mustRespond(
+			router(
+				proxyRequest("/api/open-design/projects/p1/export", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ format: "html", fileName: "index.html" }),
+				}),
+			),
+		);
+		expect(html.status).toBe(200);
+		expect(html.headers.get("content-type")).toContain("text/html");
+		expect(html.headers.get("content-disposition")).toBe('attachment; filename="index.html"');
+		expect(html.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+		expect(html.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(html.headers.get("cache-control")).toBe("no-store");
+		expect(html.headers.get("x-frame-options")).toBeNull();
+		expect(html.headers.get("set-cookie")).toBeNull();
+		expect(html.headers.get("access-control-allow-origin")).toBeNull();
+		expect(await html.text()).toContain("exported");
+		const exportCall = daemon.requests.find(request => request.method === "POST");
+		expect(exportCall?.path).toBe("/api/projects/p1/export");
+		expect(JSON.parse(exportCall?.body ?? "{}")).toEqual({ format: "html", fileName: "index.html" });
+
+		const zip = await mustRespond(
+			router(
+				proxyRequest("/api/open-design/projects/p1/export", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ format: "zip" }),
+				}),
+			),
+		);
+		expect(zip.headers.get("content-type")).toContain("application/zip");
+		expect(zip.headers.get("content-disposition")).toBe('attachment; filename="project.zip"');
+		expect([...new Uint8Array(await zip.arrayBuffer()).slice(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+		const archiveCall = daemon.requests.find(request => request.path === "/api/projects/p1/archive");
+		expect(archiveCall?.method).toBe("GET");
+	});
+
+	it("proxies status and streams run events with Last-Event-ID", async () => {
+		const daemon = startDaemon(request => {
+			if (request.path === "/api/health") return Response.json({ ok: true, version: "0.27.4" });
+			if (request.path === "/api/version") return Response.json({ version: { version: "0.27.4" } });
+			if (request.path === "/api/runs/r1/events") {
+				return new Response('event: update\ndata: {"progress":0.5}\n\nevent: done\ndata: {}\n\n', {
+					headers: { "content-type": "text/event-stream" },
+				});
+			}
+			return new Response(`unexpected ${request.path}`, { status: 500 });
+		});
+		const router = routerFor(daemon.url);
+
+		const status = await mustRespond(router(proxyRequest("/api/open-design/status")));
+		expect(status.status).toBe(200);
+		const statusBody = (await status.json()) as { reachable: boolean; version: string | null; auth: boolean };
+		expect(statusBody.reachable).toBe(true);
+		expect(statusBody.version).toBe("0.27.4");
+		expect(statusBody.auth).toBe(true);
+
+		const events = await mustRespond(
+			router(proxyRequest("/api/open-design/runs/r1/events", { headers: { "last-event-id": "41" } })),
+		);
+		expect(events.headers.get("content-type")).toContain("text/event-stream");
+		expect(events.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(await events.text()).toContain("event: done");
+		expect(
+			daemon.requests.find(request => request.path === "/api/runs/r1/events")?.headers.get("last-event-id"),
+		).toBe("41");
+	});
+
+	it("accepts a zip Blob for Claude Design import", async () => {
+		const daemon = startDaemon(request => {
+			if (request.method === "POST" && request.path === "/api/import/claude-design") {
+				return Response.json({
+					project: { id: "imported", name: "Claude import" },
+					conversationId: "c1",
+					entryFile: "index.html",
+					files: ["index.html"],
+				});
+			}
+			return new Response(`unexpected ${request.method} ${request.path}`, { status: 500 });
+		});
+		const router = routerFor(daemon.url, () => true);
+
+		const response = await mustRespond(
+			router(
+				proxyRequest("/api/open-design/import/claude-design", {
+					method: "POST",
+					headers: { "content-type": "application/zip" },
+					body: new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00])], {
+						type: "application/zip",
+					}),
+				}),
+			),
+		);
+		expect(response.status).toBe(200);
+		const body = (await response.json()) as { project: { id: string } };
+		expect(body.project.id).toBe("imported");
+
+		const call = daemon.requests[0];
+		expect(call?.method).toBe("POST");
+		expect(call?.path).toBe("/api/import/claude-design");
+		expect(call?.headers.get("content-type")).toContain("multipart/form-data");
+		expect(call?.body).toContain('filename="claude-design.zip"');
+	});
+});

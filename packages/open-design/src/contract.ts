@@ -168,6 +168,8 @@ export interface OpenDesignExportDetails extends OpenDesignToolDetailsBase {
 export interface OpenDesignDesignSystemDetails extends OpenDesignToolDetailsBase {
 	kind: "designSystem";
 	designSystem: DesignSystem;
+	/** Font families declared by the package, when available on a detail read. */
+	fonts?: string[];
 }
 
 export interface OpenDesignDesignSystemListDetails extends OpenDesignToolDetailsBase {

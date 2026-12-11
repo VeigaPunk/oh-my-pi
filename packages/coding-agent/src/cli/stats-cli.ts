@@ -4,12 +4,14 @@
  * Handles `omp stats` subcommand for viewing AI usage statistics.
  */
 
+import { Settings } from "../config/settings";
 import { formatKeyHint } from "../ui/keys/hints";
 import { truncateToWidth } from "../utils/text-width";
 import { postmortem } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
 import { openStandaloneJudge } from "../judgment/standalone";
 import { openTernPage } from "../tools/browser/tern/user-page";
+import { cfgOpenDesignDaemonUrl } from "../tools/settings";
 import { openPath } from "../utils/open";
 
 /**
@@ -107,8 +109,13 @@ export async function runStatsCommand(cmd: StatsCommandArgs): Promise<void> {
 	// it (its Close, Esc, Ctrl+C, or Tern's Close block), which stops the
 	// dashboard; elsewhere the system browser shows it.
 	const cwd = process.cwd();
+	// The operator's Open Design daemon URL is the only layer the dashboard proxy honors; the project layer is
+	// skipped like every other authority-scoped setting. Read it only when the dashboard actually serves.
+	const openDesignDaemonUrl =
+		cfgOpenDesignDaemonUrl.get((await Settings.loadReadOnly({ cwd })).grantAuthority()) || undefined;
 	const { hostname, port, reused } = await startServer(cmd.port, cmd.host, {
 		judge: async () => (await openStandaloneJudge(cwd, "stats_frustration")).judge,
+		openDesignDaemonUrl,
 	});
 	const url = formatStatsDashboardUrl(hostname, port);
 	console.log(chalk.green(`Dashboard available at: ${url}`));

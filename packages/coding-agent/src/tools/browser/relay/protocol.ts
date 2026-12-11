@@ -131,7 +131,35 @@ export type PanelCall =
 	/** Registered extension install folders, as {@link PanelInstall}s. */
 	| { op: "installs" }
 	/** The panel's past chats started in any of `cwds`, newest first, as {@link PanelPastSession}s. */
-	| { op: "pastSessions"; cwds: string[] };
+	| { op: "pastSessions"; cwds: string[] }
+	/** A bearer for this relay's mounted Open Design proxy, as {@link OpenDesignPanelLink}. */
+	| { op: "openDesign" };
+
+/**
+ * The Open Design proxy link a paired extension's panel gets: `baseUrl` is this relay's proxy prefix
+ * (`http://127.0.0.1:<port>/api/open-design`); every request there needs `Authorization: Bearer <token>`. The
+ * bearer is shared by every call on the extension socket that asked and dies with it.
+ */
+export interface OpenDesignPanelLink {
+	baseUrl: string;
+	token: string;
+}
+
+/** Whether `value` is a Chrome extension id (`[a-p]{32}`). */
+export function isRelayExtensionId(value: string): boolean {
+	return /^[a-p]{32}$/.test(value);
+}
+
+/** `chrome-extension://<id>` for a Chrome extension id. */
+export function relayExtensionOrigin(extensionId: string): string {
+	return `chrome-extension://${extensionId}`;
+}
+
+/** The Chrome extension id an exact `chrome-extension://<id>` origin names; null for anything else. */
+export function relayExtensionIdFromOrigin(origin: string | null | undefined): string | null {
+	const match = /^chrome-extension:\/\/([a-p]{32})$/.exec(origin ?? "");
+	return match ? match[1]! : null;
+}
 
 /** One past side-panel chat on disk; `open{resume: path}` continues it. */
 export interface PanelPastSession {
