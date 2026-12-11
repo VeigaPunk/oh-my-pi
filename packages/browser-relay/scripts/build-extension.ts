@@ -1,7 +1,8 @@
 /**
  * Builds the omp extension. `bun scripts/build-extension.ts` writes `dist/extension/`, the GitHub release ZIP, and the
- * CLI's embedded copy for `omp browser-relay install`; `--embedded` writes only the embedded copy. That copy is
- * generated, not committed: `bun install` writes it for source checkouts, and binary and npm builds embed it through
+ * CLI's embedded copy for `omp browser-relay install`; `--embedded` writes only the embedded copy; `--out-dir <path>`
+ * writes only the unstamped unpacked extension into `<path>`, which is cleared first. That copy is generated, not
+ * committed: `bun install` writes it for source checkouts, and binary and npm builds embed it through
  * {@link generateEmbeddedExtension}.
  */
 import * as fs from "node:fs/promises";
@@ -20,7 +21,20 @@ const dist = path.join(root, "dist");
 const embeddedFile = path.resolve(root, "../coding-agent/src/tools/browser/relay/extension.generated.json");
 
 if (import.meta.main) {
-	if (process.argv.includes("--embedded")) {
+	const args = process.argv.slice(2);
+	const outDirIndex = args.indexOf("--out-dir");
+	if (outDirIndex !== -1) {
+		const outDir = args[outDirIndex + 1];
+		if (args.includes("--embedded")) {
+			console.error("`--out-dir` cannot be combined with `--embedded`");
+			process.exitCode = 1;
+		} else if (!outDir || outDir.startsWith("--")) {
+			console.error("`--out-dir` requires a directory path");
+			process.exitCode = 1;
+		} else {
+			await buildUnpacked(outDir);
+		}
+	} else if (args.includes("--embedded")) {
 		await generateEmbeddedExtension();
 		console.log(`Generated ${embeddedFile}`);
 	} else {
@@ -63,6 +77,55 @@ async function buildRelease(): Promise<void> {
 	const zipPath = path.join(dist, "omp-browser-relay-extension.zip");
 	await $`zip -qr ${zipPath} .`.cwd(distExtension);
 	console.log(`Built:\n  ${distExtension}\n  ${zipPath}\n  ${embeddedFile}`);
+}
+
+/**
+ * Bundle the unstamped extension into `outDir` alone, after clearing it: no `dist/`, release ZIP, or embedded copy is
+ * written. A relative `outDir` is resolved against the current working directory.
+ */
+async function buildUnpacked(outDir: string): Promise<void> {
+	const resolved = await canonicalPath(path.resolve(outDir));
+	assertSafeOutputDirectory(resolved);
+	await fs.rm(resolved, { recursive: true, force: true });
+	await bundleExtension(resolved);
+	console.log(`Built unpacked extension:\n  ${resolved}`);
+}
+
+/** Canonical path for `target`, resolving symlinks in the deepest part of it that already exists. */
+async function canonicalPath(target: string): Promise<string> {
+	const missing: string[] = [];
+	let existing = target;
+	for (;;) {
+		try {
+			return path.join(await fs.realpath(existing), ...missing.reverse());
+		} catch (error) {
+			const parent = path.dirname(existing);
+			if (parent === existing || (error as { code?: string }).code !== "ENOENT") return target;
+			missing.push(path.basename(existing));
+			existing = parent;
+		}
+	}
+}
+
+/** Whether `child` is `parent` or lies inside it. */
+function isAtOrInside(parent: string, child: string): boolean {
+	const relative = path.relative(parent, child);
+	return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+/** Refuse `--out-dir` targets whose clearing would destroy the checkout or the home directory. */
+function assertSafeOutputDirectory(outDir: string): void {
+	const checkout = path.resolve(root, "../..");
+	const unsafe =
+		outDir === path.parse(outDir).root ||
+		isAtOrInside(outDir, os.homedir()) ||
+		isAtOrInside(outDir, checkout) ||
+		isAtOrInside(checkout, outDir);
+	if (unsafe) {
+		throw new Error(
+			`Refusing to clear ${outDir} for --out-dir: it is inside or contains the omp checkout or the home directory`,
+		);
+	}
 }
 
 /** Bundle the extension's scripts and copy its static files into `outDir`, unstamped. */

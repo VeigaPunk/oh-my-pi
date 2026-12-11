@@ -1,7 +1,7 @@
 /** The 44px header: mark, session switcher, New chat and the More menu. */
 import { OmpMark } from "@oh-my-pi/collab-web/src/components/shell/OmpMark";
 import { formatCompactAge } from "@oh-my-pi/pi-utils/format";
-import { Check, ChevronDown, Ellipsis, FolderPlus, Plus } from "lucide-react";
+import { Check, ChevronDown, Ellipsis, FolderPlus, Palette, Plus } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { PanelCollabHost, PanelPastSession, RpcSessionInfo } from "../messages";
 import { pastTitle } from "./tab-context";
@@ -243,6 +243,8 @@ function SessionSwitcher(props: {
 export interface HeaderProps {
 	title: string;
 	working: boolean;
+	openDesign: boolean;
+	onOpenDesign(): void;
 	hosts: readonly PanelCollabHost[];
 	rpcSessions: readonly RpcSessionInfo[];
 	attached: Attached | null;
@@ -276,7 +278,7 @@ export function Header(props: HeaderProps): ReactNode {
 					onClick={() => props.onSwitcher(!props.switcherOpen)}
 				>
 					{props.working && <span className="pn-busy-dot" title="working" />}
-					<span className="pn-session-name">{props.title}</span>
+					<span className="pn-session-name">{props.openDesign ? "Open Design" : props.title}</span>
 					<ChevronDown size={10} strokeWidth={2.5} className="pn-session-caret" />
 				</button>
 				{props.switcherOpen && (
@@ -296,6 +298,9 @@ export function Header(props: HeaderProps): ReactNode {
 				)}
 			</span>
 			<span className="pn-header-actions">
+				<IconButton label="Open Design" active={props.openDesign} onClick={props.onOpenDesign}>
+					<Palette size={16} />
+				</IconButton>
 				<IconButton label="New chat" onClick={props.onNewChat}>
 					<Plus size={16} />
 				</IconButton>

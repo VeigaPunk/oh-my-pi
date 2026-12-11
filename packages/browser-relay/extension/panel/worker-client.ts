@@ -17,6 +17,7 @@ import type { PanelWorker } from "./session";
 /** Requests that wait on the user (pickers) or a process start get no deadline or a long one. */
 const TIMEOUT_MS: Partial<Record<PanelRequestOp, number>> = {
 	capture: 0,
+	clipPage: 0,
 	rpcOpen: 60_000,
 	runShortcut: 60_000,
 	exportGif: 180_000,

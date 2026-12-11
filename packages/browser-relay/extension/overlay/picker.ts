@@ -72,7 +72,7 @@ export class Picker {
 	}
 
 	/** Let the user pick an element or a region; null when they cancel. A new pick cancels the one in flight. */
-	pick(mode: "element" | "region"): Promise<PickResult | null> {
+	pick(mode: "element" | "region", includeHtml = false): Promise<PickResult | null> {
 		this.cancel();
 		const { promise, resolve } = Promise.withResolvers<PickResult | null>();
 		const scrim = el("div", "scrim");
@@ -111,7 +111,7 @@ export class Picker {
 			{ signal },
 		);
 
-		if (mode === "element") this.#pickElement(scrim, signal, finish);
+		if (mode === "element") this.#pickElement(scrim, signal, finish, includeHtml);
 		else this.#pickRegion(scrim, signal, finish);
 		this.#root.replaceChildren(scrim);
 		this.#root.classList.add("on");
@@ -129,7 +129,12 @@ export class Picker {
 		return found;
 	}
 
-	#pickElement(scrim: HTMLElement, signal: AbortSignal, finish: (result: PickResult | null) => void): void {
+	#pickElement(
+		scrim: HTMLElement,
+		signal: AbortSignal,
+		finish: (result: PickResult | null) => void,
+		includeHtml: boolean,
+	): void {
 		const outline = el("div", "outline");
 		const chip = el("div", "pick-chip glass");
 		const tip = hint("Click an element");
@@ -180,7 +185,13 @@ export class Picker {
 				const size = viewport();
 				const box = target.getBoundingClientRect();
 				const rect = clipToViewport({ x: box.left, y: box.top, width: box.width, height: box.height }, size);
-				finish({ kind: "element", rect, viewport: size, descriptor: describeElement(target) });
+				finish({
+					kind: "element",
+					rect,
+					viewport: size,
+					descriptor: describeElement(target),
+					...(includeHtml ? { html: target.outerHTML } : {}),
+				});
 			},
 			{ signal },
 		);
