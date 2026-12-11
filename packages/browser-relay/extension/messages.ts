@@ -77,6 +77,15 @@ export interface Capture {
 	/** Element descriptor for element picks, e.g. `<button#merge>`; absent for regions and viewports. */
 	caption?: string;
 }
+/** Page source gathered for an Open Design clip. PNG data is base64 without a data-URL prefix. */
+export interface PageClip {
+	url: string;
+	title: string;
+	html: string;
+	/** Outer HTML of the element chosen with the overlay picker. */
+	selectionHtml?: string;
+	screenshotPng?: string;
+}
 
 /** What a panel conversation is doing in a tab; drives the page overlay's edge, tag and favicon. */
 export type TabActivity =
@@ -87,6 +96,12 @@ export type TabActivity =
 	| { state: "waiting"; session: string };
 
 /** Relay link status as the worker sees it. */
+/** Short-lived relay proxy credentials, held only in panel memory and refreshed after each link change. */
+export interface OpenDesignConnection {
+	baseUrl: string;
+	token: string;
+}
+
 export interface RelayStatus {
 	/** A relay currently listens for this browser through the native host. */
 	connected: boolean;
@@ -199,6 +214,8 @@ export interface GifFrame {
 /** Request name → [request fields, result]. */
 export interface PanelRequestMap {
 	relayStatus: [{}, RelayStatus];
+	/** Ephemeral token for the relay's Open Design proxy; never the daemon token. */
+	openDesign: [{}, OpenDesignConnection];
 	collabHosts: [{}, PanelCollabHost[]];
 	collabLink: [{ instanceId: string }, { url: string }];
 	/** Forwarded to the relay as the `installs` call. */
@@ -207,6 +224,8 @@ export interface PanelRequestMap {
 	tabContext: [{ tabId: number }, TabContext];
 	/** Null when the user cancelled the pick. Region and element picks run the overlay picker first. */
 	capture: [{ tabId: number; mode: "viewport" | "region" | "element" }, Capture | null];
+	/** Gather page HTML and optionally a picked element and screenshot; null when the element pick is cancelled. */
+	clipPage: [{ tabId: number; selection: boolean; screenshot: boolean }, PageClip | null];
 	/** Cancel a region or element pick still running in `tabId`; its `capture` resolves null. */
 	cancelCapture: [{ tabId: number }, void];
 	setActivity: [{ tabId: number; activity: TabActivity }, void];
@@ -263,7 +282,7 @@ export type WorkerToPanel =
 export type PickResult =
 	| { kind: "viewport"; viewport: Size }
 	| { kind: "region"; rect: Rect; viewport: Size }
-	| { kind: "element"; rect: Rect; viewport: Size; descriptor: string };
+	| { kind: "element"; rect: Rect; viewport: Size; descriptor: string; html?: string };
 
 /**
  * Worker → overlay (`chrome.tabs.sendMessage(tabId, command, { frameId: 0 })`). Every command answers through
@@ -278,7 +297,7 @@ export type OverlayCommand =
 	| { omp: "overlay"; op: "activity"; activity: TabActivity; role: "main" | "secondary" }
 	| { omp: "overlay"; op: "hide" }
 	| { omp: "overlay"; op: "show" }
-	| { omp: "overlay"; op: "pick"; mode: "element" | "region" }
+	| { omp: "overlay"; op: "pick"; mode: "element" | "region"; includeHtml?: boolean }
 	/** End a running pick as if the user pressed Esc in the page; the pending `pick` resolves null. */
 	| { omp: "overlay"; op: "cancelPick" }
 	/** Stop reached the session (`delivered`) or not; the overlay shows “Stop didn’t reach omp” on false. */

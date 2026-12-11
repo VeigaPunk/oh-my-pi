@@ -22,9 +22,29 @@ That's it: nothing needs starting. The relay is up whenever Chrome runs with the
 
 After that, updates need no action. omp keeps registered folders current: `omp update`, the first launch of a new version or rebuilt source checkout, `install`, and `omp browser-relay sync` all rewrite them. Each write asks the running relay to recheck. When the extension runs a different build from the one in its folder, the relay reloads it once it is idle. A relay newer than the extension also rewrites the folder itself. Chrome keeps the extension's ID, settings and _Allow access to file URLs_ through the reload because the ID comes from the folder path; the manifest deliberately carries no `key`. Run `omp browser-relay install --dir <folder>` once for any custom unpacked directory that isn't registered yet. That also adds the folder's ID to the native host's allowed origins.
 
+## Open Design
+
+The panel's **Open Design** mode connects to an [Open Design](https://open-design.ai) daemon through the local omp browser relay. Open it with the palette button in the panel header. It has three views:
+
+- **Create** clips the current page's URL, title and HTML into a new or existing project, or extracts a brand. You can include the element chosen with omp's existing page picker and a PNG screenshot. The quick-run form starts a design run with a project, skill, design system and agent, displays streamed run events, and can cancel the run.
+- **Projects** lists projects, renders their HTML in a sandboxed preview, duplicates or deletes projects, and downloads HTML, PDF, PPTX, MP4, ZIP or image exports through Chrome's download manager. Multi-file HTML previews use a project-bound, 30-minute preview capability so the entry document and its sibling assets load in the opaque-origin iframe without exposing the relay bearer.
+- **Library** browses and searches design systems (including their color swatches), skills and installed plugins. **Apply on next run** creates an immutable plugin snapshot and stages it for the selected project's next accepted design run; it does not rewrite project metadata or start a run by itself.
+
+Open Design must be running locally; the default daemon address is `http://127.0.0.1:7456`. The desktop app starts it automatically. From an Open Design source checkout, use its documented `pnpm tools-dev run web` command. To use another address, set `openDesign.daemonUrl` or `OD_DAEMON_URL` on the omp relay. If the daemon requires authentication, configure its token for the omp Open Design client with `OD_API_TOKEN`; the extension never receives that daemon token.
+Export availability follows the daemon. ZIP streams the whole-project archive; MP4 serves an already-rendered `.mp4` project file; PDF, PPTX and image exports require Open Design's slide renderer. The panel sends every listed format through the proxy and displays the daemon's error rather than hiding unsupported formats.
+
+The panel gets a short-lived, extension-link-bound relay credential over trusted extension messaging. It keeps the credential only in memory, refetches it after a relay reconnect or an unauthorized response, and sends it as an `Authorization` header on every proxy request, including event streams, previews and exports. Browser code calls only the relay's `/api/open-design` routes—never the daemon directly—and does not store the credential in Chrome storage, URLs or logs. A scoped preview URL carries a separate project-bound capability, never the relay bearer, expires after 30 minutes, and is reloaded before expiry. Project previews render only in `<iframe sandbox="allow-scripts">`; `allow-same-origin` is never set, so daemon HTML cannot read extension state.
+
+Run logs are human-readable by default: stages, status changes, merged assistant deltas, tools and terminal state. A Raw toggle exposes the unmodified SSE event names and payloads for diagnosis.
+
+Clipping reads page source only when you click **Clip this page**. HTML, a picked element and a screenshot can contain private page content; review those choices before clipping. Export dialogs open only after an explicit click. The element picker retains its existing behavior of activating the chosen tab; Open Design adds no other window-focus or tab-raising calls.
+
+**Manifest permissions:** this integration adds **no permissions**. The existing `scripting` and `<all_urls>` access reads the current page's HTML and picked element on demand, existing tab access supplies its URL/title and screenshot, and the existing `downloads` permission saves exports. No daemon host permission, cookies, identity, webRequest or broad remote-code permission is added.
+
 ## Development
 
 - `bun run build` (after `bun install --frozen-lockfile` at the repository root) bundles the extension into `dist/extension/`, zips it for GitHub releases, and regenerates the CLI's embedded copy, `packages/coding-agent/src/tools/browser/relay/extension.generated.json`.
+- For an unpacked development build outside the checkout, run `bun scripts/build-extension.ts --out-dir /path/to/scratch/extension`. This clears that output directory and writes no release ZIP or embedded copy.
 - That copy is generated, not committed. `bun install` (root `prepare`) writes it for source checkouts; run `bun run gen:relay-extension` after changing the extension, and the next `omp` launch rewrites registered extension folders. Binary and npm builds embed a fresh build themselves. A checkout without it still starts; only `omp browser-relay install`/`sync` fail, naming the command.
 - `bun scripts/smoke.ts [relay-url] [target-substring]` — end-to-end smoke replicating omp's supervisor + tab-worker double-connection pattern against a live relay.
 

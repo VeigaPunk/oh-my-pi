@@ -23,6 +23,8 @@ import { Composer, type ComposerCommand, type ComposerHandle, type Outgoing, typ
 import { type Attached, Header, hostTitle, type PastSessions } from "./header";
 import { imageSize } from "./images";
 import { useModelList } from "./model-picker";
+import { OpenDesignPanel } from "./open-design";
+import { createOpenDesignGateway } from "./open-design-gateway";
 import type { PanelSession, PanelSnapshot } from "./session";
 import { openCollabSession, openRpcSession } from "./sessions/index";
 import { SettingsSheet } from "./sheets/settings";
@@ -248,6 +250,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 	const [attached, setAttached] = useState<Attached | null>(null);
 	const [booted, setBooted] = useState(false);
 	const [sheet, setSheet] = useState<SheetState | null>(null);
+	const [surface, setSurface] = useState<"chat" | "design">("chat");
 	const [switcherOpen, setSwitcherOpen] = useState(false);
 	const [strip, setStrip] = useState<Strip | null>(null);
 	const [dismissedStrip, setDismissedStrip] = useState<string | null>(null);
@@ -268,6 +271,8 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 	sessionRef.current = session;
 	const conversationsRef = useRef(conversations);
 	conversationsRef.current = conversations;
+	const surfaceRef = useRef(surface);
+	surfaceRef.current = surface;
 	const rpcSessionsRef = useRef(rpcSessions);
 	rpcSessionsRef.current = rpcSessions;
 	/** Last activity sent per tab, so the worker only hears changes. */
@@ -336,6 +341,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 			sessionRef.current = next;
 			setSession(next);
 			setAttached(as);
+			setSurface("chat");
 			setFreshTab(null);
 			setCompacting(false);
 			setLastPrompt(null);
@@ -387,6 +393,13 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 		show(null, null);
 		setFreshTab(activeTab?.tabId ?? null);
 	}, [show, activeTab]);
+
+	const openDesign = useCallback((): void => {
+		setSurface("design");
+		setSwitcherOpen(false);
+		setSheet(null);
+		setDrop("idle");
+	}, []);
 
 	const newChat = useCallback((): void => {
 		// Already on the newest omp: a new chat is then a blank panel chat, never a hop to some other terminal.
@@ -513,8 +526,8 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 					break;
 				}
 				case "scheduledRun":
-					// Only when the panel is showing nothing: a schedule must never pull the user out of a chat.
-					if (sessionRef.current === null) openRpc(event.session);
+					// Only when the panel is showing nothing: a schedule must never pull the user out of another surface.
+					if (sessionRef.current === null && surfaceRef.current === "chat") openRpc(event.session);
 					break;
 				default:
 					break;
@@ -789,8 +802,9 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 	const models = modelList.status === "ready" ? modelList.models : [];
 
 	// ---- keyboard ----
-	useEscapeFallback(working && !readOnly ? stop : null);
+	useEscapeFallback(surface === "chat" && working && !readOnly ? stop : null);
 	useEffect(() => {
+		if (surface !== "chat") return;
 		const onKey = (event: KeyboardEvent): void => {
 			if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
 			const key = event.key.toLowerCase();
@@ -802,10 +816,11 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, []);
+	}, [surface]);
 
 	// ---- drop overlay ----
 	useEffect(() => {
+		if (surface !== "chat") return;
 		let depth = 0;
 		let settle: number | undefined;
 		const carriesFiles = (event: DragEvent): boolean => event.dataTransfer?.types.includes("Files") ?? false;
@@ -846,7 +861,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 			window.removeEventListener("dragleave", onLeave);
 			window.removeEventListener("drop", onDrop);
 		};
-	}, []);
+	}, [surface]);
 
 	// ---- derived chrome ----
 	const exited =
@@ -978,6 +993,8 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 			<Header
 				title={title}
 				working={working}
+				openDesign={surface === "design"}
+				onOpenDesign={openDesign}
 				hosts={hosts}
 				rpcSessions={rpcSessions}
 				attached={attached}
@@ -998,7 +1015,15 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 				more={moreEntries}
 			/>
 			<main className="pn-body">
-				{owner !== undefined ? (
+				{surface === "design" ? (
+					<OpenDesignPanel
+						worker={worker}
+						tab={activeTab}
+						relay={relay}
+						createGateway={createOpenDesignGateway}
+						onClose={() => setSurface("chat")}
+					/>
+				) : owner !== undefined ? (
 					<SecondaryTab
 						session={owner}
 						onNewHere={freshChat}
@@ -1035,7 +1060,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 				)}
 				<Toasts notices={allToasts} onDismiss={id => setDismissedToasts(seen => new Set(seen).add(id))} />
 			</main>
-			{owner === undefined && (
+			{surface === "chat" && owner === undefined && (
 				<Composer
 					handle={composerRef}
 					worker={worker}
@@ -1122,7 +1147,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 					onNotify={notify}
 				/>
 			)}
-			{drop !== "idle" && (
+			{surface === "chat" && drop !== "idle" && (
 				<div className={`pn-drop${drop === "bad" ? " pn-drop--bad" : ""}`}>
 					<ImagePlus size={48} strokeWidth={1.25} />
 					<span>{drop === "bad" ? "Not an image" : "Drop to attach"}</span>

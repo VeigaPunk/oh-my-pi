@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added an Open Design side-panel mode with authenticated relay access, page and element clipping, streaming design runs, project previews and exports, plugin application, and searchable design-system, skill and plugin libraries.
+- Open Design previews now use project-scoped capabilities for multi-file HTML with sibling assets, run logs show human-readable stages and merged assistant output with a Raw toggle, and terminal run status is shown once.
+
 ## [19.4.9] - 2026-12-08
 
 ### Fixed

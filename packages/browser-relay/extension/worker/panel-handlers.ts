@@ -8,7 +8,7 @@ import type {
 	PanelPastSession,
 } from "../../../coding-agent/src/tools/browser/relay/protocol";
 import type { TabContext, WorkerContext } from "../messages";
-import { captureTab } from "./capture";
+import { captureTab, clipTab } from "./capture";
 import { enqueueGroupOp, groupPanelTabs } from "./groups";
 import { callRelay, relayStatus } from "./relay";
 import type { RpcSessions } from "./rpc-sessions";
@@ -50,6 +50,12 @@ export async function activeTabContext(windowId: number): Promise<TabContext | n
 /** Register the worker's panel request handlers on `ctx`. */
 export function installPanelHandlers(ctx: WorkerContext, rpcSessions: RpcSessions): void {
 	ctx.handle("relayStatus", async () => relayStatus());
+	ctx.handle("openDesign", async () => {
+		const connection = await callRelay({ op: "openDesign" });
+		if (!hasString(connection, "baseUrl") || !hasString(connection, "token"))
+			throw new Error("omp relay answered openDesign with an unexpected shape");
+		return { baseUrl: connection.baseUrl, token: connection.token };
+	});
 	ctx.handle("collabHosts", async () => {
 		const hosts = await callRelay({ op: "collabHosts" });
 		if (!isCollabHosts(hosts)) throw new Error("omp relay answered collabHosts with an unexpected shape");
@@ -73,6 +79,7 @@ export function installPanelHandlers(ctx: WorkerContext, rpcSessions: RpcSession
 	ctx.handle("activeTab", ({ windowId }) => activeTabContext(windowId));
 	ctx.handle("tabContext", ({ tabId }) => tabContext(tabId));
 	ctx.handle("capture", ({ tabId, mode }) => captureTab(tabId, mode));
+	ctx.handle("clipPage", ({ tabId, selection, screenshot }) => clipTab(tabId, { selection, screenshot }));
 	ctx.handle("cancelCapture", async ({ tabId }) => {
 		// No overlay listening means no pick is running.
 		await chrome.tabs.sendMessage(tabId, { omp: "overlay", op: "cancelPick" }, { frameId: 0 }).catch(() => {});
