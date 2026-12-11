@@ -146,7 +146,7 @@ describe("preview scopes", () => {
 		expect(call?.headers.get("origin")).toBeNull();
 	});
 
-	it("serves sibling assets through the same scope without the markup CSP", async () => {
+	it("serves sibling assets through the same scope, sandboxed regardless of type", async () => {
 		const daemon = startDaemon(request => {
 			if (request.path === "/api/projects/p1/raw/index.html") {
 				return new Response("<h1>x</h1>", { headers: { "content-type": "text/html" } });
@@ -166,7 +166,8 @@ describe("preview scopes", () => {
 		expect(css.status).toBe(200);
 		expect(await css.text()).toBe("body{color:red}");
 		expect(css.headers.get("content-type")).toBe("text/css; charset=utf-8");
-		expect(css.headers.get("content-security-policy")).toBeNull();
+		// Unconditional: a scope URL may be opened top-level, so every file it serves carries the sandbox CSP.
+		expect(css.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
 		expect(daemon.requests.map(call => call.path)).toEqual([
 			"/api/projects/p1/raw/index.html",
 			"/api/projects/p1/raw/styles.css",

@@ -21,7 +21,7 @@ import { isRecord } from "@oh-my-pi/pi-utils";
 import { Args, CliUsageError, Command, Flags } from "@oh-my-pi/pi-utils/cli";
 import { openDesignHelp as commandHelp } from "../cli/command-help";
 import { Settings } from "../config/settings";
-import { cfgOpenDesignDaemonUrl } from "../tools/settings";
+import { resolveOpenDesignConnection } from "../tools/open-design-config";
 
 /**
  * CLI verbs by action. Canonical kebab-case names first; the trailing aliases
@@ -171,9 +171,10 @@ export default class OpenDesign extends Command {
 			if (query !== undefined) request.query = query;
 			if (body !== undefined) request.body = body;
 
-			const settings = await Settings.loadReadOnly({ cwd: process.cwd() });
-			const daemonUrl = cfgOpenDesignDaemonUrl.get(settings.grantAuthority()).trim();
-			const client = new OpenDesignClient(daemonUrl.length > 0 ? { daemonUrl } : {});
+			const cwd = process.cwd();
+			const settings = await Settings.loadReadOnly({ cwd });
+			// Operator-trusted URL and token only; a checkout's `.env` must not choose the daemon.
+			const client = new OpenDesignClient(resolveOpenDesignConnection(settings, { cwd }));
 
 			if (action === "installPlugin") {
 				const response = await client.request(action, request);

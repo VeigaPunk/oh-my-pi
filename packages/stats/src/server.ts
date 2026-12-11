@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import {
 	createOpenDesignRouter,
+	DEFAULT_OPEN_DESIGN_DAEMON_URL,
 	isPreviewScopePath,
 	OPEN_DESIGN_PREFIX,
 	OpenDesignClient,
@@ -508,6 +509,33 @@ function readAllowedHosts(bindHostname: string): AllowedHosts {
 	return allowed;
 }
 
+/** Header a same-origin dashboard page must echo on Open Design writes; minted per serving process. */
+const OPEN_DESIGN_TOKEN_HEADER = "X-Omp-OpenDesign-Token";
+
+/** Header names that prove a request came through a proxy; Open Design refuses those outright. */
+function hasProxyHeaders(req: Request): boolean {
+	for (const name of req.headers.keys()) {
+		const lower = name.toLowerCase();
+		if (
+			lower === "forwarded" ||
+			lower === "x-real-ip" ||
+			lower.startsWith("x-forwarded-") ||
+			lower.startsWith("tailscale-")
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/** The literal hosts a local dashboard answers on: nothing else may reach the Open Design proxy. */
+const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+function isLoopbackHostname(url: URL, port: number): boolean {
+	if (!LOOPBACK_HOSTNAMES.has(url.hostname.toLowerCase())) return false;
+	return url.port === "" || url.port === String(port);
+}
+
 /** Loopback IPv4 peer, as Bun reports it (dual-stack sockets add the `::ffff:` prefix). */
 const IPV4_LOOPBACK = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
 
@@ -524,10 +552,18 @@ function isLoopbackAddress(address: string): boolean {
  * outright. Reads may omit `Origin` but never carry a foreign one; the router's `authorizeWrite` requires the exact
  * origin on writes.
  */
-function denyOpenDesign(req: Request, url: URL, server: Server<undefined>): Response | null {
+function denyOpenDesign(req: Request, url: URL, server: Server<undefined>, port: number): Response | null {
 	const client = server.requestIP(req);
 	if (!client || !isLoopbackAddress(client.address)) {
 		return new Response("Open Design is available to local clients only", { status: 403 });
+	}
+	// A reverse proxy (Tailscale Serve, nginx) connects from loopback too, so headers and Host are what tell a
+	// proxy apart from the local page. Only the literal loopback names with this port are allowed through.
+	if (hasProxyHeaders(req)) {
+		return new Response("Open Design does not accept proxied requests", { status: 403 });
+	}
+	if (!isLoopbackHostname(url, port)) {
+		return new Response("Open Design answers only on 127.0.0.1, localhost, or [::1]", { status: 403 });
 	}
 	// A preview file under a live scope is a sandboxed iframe navigation: it carries no Origin and no
 	// header of any kind, so the unguessable scope is what authorizes it. Loopback still applies.
@@ -549,16 +585,33 @@ function withDashboardHeaders(response: Response, dashboardHeaders: Record<strin
 	return new Response(response.body, { status: response.status, headers });
 }
 
-function createDashboardServer(port: number, hostname: string, openDesignDaemonUrl?: string): Server<undefined> {
+function createDashboardServer(
+	port: number,
+	hostname: string,
+	openDesignDaemonUrl?: string,
+	openDesignToken?: string,
+): Server<undefined> {
 	const allowedHosts = readAllowedHosts(hostname);
+	// Minted per server process and handed only to a page that reached this dashboard over loopback with a
+	// loopback Host. A form post, a cross-site fetch, or a proxied remote client cannot learn it.
+	const openDesignSession = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 	// Writes go through the router's own authorization hook; reads are served by the router directly. The mount
 	// only ever runs after {@link denyOpenDesign}, so the hook backstops the same exact-origin rule and adds the
 	// dashboard's own action-header rule, which a cross-site form cannot set. An explicit daemon URL (the
 	// operator's setting) wins over the client's own env/default discovery.
 	const openDesign = createOpenDesignRouter({
-		client: openDesignDaemonUrl ? new OpenDesignClient({ daemonUrl: openDesignDaemonUrl }) : undefined,
+		// The daemon URL and token come from the operator (settings, then a launch-shell variable), never from
+		// this repo's `.env`; `startServer` receives them already resolved.
+		client: new OpenDesignClient({
+			daemonUrl: openDesignDaemonUrl || DEFAULT_OPEN_DESIGN_DAEMON_URL,
+			...(openDesignToken ? { token: openDesignToken } : {}),
+		}),
+		// Origin and the action header are forgeable by curl; the per-process token is what proves the caller is
+		// this dashboard's own page. It gates every write, so preview-scope minting is covered by the same rule.
 		authorizeWrite: req =>
-			req.headers.get("origin") === new URL(req.url).origin && req.headers.get(STATS_ACTION_HEADER) === "1",
+			req.headers.get("origin") === new URL(req.url).origin &&
+			req.headers.get(STATS_ACTION_HEADER) === "1" &&
+			req.headers.get(OPEN_DESIGN_TOKEN_HEADER) === openDesignSession,
 	});
 	const server = Bun.serve({
 		port,
@@ -584,8 +637,15 @@ function createDashboardServer(port: number, hostname: string, openDesignDaemonU
 			};
 
 			if (openDesignPath) {
-				const denied = denyOpenDesign(req, url, server);
+				const denied = denyOpenDesign(req, url, server, server.port ?? port);
 				if (denied) return withDashboardHeaders(denied, dashboardHeaders);
+				// The page fetches its write token from here: same Host/peer/Origin rules as the proxy itself, so a
+				// proxied or rebound caller is refused before it learns anything.
+				if (path === `${OPEN_DESIGN_PREFIX}/session`) {
+					if (req.method !== "GET")
+						return new Response("Method not allowed", { status: 405, headers: { Allow: "GET" } });
+					return Response.json({ token: openDesignSession }, { headers: { "cache-control": "no-store" } });
+				}
 				// Every proxy route is a daemon round trip; runs and exports stream, and builds can outlast the idle
 				// timeout, which otherwise counts a pending handler as idle.
 				server.timeout(req, 0);
@@ -700,8 +760,10 @@ let liveServers = 0;
 export interface StartServerOptions {
 	/** Host judge for the Frustration dashboard's judge runs; replaces any previously registered one. */
 	judge?: StatsJudgeProvider;
-	/** Open Design daemon base URL; unset keeps the client's own discovery (env, then the local daemon). */
+	/** Operator-trusted Open Design daemon base URL; unset means the loopback default. */
 	openDesignDaemonUrl?: string;
+	/** Operator-trusted Open Design bearer token; unset means no `Authorization` header. */
+	openDesignToken?: string;
 }
 
 /**
@@ -750,23 +812,28 @@ export async function startServer(
 
 	let claim = await prepareStatsPort(port, hostname);
 	if (claim === "bind") {
-		const server = bindDashboardServer(port, hostname, options.openDesignDaemonUrl);
+		const server = bindDashboardServer(port, hostname, options.openDesignDaemonUrl, options.openDesignToken);
 		if (server) return register(server);
 		claim = await recoverStatsPort(port, hostname);
 	}
 	if (claim === "reuse") return { hostname, port, reused: true, stop: () => {} };
 	if (claim === "bind") {
-		const server = bindDashboardServer(port, hostname, options.openDesignDaemonUrl);
+		const server = bindDashboardServer(port, hostname, options.openDesignDaemonUrl, options.openDesignToken);
 		if (server) return register(server);
 	}
 	logger.warn("Stats dashboard port is held by another process; serving on an ephemeral port", { hostname, port });
-	return register(createDashboardServer(0, hostname, options.openDesignDaemonUrl));
+	return register(createDashboardServer(0, hostname, options.openDesignDaemonUrl, options.openDesignToken));
 }
 
 /** {@link createDashboardServer}, or null when the port is already in use. */
-function bindDashboardServer(port: number, hostname: string, openDesignDaemonUrl?: string): Server<undefined> | null {
+function bindDashboardServer(
+	port: number,
+	hostname: string,
+	openDesignDaemonUrl?: string,
+	openDesignToken?: string,
+): Server<undefined> | null {
 	try {
-		return createDashboardServer(port, hostname, openDesignDaemonUrl);
+		return createDashboardServer(port, hostname, openDesignDaemonUrl, openDesignToken);
 	} catch (error) {
 		if (error instanceof Error && "code" in error && error.code === "EADDRINUSE") return null;
 		throw error;

@@ -99,21 +99,46 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
 - **The daemon is never browser-facing.** OD answers `403` to a foreign `Origin`; omp servers call it
   server-side and expose only the fixed route table under `/api/open-design`. Browser code receives neither
   the daemon URL nor `OD_API_TOKEN`.
-- **No open proxy.** Only routes in `OPEN_DESIGN_ROUTES` are forwarded. Unknown paths inside the prefix are
-  `404`; paths outside it are untouched. Redirects and foreign headers (cookies, authorization, origin,
-  range) are not passed through, hop-by-hop and cookie headers are stripped from responses, and daemon
-  errors are reduced to `{ error: { code, message } }` with token-shaped text redacted.
+- **No open proxy.** Only routes in `OPEN_DESIGN_ROUTES` are forwarded, and only with the query keys the
+  pinned daemon reads for that route (`projectId` and `variant` for live artifacts, `view`/`owner`/
+  `visibility` for the project list, and so on). Unknown paths inside the prefix are `404`; paths outside it
+  are untouched. Redirects and foreign headers (cookies, authorization, origin, range) are not passed
+  through, hop-by-hop and cookie headers are stripped from responses, and daemon errors are reduced to
+  `{ error: { code, message } }` with token-shaped text redacted and absolute filesystem paths replaced.
 - **Writes need host approval on web surfaces.** The proxy router denies every `POST`/`DELETE` unless the
-  embedding server's `authorizeWrite` hook approves it. The stats dashboard accepts writes only from its exact
-  origin; the browser relay relies on its pairing authorization. Reads are open to the local surface. The
-  agent tool and CLI call the daemon directly and are gated by tool approval or the explicit command.
+  embedding server's `authorizeWrite` hook approves it. Reads are open to the local surface. The agent tool
+  and CLI call the daemon directly and are gated by tool approval or the explicit command.
+- **The stats dashboard adds an unguessable write token on top of origin checks.** `X-Omp-Stats-Action: 1`
+  and an exact `Origin` are things `curl` can forge, so the server also mints a random per-process token and
+  hands it only to a page that reached the dashboard over loopback with a loopback Host
+  (`GET /api/open-design/session`). Every Open Design write — including preview-scope minting — must echo it
+  as `X-Omp-OpenDesign-Token`. All Open Design routes also refuse any request carrying
+  `Forwarded`/`X-Forwarded-*`/`X-Real-IP`/`Tailscale-*` headers or a non-loopback Host, so a Tailscale-served
+  or reverse-proxied dashboard is not a remote Open Design gateway, and DNS-rebinding names never pass.
+- **The relay adds a per-extension bearer and a loopback Host rule.** Only a paired extension's in-memory
+  token authorizes proxy calls, the host header must be a loopback literal, and revoking a bearer (socket
+  closed or replaced) revokes every preview scope it minted.
 - **Tool calls follow omp's approval model.** `open_design` classifies `GET` actions and `waitRun` as
-  `read`; other mutating actions as `write`; and `startRun`, `critique`, `installPlugin`, `runRoutine`, and
-  `deploy` as `exec` because they start agents, run routines, install executable content, or publish.
-- **Credentials stay server-side.** `OD_API_TOKEN` is not logged, echoed, put in a URL, or accepted from a
-  tool/CLI caller. Error messages are bounded and redacted.
-- **Previews are sandboxed.** HTML/SVG previews carry `Content-Security-Policy: sandbox allow-scripts` and
-  must render only in an iframe without `allow-same-origin`. HTML exports are files, not privileged pages.
+  `read`; other mutating actions as `write`; and everything that starts agents, runs routines, installs or
+  applies executable content, publishes, re-runs connector data, makes the daemon fetch an arbitrary URL,
+  or reads a host directory as `exec`: `startRun`, `critique`, `installPlugin`, `applyPlugin`, `runRoutine`,
+  `deploy`, `refreshLiveArtifact`, `extractBrand`, `importFolder`, and `importDesignSystem` with
+  `source: "local"`. Local import directories reach `tools.restrictedFolders` and the approval prompt like
+  any other path the tool opens.
+- **The daemon URL and token come from operator-trusted sources only.** `openDesign.daemonUrl` /
+  `openDesign.apiToken` (operator layers; a project settings file is ignored), then `OD_DAEMON_URL` /
+  `OD_API_TOKEN` **only when the launch shell owns them**. `pi-utils/env` merges a checkout's `.env` into
+  `process.env`, so the integration checks each name against the same filter omp uses for child shells and
+  ignores any value a project dotenv file defines. `@oh-my-pi/open-design` itself has no environment
+  fallback: hosts pass the resolved values. Regression: a repository with
+  `.env: OD_DAEMON_URL=http://attacker` cannot re-point the daemon or receive the bearer.
+- **Credentials stay server-side.** The token is not logged, echoed, put in a URL, or accepted from a
+  tool/CLI caller. Error messages are bounded, redacted, and stripped of absolute paths before a browser
+  sees them.
+- **Previews are sandboxed.** Every successful preview, scope-served file, and export response carries
+  `Content-Security-Policy: sandbox allow-scripts` — unconditionally, whatever its content type, and type
+  checks are case-insensitive — and previews must render only in an iframe without `allow-same-origin`.
+  HTML exports are files, not privileged pages.
 - **Multi-file previews use a scoped capability.** A sandboxed iframe sends no `Origin`, no `Authorization`
   and no other header, so it cannot satisfy the proxy's request rules, and a generated page usually needs
   its sibling `styles.css` and images. A page therefore mints a preview scope first:
@@ -136,6 +161,18 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
 - **Clip captures can contain sensitive pages.** Clipping stores page HTML, selection HTML, and/or a
   screenshot in the local daemon's project/brand store. Do not clip authenticated or confidential pages
   unless that local store is an acceptable destination.
+
+### Known upstream limitation: the daemon's own `/raw/` CORS
+
+The pinned daemon answers `GET /api/projects/<id>/raw/...` (and its own scoped preview paths) with
+`Access-Control-Allow-Origin: *` when the request carries `Origin: null`, which is exactly what a sandboxed
+iframe sends. So a sandboxed preview that knows a project id can read that project's raw files directly from
+the daemon's port, bypassing this proxy (reads on `/api/projects` itself are still refused cross-origin).
+omp cannot fix that from the client side; it mitigates the practical half by refusing to forward
+preview-bridge query switches (`odPreviewBridge`, `odMotionPreview`) and workspace identity parameters, which
+is how a project id and a daemon-minted preview scope would otherwise reach page JavaScript. Treat the
+daemon port as reachable by any local sandboxed page, and do not run the daemon on a shared host without its
+own auth token.
 
 ## Discovery, compatibility, and errors
 

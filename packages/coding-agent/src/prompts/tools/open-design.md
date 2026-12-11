@@ -4,8 +4,9 @@
 creates projects, starts and watches runs, saves exports, deploys, imports, and manages design systems,
 skills, plugins, templates, brands, live artifacts, media, critique, automations, and browser clips.
 
-The daemon URL and token are operator settings. Never ask for, paste, or invent a daemon URL or
-credential: there is deliberately no parameter for either.
+The daemon URL and token are operator settings (settings, then a launch-shell variable); a project
+`.env` cannot set either. Never ask for, paste, or invent a daemon URL or credential: there is
+deliberately no parameter for either.
 
 ## Call shape
 

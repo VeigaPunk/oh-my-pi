@@ -198,6 +198,8 @@ export interface RelayBridgeOpenDesign {
 	registeredExtensionIds(): Promise<readonly string[]>;
 	/** Whether `socket` is the relay server's own `/ext` websocket, not a trusted native in-process link. */
 	isDirectSocket(socket: RelaySocket): boolean;
+	/** A bearer just stopped authorizing (socket closed or replaced): its preview scopes must go with it. */
+	revokedBearer?(token: string): void;
 }
 
 /** Verdict on an HTTP request for the mounted Open Design proxy. */
@@ -1014,6 +1016,8 @@ export class RelayBridge {
 		if (token === undefined) return;
 		this.#openDesignTokenFor.delete(socket);
 		this.#openDesignTokens.delete(token);
+		// A scope minted with this bearer is a capability it granted; it must not outlive the bearer.
+		this.#openDesign?.revokedBearer?.(token);
 	}
 
 	/** Answer a side-panel call on the socket that made it; a failure answers with its message. */
