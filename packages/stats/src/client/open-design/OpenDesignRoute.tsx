@@ -1,8 +1,9 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { isDialogOpen, isTypingTarget } from "../app/keys";
 import { useQuery } from "../data/query";
 import { Badge, Dot, PageHeader } from "../ui";
 import { getOdStatus } from "./api";
+import { canWriteOpenDesign } from "./client";
 import { useOdGeneration } from "./invalidate";
 import { buildOdPath, OD_TABS, type OdLocation, type OdTab, parseOdPath } from "./model";
 import type { OdViewProps } from "./shared";
@@ -42,6 +43,11 @@ export function OpenDesignRoute({ active, path, onPathChange }: OpenDesignRouteP
 		enabled: active,
 		pollMs: STATUS_POLL_MS,
 	});
+	const [writable, setWritable] = useState<boolean | null>(null);
+	useEffect(() => {
+		if (!active || writable !== null) return;
+		void canWriteOpenDesign().then(setWritable);
+	}, [active, writable]);
 	const navigate = useCallback((next: OdLocation) => onPathChange(buildOdPath(next)), [onPathChange]);
 	const selectTab = useCallback((tab: OdTab) => navigate({ tab, id: null }), [navigate]);
 
@@ -81,6 +87,13 @@ export function OpenDesignRoute({ active, path, onPathChange }: OpenDesignRouteP
 					) : undefined
 				}
 			/>
+			{writable === false && (
+				<div className="od-readonly rise" role="status">
+					Read-only: this dashboard was not opened on this machine, so creating, running, exporting and other Open
+					Design changes, plus HTML previews, are unavailable. Open it at <span className="mono">localhost</span>{" "}
+					or <span className="mono">127.0.0.1</span> to use them.
+				</div>
+			)}
 			<nav className="od-tabs rise" aria-label="Open Design sections">
 				{OD_TABS.map(tab => (
 					<button
