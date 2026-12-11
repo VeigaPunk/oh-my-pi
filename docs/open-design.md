@@ -188,7 +188,7 @@ Behavior worth knowing:
   `export`, `designSystem`, `designSystemList`, `skillList`, `pluginList`, `deploy`, or `error`. Raw HTML,
   base64, and full result bodies stay in `details`, never in agent text.
 - `previewUrl` (when present) is relative to the proxy prefix. `thumbnailDataUrl` is optional and offline.
-- `waitRun` polls a run once per second until `succeeded`, `failed`, or `canceled`, returning the run plus
+- `waitRun` polls a run every 250 ms until `succeeded`, `failed`, or `canceled`, returning the run plus
   recent events. A timeout returns `TIMEOUT`; the run is not canceled by the wait. Call it again with a
   larger `timeoutMs`, or cancel explicitly. The tool does not expose the raw `runEvents` stream.
 - `exportProject` streams to `output` relative to the session's cwd. A failed or aborted export removes the
@@ -214,13 +214,13 @@ The CLI is a thin, explicit surface over the same client. Its daemon URL comes f
 `openDesign.daemonUrl`, then `OD_DAEMON_URL`, then the default; it does not require the agent tool to be
 enabled. Actions are kebab-case route names, plus three aliases:
 
-Both the CLI and the agent tool call the daemon directly rather than through a mounted proxy, so a host
-server's `authorizeWrite` hook is not in their path. The CLI invocation itself is the user's authorization;
-tool calls pass omp's approval gate.
-
 - `run` → `startRun`
 - `get-run` → `run`
 - `export` → `exportProject`
+
+Both the CLI and the agent tool call the daemon directly rather than through a mounted proxy, so a host
+server's `authorizeWrite` hook is not in their path. The CLI invocation itself is the user's authorization;
+tool calls pass omp's approval gate.
 
 With no action, the CLI prints `status`.
 
