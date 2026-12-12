@@ -65,6 +65,8 @@ function installDom(): DomWindow {
 	Object.assign(domWindow, {
 		setTimeout: globalThis.setTimeout.bind(globalThis),
 		clearTimeout: globalThis.clearTimeout.bind(globalThis),
+		setInterval: globalThis.setInterval.bind(globalThis),
+		clearInterval: globalThis.clearInterval.bind(globalThis),
 		confirm: () => true,
 	});
 	installGlobal("window", domWindow);
@@ -77,12 +79,6 @@ function installDom(): DomWindow {
 	// these IE-era hooks; the lightweight DOM has none.
 	Object.defineProperty(proto, "attachEvent", { configurable: true, value: () => {} });
 	Object.defineProperty(proto, "detachEvent", { configurable: true, value: () => {} });
-	Object.defineProperty(proto, "options", {
-		configurable: true,
-		get(this: ElementLike) {
-			return this.qualifiedName === "select" ? this.querySelectorAll("option") : undefined;
-		},
-	});
 	// React reads a controlled `<select>`'s option list through `options`; the lightweight DOM has none. The
 	// fields' own `value`, `checked` and `selected` properties are plain data, which is all React's tracker needs.
 	Object.defineProperty(proto, "options", {
@@ -116,7 +112,6 @@ interface PanelHandle {
 	clickSelector(selector: string): Promise<void>;
 	choose(selector: string, value: string): Promise<void>;
 	type(selector: string, value: string): Promise<void>;
-	hasButton(label: string): boolean;
 }
 
 interface Harness {
@@ -124,6 +119,12 @@ interface Harness {
 	calls: string[];
 	inputs: OpenDesignRunInput[];
 	workerRequests: string[];
+	workerCalls: { op: string; fields: Record<string, unknown> }[];
+	downloads: { url: string; filename: string; saveAs?: boolean }[];
+	downloadListeners: Set<(delta: chrome.downloads.DownloadDelta) => void>;
+	duplicates: string[];
+	deletes: string[];
+	confirm: { value: boolean };
 	connectWorker(): void;
 	/** The stream of each started run, fed and ended by the test. */
 	streams: RunStream[];
@@ -199,6 +200,11 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 	const container = domWindow.document.getElementById("root");
 	if (container === null) throw new Error("no test root");
 
+	installGlobal("requestAnimationFrame", (callback: (time: number) => void) =>
+		Number(globalThis.setTimeout(() => callback(performance.now()), 0)),
+	);
+	installGlobal("cancelAnimationFrame", (id: number) => globalThis.clearTimeout(id));
+
 	const timers: FakeTimer[] = [];
 	if (options.fakeTimers === true) {
 		let seq = 0;
@@ -223,6 +229,12 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 	const calls: string[] = [];
 	const inputs: OpenDesignRunInput[] = [];
 	const workerRequests: string[] = [];
+	const workerCalls: Harness["workerCalls"] = [];
+	const downloads: Harness["downloads"] = [];
+	const downloadListeners: Harness["downloadListeners"] = new Set();
+	const duplicates: string[] = [];
+	const deletes: string[] = [];
+	const confirm = { value: true };
 	const streams: Harness["streams"] = [];
 	const runFetches: Harness["runFetches"] = [];
 	const cancel: Harness["cancel"] = { calls: 0, failNext: false, runs: [] };
@@ -287,8 +299,13 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 			applyPlugin: async (_projectId, pluginId) => {
 				calls.push(`applyPlugin:${pluginId}`);
 			},
-			duplicateProject: async id => ({ id, name: "copy" }),
-			deleteProject: async () => {},
+			duplicateProject: async id => {
+				duplicates.push(id);
+				return { id: "copy-1", name: "copy" };
+			},
+			deleteProject: async id => {
+				deletes.push(id);
+			},
 		};
 	};
 
@@ -299,14 +316,31 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 			listeners.add(listener);
 			return () => listeners.delete(listener);
 		},
-		request: async (op: string): Promise<unknown> => {
+		request: async (op: string, fields: Record<string, unknown>): Promise<unknown> => {
 			workerRequests.push(op);
+			workerCalls.push({ op, fields });
 			if (op !== "clipPage") return undefined;
 			const gate = Promise.withResolvers<PageClip | null>();
 			clipPages.push({ resolve: gate.resolve });
 			return gate.promise;
 		},
 	};
+
+	installGlobal("chrome", {
+		downloads: {
+			download: async (options: { url: string; filename: string; saveAs?: boolean }) => {
+				downloads.push(options);
+				return downloads.length;
+			},
+			onChanged: {
+				addListener: (listener: (delta: chrome.downloads.DownloadDelta) => void) => downloadListeners.add(listener),
+				removeListener: (listener: (delta: chrome.downloads.DownloadDelta) => void) =>
+					downloadListeners.delete(listener),
+			},
+		},
+	});
+	domWindow.confirm = () => confirm.value;
+	installGlobal("confirm", () => confirm.value);
 
 	const panel: PanelHandle = {
 		container,
@@ -357,6 +391,12 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 		calls,
 		inputs,
 		workerRequests,
+		workerCalls,
+		downloads,
+		downloadListeners,
+		duplicates,
+		deletes,
+		confirm,
 		connectWorker: () => {
 			for (const listener of listeners) listener(true);
 		},

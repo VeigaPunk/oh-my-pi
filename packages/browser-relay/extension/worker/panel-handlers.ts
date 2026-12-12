@@ -8,6 +8,7 @@ import type {
 	PanelPastSession,
 } from "../../../coding-agent/src/tools/browser/relay/protocol";
 import type { TabContext, WorkerContext } from "../messages";
+import { trustedOpenDesignBaseUrl } from "../open-design-connection";
 import { captureTab, clipTab } from "./capture";
 import { enqueueGroupOp, groupPanelTabs } from "./groups";
 import { callRelay, relayStatus } from "./relay";
@@ -54,7 +55,7 @@ export function installPanelHandlers(ctx: WorkerContext, rpcSessions: RpcSession
 		const connection = await callRelay({ op: "openDesign" });
 		if (!hasString(connection, "baseUrl") || !hasString(connection, "token"))
 			throw new Error("omp relay answered openDesign with an unexpected shape");
-		return { baseUrl: connection.baseUrl, token: connection.token };
+		return { baseUrl: trustedOpenDesignBaseUrl(connection.baseUrl), token: connection.token };
 	});
 	ctx.handle("collabHosts", async () => {
 		const hosts = await callRelay({ op: "collabHosts" });
@@ -78,11 +79,13 @@ export function installPanelHandlers(ctx: WorkerContext, rpcSessions: RpcSession
 	});
 	ctx.handle("activeTab", ({ windowId }) => activeTabContext(windowId));
 	ctx.handle("tabContext", ({ tabId }) => tabContext(tabId));
-	ctx.handle("capture", ({ tabId, mode }) => captureTab(tabId, mode));
-	ctx.handle("clipPage", ({ tabId, selection, screenshot }) => clipTab(tabId, { selection, screenshot }));
-	ctx.handle("cancelCapture", async ({ tabId }) => {
-		// No overlay listening means no pick is running.
-		await chrome.tabs.sendMessage(tabId, { omp: "overlay", op: "cancelPick" }, { frameId: 0 }).catch(() => {});
+	ctx.handle("capture", ({ tabId, mode, pickId }) => captureTab(tabId, mode, pickId));
+	ctx.handle("clipPage", ({ tabId, selection, screenshot, pickId }) =>
+		clipTab(tabId, { selection, screenshot }, pickId),
+	);
+	ctx.handle("cancelCapture", async ({ tabId, pickId }) => {
+		// No overlay listening means this pick is already gone; an id prevents cross-feature cancellation.
+		await chrome.tabs.sendMessage(tabId, { omp: "overlay", op: "cancelPick", pickId }, { frameId: 0 }).catch(() => {});
 	});
 	ctx.handle("setActivity", ({ tabId, activity }) => ctx.setActivity(tabId, activity));
 	ctx.handle("focusTab", ({ tabId }) => focusTab(tabId));

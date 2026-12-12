@@ -117,9 +117,9 @@ export class Overlay {
 				this.#syncConcealed();
 				return true;
 			case "pick":
-				return await this.#mount().picker.pick(command.mode, command.includeHtml);
+				return await this.#mount().picker.pick(command.pickId, command.mode, command.includeHtml);
 			case "cancelPick":
-				this.#mounted?.picker.cancel();
+				this.#mounted?.picker.cancel(command.pickId);
 				return true;
 			case "stopAck":
 				this.#mounted?.presence.stopAck(command.delivered);

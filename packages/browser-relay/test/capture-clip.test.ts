@@ -4,11 +4,25 @@ import { captureTab, clipTab } from "../extension/worker/capture";
 import { OVERLAY_HOST_TAG, type PickResult } from "../extension/messages";
 import { preserveChrome } from "./helpers/Ubrowserrel1";
 
-// A real 1x1 PNG: the data URL chrome.tabs.captureVisibleTab would return.
-const PNG_DATA_URL =
-	"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-const PNG_BYTES = Uint8Array.from(atob(PNG_DATA_URL.slice(PNG_DATA_URL.indexOf(",") + 1)), char => char.charCodeAt(0));
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/** A structurally valid PNG header at the requested pixel size; decoding only needs IHDR. */
+function testPng(width: number, height: number): Uint8Array<ArrayBuffer> {
+	const bytes = new Uint8Array(33);
+	bytes.set(PNG_SIGNATURE);
+	const view = new DataView(bytes.buffer);
+	view.setUint32(8, 13);
+	bytes.set([0x49, 0x48, 0x44, 0x52], 12);
+	view.setUint32(16, width);
+	view.setUint32(20, height);
+	return bytes;
+}
+
+function pngDataUrl(width: number, height: number): string {
+	return `data:image/png;base64,${Buffer.from(testPng(width, height)).toString("base64")}`;
+}
+
+const PNG_DATA_URL = pngDataUrl(100, 100);
 
 /** PNG pixel size from the IHDR chunk: Bun has no createImageBitmap, so the test decodes the real header. */
 function pngSize(bytes: Uint8Array): { width: number; height: number } {
@@ -27,18 +41,26 @@ class TestBitmap {
 	close(): void {}
 }
 
+let drawCalls: number[][] = [];
+
 class TestOffscreenCanvas {
 	constructor(
 		readonly width: number,
 		readonly height: number,
 	) {}
 
-	getContext(kind: string): { drawImage(): void } | null {
-		return kind === "2d" ? { drawImage() {} } : null;
+	getContext(kind: string): { drawImage(...args: number[]): void } | null {
+		return kind === "2d"
+			? {
+					drawImage(...args: number[]): void {
+						drawCalls.push(args);
+					},
+				}
+			: null;
 	}
 
 	async convertToBlob(): Promise<Blob> {
-		return new Blob([PNG_BYTES], { type: "image/png" });
+		return new Blob([testPng(this.width, this.height)], { type: "image/png" });
 	}
 }
 
@@ -81,6 +103,12 @@ let restoreImages: () => void;
 let tabsById: Map<number, TabState>;
 let pageDocument: DOMDocument | null;
 let servedHtml: string;
+let servedUrl: string;
+let servedViewport: { width: number; height: number };
+let documentId: string;
+let pickResult: PickResult | null;
+let pickMessages: { includeHtml?: boolean; pickId?: string }[];
+let scriptRuns: number;
 let switchToOnPick: number | null;
 let events: string[];
 let updates: Array<{ tabId: number; active?: boolean }>;
@@ -95,6 +123,13 @@ beforeEach(() => {
 	]);
 	pageDocument = null;
 	servedHtml = "<html><body>canned</body></html>";
+	servedUrl = "https://one.example/";
+	servedViewport = { width: 100, height: 100 };
+	documentId = "document-one";
+	pickResult = ELEMENT_PICK;
+	pickMessages = [];
+	scriptRuns = 0;
+	drawCalls = [];
 	switchToOnPick = null;
 	events = [];
 	updates = [];
@@ -118,16 +153,25 @@ beforeEach(() => {
 				if (props.active) setActive(id);
 				return snapshot(tabsById.get(id)!);
 			},
-			sendMessage: async (_id: number, message: { omp?: string; op?: string }) => {
+			sendMessage: async (
+				_id: number,
+				message: { omp?: string; op?: string; includeHtml?: boolean; pickId?: string },
+			) => {
 				if (message?.omp === "overlay" && message.op === "pick") {
 					events.push("pick");
+					pickMessages.push({ includeHtml: message.includeHtml, pickId: message.pickId });
 					// Let the pick be in flight, then the user switches to another tab.
 					await Promise.resolve();
 					if (switchToOnPick !== null) {
 						setActive(switchToOnPick);
 						events.push(`switch:${switchToOnPick}`);
 					}
-					return ELEMENT_PICK;
+					if (message.includeHtml !== true) {
+						if (pickResult === null) return null;
+						const { html: _html, ...descriptorOnly } = pickResult as Extract<PickResult, { kind: "element" }>;
+						return descriptorOnly;
+					}
+					return pickResult;
 				}
 				if (message?.omp === "overlay" && (message.op === "hide" || message.op === "show")) return true;
 				return undefined;
@@ -142,14 +186,52 @@ beforeEach(() => {
 		scripting: {
 			executeScript: async (options: { func?: Function; args?: unknown[]; files?: string[] }) => {
 				if (!options.func) return [];
-				// Only the HTML test parses a page; the screenshot tests take a canned result.
-				if (!pageDocument) return [{ result: servedHtml }];
+				scriptRuns++;
+				// Only the HTML test parses a page; the screenshot tests take canned results mirroring both injections.
+				if (!pageDocument) {
+					const result =
+						(options.args?.length ?? 0) === 0
+							? { url: servedUrl }
+							: {
+									html: servedHtml,
+									url: servedUrl,
+									title: "Served",
+									viewport: servedViewport,
+								};
+					return [{ result, documentId }];
+				}
 				// Run the serialized injected function with `document` bound to the parsed page.
-				const run = new Function("document", "args", `return (${options.func.toString()})(...args);`) as (
+				class TestDOMParser {
+					parseFromString(html: string): DOMDocument {
+						return parseHTML(html).document;
+					}
+				}
+				const run = new Function(
+					"document",
+					"DOMParser",
+					"location",
+					"window",
+					"args",
+					`return (${options.func.toString()})(...args);`,
+				) as (
 					document: DOMDocument,
+					parser: typeof TestDOMParser,
+					location: { href: string },
+					window: { innerWidth: number; innerHeight: number },
 					args: unknown[],
 				) => unknown;
-				return [{ result: run(pageDocument, options.args ?? []) }];
+				return [
+					{
+						result: run(
+							pageDocument,
+							TestDOMParser,
+							{ href: servedUrl },
+							{ innerWidth: servedViewport.width, innerHeight: servedViewport.height },
+							options.args ?? [],
+						),
+						documentId,
+					},
+				];
 			},
 		},
 	});

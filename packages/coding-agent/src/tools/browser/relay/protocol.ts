@@ -135,6 +135,10 @@ export type PanelCall =
 	/** A bearer for this relay's mounted Open Design proxy, as {@link OpenDesignPanelLink}. */
 	| { op: "openDesign" };
 
+/** Identifies an authentication refusal produced by the relay itself, never one forwarded from the daemon. */
+export const OPEN_DESIGN_RELAY_AUTH_HEADER = "x-omp-open-design-auth";
+export const OPEN_DESIGN_RELAY_AUTH_VALUE = "relay";
+
 /**
  * The Open Design proxy link a paired extension's panel gets: `baseUrl` is this relay's proxy prefix
  * (`http://127.0.0.1:<port>/api/open-design`); every request there needs `Authorization: Bearer <token>`. The

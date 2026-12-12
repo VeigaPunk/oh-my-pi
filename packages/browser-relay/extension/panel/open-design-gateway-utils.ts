@@ -44,7 +44,10 @@ export function parseExportFilename(
 	}
 
 	const lastSeparator = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
-	const basename = (lastSeparator === -1 ? name : name.slice(lastSeparator + 1)).replace(/[\p{Cc}]/gu, "").trim();
+	const basename = (lastSeparator === -1 ? name : name.slice(lastSeparator + 1))
+		.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")
+		.trim()
+		.slice(0, 120);
 
 	if (basename === "" || basename === "." || basename === "..") {
 		return `open-design.${FALLBACK_EXTENSIONS[format]}`;

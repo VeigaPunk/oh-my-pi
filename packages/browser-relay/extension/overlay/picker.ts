@@ -55,6 +55,7 @@ export class Picker {
 	readonly #occupied: () => { top: number; bottom: number };
 	/** Ends the pick in flight with a cancellation. */
 	#cancel: (() => void) | null = null;
+	#pickId: string | null = null;
 
 	/**
 	 * `root` is the picker layer; `host` is the overlay's host element, skipped when hit-testing the page;
@@ -66,14 +67,15 @@ export class Picker {
 		this.#occupied = occupied;
 	}
 
-	/** Cancel the pick in flight, if any; it resolves null. */
-	cancel(): void {
+	/** Cancel the identified pick, or any pick during overlay teardown when no id is supplied. */
+	cancel(pickId?: string): void {
+		if (pickId !== undefined && pickId !== this.#pickId) return;
 		this.#cancel?.();
 	}
 
-	/** Let the user pick an element or a region; null when they cancel. A new pick cancels the one in flight. */
-	pick(mode: "element" | "region", includeHtml = false): Promise<PickResult | null> {
-		this.cancel();
+	/** Let the user pick an element or a region; null when they cancel. Concurrent picks fail instead of cancelling each other. */
+	pick(pickId: string, mode: "element" | "region", includeHtml = false): Promise<PickResult | null> {
+		if (this.#cancel !== null) throw new Error("Another capture is already waiting for a pick in this tab");
 		const { promise, resolve } = Promise.withResolvers<PickResult | null>();
 		const scrim = el("div", "scrim");
 		const listeners = new AbortController();
@@ -81,11 +83,13 @@ export class Picker {
 			if (listeners.signal.aborted) return;
 			listeners.abort();
 			this.#cancel = null;
+			this.#pickId = null;
 			this.#root.classList.remove("on");
 			this.#root.replaceChildren();
 			// Two frames: one to commit the removal, one for the compositor to present it.
 			void afterFrames(2).then(() => resolve(result));
 		};
+		this.#pickId = pickId;
 		this.#cancel = () => finish(null);
 
 		const { signal } = listeners;

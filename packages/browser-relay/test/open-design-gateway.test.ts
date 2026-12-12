@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import {
+	OPEN_DESIGN_RELAY_AUTH_HEADER,
+	OPEN_DESIGN_RELAY_AUTH_VALUE,
+} from "../../coding-agent/src/tools/browser/relay/protocol";
 import { createOpenDesignGateway } from "../extension/panel/open-design-gateway";
 import type { OpenDesignRunInput } from "../extension/panel/open-design-model";
 import type { WorkerClient } from "../extension/panel/worker-client";
@@ -44,6 +48,7 @@ describe("createOpenDesignGateway", () => {
 			reachable: true,
 			daemonUrl: "http://127.0.0.1:7456",
 			version: "0.27.4",
+			auth: false,
 		});
 		expect(target).toBe("http://127.0.0.1:43123/api/open-design/status");
 		expect(target).not.toContain(credential);
@@ -63,7 +68,11 @@ describe("createOpenDesignGateway", () => {
 		const authorizations: (string | null)[] = [];
 		Reflect.set(globalThis, "fetch", async (_input: string | URL | Request, init?: RequestInit) => {
 			authorizations.push(new Headers(init?.headers).get("authorization"));
-			if (authorizations.length === 1) return Response.json({ error: "expired" }, { status: 401 });
+			if (authorizations.length === 1)
+				return Response.json(
+					{ error: { code: "UNAUTHORIZED", message: "expired" } },
+					{ status: 401, headers: { [OPEN_DESIGN_RELAY_AUTH_HEADER]: OPEN_DESIGN_RELAY_AUTH_VALUE } },
+				);
 			return Response.json({ reachable: true, daemonUrl: "http://127.0.0.1:7456", version: null, auth: false });
 		});
 
@@ -71,6 +80,41 @@ describe("createOpenDesignGateway", () => {
 		await gateway.status();
 		expect(credentialCalls).toBe(2);
 		expect(authorizations).toEqual(["Bearer relay-1", "Bearer relay-2"]);
+	});
+
+	it("does not refresh or replay a daemon 401, even for a non-idempotent write", async () => {
+		let credentialCalls = 0;
+		let fetches = 0;
+		const worker = {
+			request: async (op: string) => {
+				if (op !== "openDesign") throw new Error(`Unexpected worker request: ${op}`);
+				credentialCalls++;
+				return { baseUrl: "http://127.0.0.1:43123/api/open-design", token: credential };
+			},
+		} as unknown as WorkerClient;
+		Reflect.set(globalThis, "fetch", async () => {
+			fetches++;
+			return Response.json({ error: { code: "UNAUTHORIZED", message: "daemon token required" } }, { status: 401 });
+		});
+
+		const gateway = await createOpenDesignGateway(worker);
+		await expect(gateway.deleteProject("project-one")).rejects.toThrow("daemon token required");
+		expect(fetches).toBe(1);
+		expect(credentialCalls).toBe(1);
+	});
+
+	it("refuses a worker base URL outside the relay loopback mount before sending its bearer", async () => {
+		for (const baseUrl of [
+			"https://127.0.0.1:43123/api/open-design",
+			"http://evil.example/api/open-design",
+			"http://127.0.0.1:43123/other",
+			"http://127.0.0.1:43123/api/open-design?target=evil",
+		]) {
+			const worker = {
+				request: async () => ({ baseUrl, token: credential }),
+			} as unknown as WorkerClient;
+			await expect(createOpenDesignGateway(worker)).rejects.toThrow("untrusted base URL");
+		}
 	});
 
 	it("mints a scoped HTML preview without fetching the file through filePreview", async () => {
@@ -109,6 +153,49 @@ describe("createOpenDesignGateway", () => {
 		expect(JSON.parse(scopeBody)).toEqual({ entry: "index.html" });
 		expect(requests.some(target => target.includes("/files/"))).toBe(false);
 		expect(requests.some(target => target.includes("daemon://"))).toBe(false);
+	});
+
+	it("refuses preview capabilities from another origin or outside the preview prefix", async () => {
+		for (const scoped of [
+			"https://evil.example/api/open-design/preview/scope-one/index.html",
+			"//evil.example/preview",
+			"/api/open-design/files/index.html",
+		]) {
+			Reflect.set(globalThis, "fetch", async (input: string | URL | Request) => {
+				const target = String(input);
+				if (target.endsWith("/preview-url")) return Response.json({ file: "index.html" });
+				if (target.endsWith("/preview-scope"))
+					return Response.json({ scope: "scope-one", url: scoped, expiresAt: 1_800_000_000_000 });
+				throw new Error(`Unexpected request: ${target}`);
+			});
+			const gateway = await createOpenDesignGateway(credentialWorker());
+			await expect(gateway.preview("project-one")).rejects.toThrow("untrusted preview URL");
+		}
+	});
+
+	it("renders a validated document preview and rejects malformed previews", async () => {
+		let document: unknown = { kind: "pdf", title: "Plan", sections: [{ title: "Page 1", lines: ["Hello"] }] };
+		Reflect.set(globalThis, "fetch", async (input: string | URL | Request) => {
+			const target = String(input);
+			if (target.endsWith("/preview-url")) return Response.json({ file: "brief.pdf" });
+			if (target.includes("/files/"))
+				return Response.json(document, { headers: { "content-type": "application/json; charset=utf-8" } });
+			throw new Error(`Unexpected request: ${target}`);
+		});
+		const gateway = await createOpenDesignGateway(credentialWorker());
+		const rendered = await gateway.preview("project-one");
+		expect(rendered.contentType).toBe("text/html; charset=utf-8");
+		expect(rendered.html).toContain("Plan");
+		expect(rendered.html).toContain("Hello");
+
+		for (const malformed of [
+			{ kind: "bogus", title: "Plan", sections: [] },
+			{ kind: "pdf", title: "Plan", sections: [{ title: 1, lines: [] }] },
+			{ kind: "pdf", title: "Plan", sections: [{ title: "Page", lines: [1] }] },
+		]) {
+			document = malformed;
+			await expect(gateway.preview("project-one")).rejects.toThrow("invalid document preview");
+		}
 	});
 
 	it("requests ZIP as the contract format and names the downloaded archive", async () => {

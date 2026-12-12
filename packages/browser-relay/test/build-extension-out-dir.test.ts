@@ -4,8 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** All scratch lives under the host's relay-fix directory; never `/tmp`, the checkout, or `$HOME`. */
-const SCRATCH = "/fast/scratch/opendesign/relay-fix/build-test";
 const packageDir = path.resolve(import.meta.dir, "..");
 const savedHome = process.env.HOME;
 
@@ -70,8 +68,8 @@ function expectRefusal(target: string, home: string | undefined): void {
 }
 
 beforeAll(async () => {
-	await fs.mkdir(SCRATCH, { recursive: true });
-	scratch = await fs.mkdtemp(path.join(SCRATCH, "build-extension-out-dir-"));
+	// Respect the host's TMPDIR (and platform temp overrides) rather than assuming a machine-specific /fast mount.
+	scratch = await fs.mkdtemp(path.join(os.tmpdir(), "omp-relay-build-test-"));
 	realHome = path.join(scratch, "real-home");
 	homeLink = path.join(scratch, "home-link");
 	elsewhere = path.join(scratch, "elsewhere");
@@ -98,6 +96,12 @@ it("refuses the canonical directory behind a symlinked home", async () => {
 it("accepts an unrelated output directory outside home and the checkout", async () => {
 	const run = runGuard(elsewhere, homeLink);
 	expect(run.stdout).toBe("ACCEPT");
+});
+
+it("refuses targets inside or containing the checkout, including a ..-prefixed child", () => {
+	expectRefusal(packageDir, homeLink);
+	expectRefusal(path.resolve(packageDir, "../.."), homeLink);
+	expectRefusal(path.join(path.dirname(packageDir), "..extension"), homeLink);
 });
 
 // The same symlinked home through the real `--out-dir` entry point: the guard must refuse before

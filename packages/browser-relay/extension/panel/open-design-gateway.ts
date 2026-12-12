@@ -6,7 +6,12 @@
  * injected into every request (JSON, raw preview, export, binary download and
  * SSE) and never logged, persisted or placed in a URL.
  */
-import { createOpenDesignBrowserClient, type OpenDesignBrowserFetch } from "@oh-my-pi/open-design/browser";
+import {
+	createOpenDesignBrowserClient,
+	readOpenDesignEvents,
+	type OpenDesignBrowserClient,
+	type OpenDesignBrowserFetch,
+} from "@oh-my-pi/open-design/browser";
 import type {
 	Agent,
 	ClipTarget,
@@ -18,6 +23,11 @@ import type {
 	Run,
 	Skill,
 } from "@oh-my-pi/open-design/contract";
+import {
+	OPEN_DESIGN_RELAY_AUTH_HEADER,
+	OPEN_DESIGN_RELAY_AUTH_VALUE,
+} from "../../../coding-agent/src/tools/browser/relay/protocol";
+import { trustedOpenDesignBaseUrl, trustedOpenDesignPreviewUrl } from "../open-design-connection";
 import type {
 	OpenDesignAgent,
 	OpenDesignClipInput,
@@ -37,7 +47,8 @@ import type {
 } from "./open-design-model";
 import { documentPreviewHtml, parseExportFilename } from "./open-design-gateway-utils";
 
-const HTML_FILE = /\.html?$/i;
+const HTML_FILE = /\.(?:xhtml|html?)$/i;
+const NON_STREAMING_DEADLINE_MS = 120_000;
 
 const DOCUMENT_PREVIEW_KINDS: Readonly<Record<string, true>> = {
 	pdf: true,
@@ -48,13 +59,20 @@ const DOCUMENT_PREVIEW_KINDS: Readonly<Record<string, true>> = {
 
 /** Create the panel's gateway for one relay connection. */
 export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker => {
-	const { baseUrl, token } = await worker.request("openDesign", {});
-	let authorization = `Bearer ${token}`;
+	const connection = await worker.request("openDesign", {});
+	let baseUrl = trustedOpenDesignBaseUrl(connection.baseUrl);
+	let authorization = `Bearer ${connection.token}`;
+	let client: OpenDesignBrowserClient;
 	let refreshing: Promise<void> | null = null;
 	const refreshAuthorization = async (): Promise<void> => {
 		if (refreshing === null) {
 			refreshing = worker.request("openDesign", {}).then(next => {
+				const nextBaseUrl = trustedOpenDesignBaseUrl(next.baseUrl);
 				authorization = `Bearer ${next.token}`;
+				if (nextBaseUrl !== baseUrl) {
+					baseUrl = nextBaseUrl;
+					client = createOpenDesignBrowserClient({ baseUrl, fetch: authorizedFetch });
+				}
 			});
 		}
 		try {
@@ -64,65 +82,90 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 		}
 	};
 	const authorizedFetch: OpenDesignBrowserFetch = async (input, init = {}) => {
-		const send = (): Promise<Response> => {
+		const send = (target: string): Promise<Response> => {
 			const headers = new Headers(init.headers);
 			headers.set("Authorization", authorization);
-			return globalThis.fetch(input, { ...init, headers, credentials: "omit" });
+			const streaming = headers.get("accept")?.includes("text/event-stream") === true;
+			let signal = init.signal ?? undefined;
+			if (!streaming) {
+				const deadline = AbortSignal.timeout(NON_STREAMING_DEADLINE_MS);
+				signal = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
+			}
+			return globalThis.fetch(target, { ...init, signal, headers, credentials: "omit" });
 		};
-		let response = await send();
-		if (response.status !== 401) return response;
+		let target = input;
+		let response = await send(target);
+		if (
+			response.status !== 401 ||
+			response.headers.get(OPEN_DESIGN_RELAY_AUTH_HEADER) !== OPEN_DESIGN_RELAY_AUTH_VALUE
+		)
+			return response;
+		// Only the relay's pre-daemon refusal is replayable. A daemon 401 can describe an already accepted write
+		// and is returned to the caller unchanged.
 		try {
 			await response.body?.cancel();
 		} catch {
 			// The unauthorized response may already have been consumed by the browser.
 		}
+		const previousBaseUrl = baseUrl;
 		await refreshAuthorization();
-		response = await send();
+		if (previousBaseUrl !== baseUrl) {
+			const previous = new URL(previousBaseUrl);
+			const current = new URL(baseUrl);
+			const requested = new URL(target);
+			requested.protocol = current.protocol;
+			requested.host = current.host;
+			requested.pathname = `${current.pathname}${requested.pathname.slice(previous.pathname.length)}`;
+			target = requested.toString();
+		}
+		response = await send(target);
 		return response;
 	};
-	const client = createOpenDesignBrowserClient({ baseUrl, fetch: authorizedFetch });
-	const readRun = async (runId: string): Promise<OpenDesignRun> => {
-		const response = await client.run({ id: runId });
+	client = createOpenDesignBrowserClient({ baseUrl, fetch: authorizedFetch });
+	const readRun = async (runId: string, signal?: AbortSignal): Promise<OpenDesignRun> => {
+		const response = await client.run({ id: runId, signal });
 		return toRun(response);
 	};
 
 	return {
-		async status(): Promise<OpenDesignStatus> {
-			const status = await client.status();
+		async status(signal?: AbortSignal): Promise<OpenDesignStatus> {
+			const status = await client.status({ signal });
 			return {
 				reachable: status.reachable,
 				daemonUrl: status.daemonUrl,
 				...(status.version === null ? {} : { version: status.version }),
+				...(status.auth === undefined ? {} : { auth: status.auth }),
 			};
 		},
 
-		async projects(): Promise<readonly OpenDesignProject[]> {
-			const response = await client.projects();
+		async projects(signal?: AbortSignal): Promise<readonly OpenDesignProject[]> {
+			const response = await client.projects({ signal });
 			return response.projects.map(toProject);
 		},
 
-		async designSystems(): Promise<readonly OpenDesignSystem[]> {
-			const response = await client.designSystems();
+		async designSystems(signal?: AbortSignal): Promise<readonly OpenDesignSystem[]> {
+			const response = await client.designSystems({ signal });
 			return response.designSystems.map(toDesignSystem);
 		},
 
-		async skills(): Promise<readonly OpenDesignSkill[]> {
-			const response = await client.skills();
+		async skills(signal?: AbortSignal): Promise<readonly OpenDesignSkill[]> {
+			const response = await client.skills({ signal });
 			return response.skills.map(toSkill);
 		},
 
-		async agents(): Promise<readonly OpenDesignAgent[]> {
-			const response = await client.agents();
+		async agents(signal?: AbortSignal): Promise<readonly OpenDesignAgent[]> {
+			const response = await client.agents({ signal });
 			return response.agents.filter(agent => agent.available).map(toAgent);
 		},
 
-		async plugins(): Promise<readonly OpenDesignPlugin[]> {
-			const response = await client.plugins();
+		async plugins(signal?: AbortSignal): Promise<readonly OpenDesignPlugin[]> {
+			const response = await client.plugins({ signal });
 			return response.plugins.map(toPlugin);
 		},
 
-		async clip(input: OpenDesignClipInput): Promise<void> {
+		async clip(input: OpenDesignClipInput, signal?: AbortSignal): Promise<void> {
 			await client.clip({
+				signal,
 				body: {
 					url: input.url,
 					title: input.title,
@@ -130,7 +173,6 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 					selectionHtml: input.selectionHtml,
 					screenshotPng: input.screenshotPng,
 					target: toClipTarget(input.target),
-					// Only a new project has an identity to pin: an existing target already names the project it lands in.
 					...(input.clientRequestId === undefined || input.target.kind !== "new"
 						? {}
 						: { clientRequestId: input.clientRequestId }),
@@ -138,11 +180,10 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 			});
 		},
 
-		async startRun(input: OpenDesignRunInput): Promise<OpenDesignRun> {
-			// The daemon's apply route persists nothing: it answers with an empty snapshot id. Naming the plugin on
-			// the run is what makes the daemon resolve and persist a real snapshot for it.
+		async startRun(input: OpenDesignRunInput, signal?: AbortSignal): Promise<OpenDesignRun> {
 			const pluginId = input.pluginId;
 			const response = await client.startRun({
+				signal,
 				body: {
 					projectId: input.projectId,
 					agentId: input.agentId,
@@ -150,7 +191,7 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 					skillId: input.skillId,
 					designSystemId: input.designSystemId,
 					sessionMode: "design",
-					clientRequestId: crypto.randomUUID(),
+					clientRequestId: input.clientRequestId ?? crypto.randomUUID(),
 					...(pluginId === undefined || pluginId === "" ? {} : { pluginId }),
 				},
 			});
@@ -159,31 +200,40 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 
 		run: readRun,
 
-		async cancelRun(runId: string): Promise<OpenDesignRun> {
-			const response = await client.cancelRun({ id: runId });
-			return response.run === undefined ? await readRun(runId) : toRun(response.run);
+		async cancelRun(runId: string, signal?: AbortSignal): Promise<OpenDesignRun> {
+			const response = await client.cancelRun({ id: runId, signal });
+			return response.run === undefined ? { id: runId, status: "canceled" } : toRun(response.run);
 		},
 
-		async *runEvents(runId: string, signal: AbortSignal): AsyncGenerator<OpenDesignRunEvent, void, undefined> {
-			yield* client.events(runId, signal);
+		async *runEvents(
+			runId: string,
+			signal: AbortSignal,
+			after?: string,
+		): AsyncGenerator<OpenDesignRunEvent, void, undefined> {
+			const response = await client.request("runEvents", {
+				id: runId,
+				signal,
+				...(after === undefined ? {} : { query: { after } }),
+			});
+			yield* readOpenDesignEvents(response);
 		},
 
-		async preview(projectId: string): Promise<OpenDesignPreview> {
-			const { file } = await client.previewUrl({ id: projectId });
+		async preview(projectId: string, signal?: AbortSignal): Promise<OpenDesignPreview> {
+			const { file } = await client.previewUrl({ id: projectId, signal });
 			if (typeof file !== "string" || file.trim() === "") {
 				throw new Error(`Open Design returned no preview file for project ${projectId}`);
 			}
 
 			if (HTML_FILE.test(file)) {
-				const scope = await client.createPreviewScope(projectId, file);
+				const scope = await client.createPreviewScope(projectId, file, signal);
 				return {
 					contentType: "text/html; charset=utf-8",
-					url: new URL(scope.url, baseUrl).toString(),
+					url: trustedOpenDesignPreviewUrl(scope.url, baseUrl),
 					expiresAt: scope.expiresAt,
 				};
 			}
 
-			const response = await client.filePreview({ id: projectId, name: file });
+			const response = await client.filePreview({ id: projectId, name: file, signal });
 			if (response.body === null) {
 				throw new Error(`Open Design returned an empty preview for project ${projectId}`);
 			}
@@ -210,8 +260,12 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 			return { contentType: blob.type || header?.trim() || "application/octet-stream", blob };
 		},
 
-		async exportProject(projectId: string, format: OpenDesignExportFormat): Promise<OpenDesignDownload> {
-			const response = await client.exportProject({ id: projectId, body: { format } });
+		async exportProject(
+			projectId: string,
+			format: OpenDesignExportFormat,
+			signal?: AbortSignal,
+		): Promise<OpenDesignDownload> {
+			const response = await client.exportProject({ id: projectId, signal, body: { format } });
 			if (response.body === null) {
 				throw new Error(`Open Design returned an empty ${format} export for project ${projectId}`);
 			}
@@ -223,18 +277,17 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 			return { blob, filename };
 		},
 
-		async applyPlugin(projectId: string, pluginId: string): Promise<void> {
-			// The route validates the plugin and its inputs; it stores nothing, so the answer is not a snapshot.
-			await client.applyPlugin({ id: pluginId, body: { inputs: {} } });
+		async applyPlugin(projectId: string, pluginId: string, signal?: AbortSignal): Promise<void> {
+			await client.applyPlugin({ id: pluginId, signal, body: { inputs: {} } });
 		},
 
-		async duplicateProject(projectId: string): Promise<OpenDesignProject> {
-			const response = await client.duplicateProject({ id: projectId });
+		async duplicateProject(projectId: string, signal?: AbortSignal): Promise<OpenDesignProject> {
+			const response = await client.duplicateProject({ id: projectId, signal });
 			return toProject(response.project);
 		},
 
-		async deleteProject(projectId: string): Promise<void> {
-			await client.deleteProject({ id: projectId });
+		async deleteProject(projectId: string, signal?: AbortSignal): Promise<void> {
+			await client.deleteProject({ id: projectId, signal });
 		},
 	};
 };
@@ -257,7 +310,7 @@ function toDesignSystem(system: DesignSystem): OpenDesignSystem {
 		name: system.title,
 		category: system.category,
 		summary: system.summary,
-		swatches: system.swatches ?? [],
+		swatches: isStringArray(system.swatches) ? system.swatches : [],
 	};
 }
 
@@ -279,7 +332,7 @@ function toPlugin(plugin: Plugin): OpenDesignPlugin {
 		id: plugin.id,
 		name: plugin.title,
 		version: plugin.version,
-		description: plugin.manifest.description,
+		description: plugin.manifest?.description,
 	};
 }
 

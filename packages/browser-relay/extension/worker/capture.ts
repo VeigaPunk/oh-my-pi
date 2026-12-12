@@ -48,10 +48,12 @@ async function captureCropped(windowId: number, rect: Rect, viewport: Size): Pro
 		// Image pixels per CSS pixel; the device pixel ratio and zoom are both in it.
 		const scaleX = bitmap.width / viewport.width;
 		const scaleY = bitmap.height / viewport.height;
-		const left = Math.max(0, Math.round(rect.x * scaleX));
-		const top = Math.max(0, Math.round(rect.y * scaleY));
-		const width = Math.max(1, Math.min(bitmap.width - left, Math.round(rect.width * scaleX)));
-		const height = Math.max(1, Math.min(bitmap.height - top, Math.round(rect.height * scaleY)));
+		const left = Math.max(0, Math.min(bitmap.width - 1, Math.floor(rect.x * scaleX)));
+		const top = Math.max(0, Math.min(bitmap.height - 1, Math.floor(rect.y * scaleY)));
+		const right = Math.max(left + 1, Math.min(bitmap.width, Math.ceil((rect.x + rect.width) * scaleX)));
+		const bottom = Math.max(top + 1, Math.min(bitmap.height, Math.ceil((rect.y + rect.height) * scaleY)));
+		const width = right - left;
+		const height = bottom - top;
 		const canvas = new OffscreenCanvas(width, height);
 		const context = canvas.getContext("2d");
 		if (!context) throw new Error("no 2d canvas in the service worker");
@@ -77,7 +79,7 @@ async function capturePicked(windowId: number, pick: PickResult | null): Promise
 /** The tab as it is now, activated when it is not: Chrome captures only the active tab of a window. */
 async function activeTab(tabId: number): Promise<chrome.tabs.Tab> {
 	const tab = await chrome.tabs.get(tabId);
-	if (!tab.active) await chrome.tabs.update(tabId, { active: true });
+	if (!tab.active) return (await chrome.tabs.update(tabId, { active: true })) ?? (await chrome.tabs.get(tabId));
 	return tab;
 }
 
@@ -96,10 +98,16 @@ async function withOverlayHidden<T>(tabId: number, capture: () => Promise<T>): P
 }
 
 /** Capture `tabId`'s viewport, or the region or element the user picks in it; null when the pick is cancelled. */
-export async function captureTab(tabId: number, mode: "viewport" | "region" | "element"): Promise<Capture | null> {
-	const tab = await activeTab(tabId);
+export async function captureTab(
+	tabId: number,
+	mode: "viewport" | "region" | "element",
+	pickId: string = crypto.randomUUID(),
+): Promise<Capture | null> {
+	await activeTab(tabId);
 	const pick =
-		mode === "viewport" ? null : await overlay<PickResult | null>(tabId, { omp: "overlay", op: "pick", mode });
+		mode === "viewport"
+			? null
+			: await overlay<PickResult | null>(tabId, { omp: "overlay", op: "pick", mode, pickId });
 	if (mode !== "viewport" && !pick) return null;
 	// The pick takes as long as the user takes; the tab must be the active one at the moment of the capture.
 	const current = await activeTab(tabId);
@@ -107,7 +115,7 @@ export async function captureTab(tabId: number, mode: "viewport" | "region" | "e
 	return {
 		...png,
 		tabId,
-		url: tab.url ?? tab.pendingUrl ?? "",
+		url: current.url ?? current.pendingUrl ?? "",
 		...(pick?.kind === "element" ? { caption: pick.descriptor } : {}),
 	};
 }
@@ -119,39 +127,78 @@ export async function captureTab(tabId: number, mode: "viewport" | "region" | "e
 export async function clipTab(
 	tabId: number,
 	options: { selection: boolean; screenshot: boolean },
+	pickId: string = crypto.randomUUID(),
 ): Promise<PageClip | null> {
+	// Preflight before the user spends time picking, and retain Chrome's document identity across the pick.
+	const [before] = await chrome.scripting.executeScript({
+		target: { tabId, frameIds: [0] },
+		func: () => ({ url: location.href }),
+	});
 	const tab = await chrome.tabs.get(tabId);
-	// The picker needs the page on screen, and Chrome captures only a window's active tab.
 	if ((options.selection || options.screenshot) && !tab.active) await chrome.tabs.update(tabId, { active: true });
 	const pick = options.selection
-		? await overlay<PickResult | null>(tabId, { omp: "overlay", op: "pick", mode: "element", includeHtml: true })
+		? await overlay<PickResult | null>(tabId, {
+				omp: "overlay",
+				op: "pick",
+				mode: "element",
+				includeHtml: true,
+				pickId,
+			})
 		: null;
 	if (options.selection && !pick) return null;
+	if (pick?.kind === "element" && pick.html !== undefined && pick.html.length > 16 * 1024 * 1024)
+		throw new Error("Selected element HTML exceeds 16 MiB");
 	const [main] = await chrome.scripting.executeScript({
 		target: { tabId, frameIds: [0] },
-		// A detached copy: omp's own overlay host is not part of the page, and the live page is left untouched.
+		// Serialize the live DOM, then clean an inert document. No cloned custom element is upgraded or executed.
 		func: (hostTag: string) => {
-			const copy = document.documentElement.cloneNode(true) as HTMLElement;
-			for (const host of copy.querySelectorAll(hostTag)) host.remove();
-			return copy.outerHTML;
+			const source = document.documentElement.outerHTML;
+			if (source.length > 16 * 1024 * 1024) throw new Error("Page HTML exceeds 16 MiB");
+			const inert = new DOMParser().parseFromString(source, "text/html");
+			for (const host of inert.querySelectorAll(hostTag)) host.remove();
+			const doctypeName = document.doctype?.name;
+			const doctype = typeof doctypeName === "string" && doctypeName !== "" ? `<!DOCTYPE ${doctypeName}>` : "";
+			return {
+				html: `${doctype}${inert.documentElement.outerHTML}`,
+				url: location.href,
+				title: document.title,
+				viewport: { width: window.innerWidth, height: window.innerHeight },
+			};
 		},
 		args: [OVERLAY_HOST_TAG],
 	});
-	const html = main?.result;
-	if (typeof html !== "string") throw new Error(`Could not read the page HTML from tab ${tabId}`);
-	// Re-read the tab: the pick and the script run can take seconds, and the screenshot must show this tab's page.
-	const current = await chrome.tabs.get(tabId);
-	const png = options.screenshot
-		? await withOverlayHidden(tabId, async () => {
+	const page = main?.result;
+	if (typeof page?.html !== "string") throw new Error(`Could not read the page HTML from tab ${tabId}`);
+	const beforeUrl = before?.result?.url;
+	if (
+		(before?.documentId !== undefined && main?.documentId !== before.documentId) ||
+		(beforeUrl !== undefined && beforeUrl !== page.url)
+	) {
+		throw new Error("The page changed while it was being clipped; please retry");
+	}
+	const viewportChanged =
+		pick !== null &&
+		pick.kind !== "viewport" &&
+		(pick.viewport.width !== page.viewport.width || pick.viewport.height !== page.viewport.height);
+	let screenshotError: string | undefined;
+	let png: Png | null = null;
+	if (options.screenshot) {
+		try {
+			png = await withOverlayHidden(tabId, async () => {
 				const active = await activeTab(tabId);
-				return capturePicked(active.windowId, pick);
-			})
-		: null;
+				// Resizing or zooming invalidates the picked CSS rectangle; a full viewport is truthful and useful.
+				return capturePicked(active.windowId, viewportChanged ? null : pick);
+			});
+		} catch (error) {
+			screenshotError = error instanceof Error ? error.message : String(error);
+		}
+	}
 	return {
-		url: current.url ?? current.pendingUrl ?? "",
-		title: current.title ?? "",
-		html,
+		url: page.url,
+		title: page.title,
+		html: page.html,
 		...(pick?.kind === "element" && pick.html !== undefined ? { selectionHtml: pick.html } : {}),
 		...(png ? { screenshotPng: png.image.data } : {}),
+		...(screenshotError === undefined ? {} : { screenshotError }),
 	};
 }

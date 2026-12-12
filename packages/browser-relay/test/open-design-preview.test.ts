@@ -22,10 +22,9 @@ describe("previewRemintDelayMs", () => {
 		expect(previewRemintDelayMs(receivedAt + 5 * MINUTE, receivedAt)).toBe(4 * MINUTE);
 	});
 
-	it("floors a clock far ahead instead of minting in a loop", () => {
+	it("uses the known scope TTL when a lagging relay clock makes a fresh scope look expired", () => {
 		const receivedAt = 1_000_000;
-		// A clock more than a TTL ahead: the scope looks already dead. Thirty seconds is still far from a loop.
-		expect(previewRemintDelayMs(receivedAt - 10 * MINUTE, receivedAt)).toBe(30_000);
-		expect(previewRemintDelayMs(receivedAt, receivedAt)).toBe(30_000);
+		expect(previewRemintDelayMs(receivedAt - 10 * MINUTE, receivedAt)).toBe(PREVIEW_SCOPE_TTL_MS - MINUTE);
+		expect(previewRemintDelayMs(receivedAt, receivedAt)).toBe(PREVIEW_SCOPE_TTL_MS - MINUTE);
 	});
 });
