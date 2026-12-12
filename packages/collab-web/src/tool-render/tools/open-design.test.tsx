@@ -232,6 +232,60 @@ describe("open_design hostile details", () => {
 		expect(html).toContain('<span class="tv-kv-key">files</span><span class="tv-kv-val">0</span>');
 	});
 
+	it("shows the producer's real total, not the capped list length, for a large project", () => {
+		const files = Array.from({ length: 50 }, (_, index) => ({
+			name: `page-${index}.html`,
+			kind: "html",
+			bytes: 1024,
+		}));
+		const html = render(
+			detailsResult({
+				kind: "project",
+				project: { id: "big", name: "Big" },
+				files,
+				fileCount: 120,
+				summary: "Big · running · 120 files",
+			}),
+		);
+		expect(html).toContain('<span class="tv-kv-key">files</span><span class="tv-kv-val">120</span>');
+		expect(html).toContain("Files · 120");
+		expect(html).toContain("show all 50 of 120 files");
+		expect(html).not.toContain("show all 50 files");
+		expect(html).not.toContain("Files · 50");
+	});
+
+	it("reads the real total from the project record when the details omit it", () => {
+		const files = Array.from({ length: 9 }, (_, index) => ({ name: `page-${index}.html` }));
+		const html = render(
+			detailsResult({ kind: "project", project: { id: "big", name: "Big", fileCount: 120 }, files }),
+		);
+		expect(html).toContain('<span class="tv-kv-key">files</span><span class="tv-kv-val">120</span>');
+		expect(html).toContain("Files · 120");
+		expect(html).toContain("show all 9 of 120 files");
+	});
+
+	it("keeps the embedded list length when no total is reported or the total is impossible", () => {
+		const files = Array.from({ length: 12 }, (_, index) => ({ name: `page-${index}.html` }));
+		for (const extra of [
+			{},
+			{ fileCount: 3 },
+			{ fileCount: 12.5 },
+			{ fileCount: "120" },
+			{ fileCount: Number.NaN },
+		]) {
+			const html = render(detailsResult({ kind: "project", project: { id: "p", name: "P" }, files, ...extra }));
+			expect(html).toContain('<span class="tv-kv-key">files</span><span class="tv-kv-val">12</span>');
+			expect(html).toContain("Files · 12");
+			expect(html).toContain("show all 12 files");
+		}
+	});
+
+	it("reports a host-only total when the producer ships no file rows at all", () => {
+		const html = render(detailsResult({ kind: "project", project: { id: "big", name: "Big" }, fileCount: 120 }));
+		expect(html).toContain('<span class="tv-kv-key">files</span><span class="tv-kv-val">120</span>');
+		expect(html).toContain("120 files; file names are available on the host.");
+	});
+
 	it("does not infer a successful deployment when status and URL are absent", () => {
 		const html = render(detailsResult({ kind: "deploy", projectId: "pending-project" }));
 		expect(html).toContain("<strong>pending-project</strong>");

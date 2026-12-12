@@ -187,6 +187,11 @@ function FileTable({ files, total }: { files: Record<string, unknown>[]; total: 
 		) : null;
 	}
 	const shown = expanded ? files : files.slice(0, 8);
+	// A host that knows the real total may list only part of it; never promise more rows than exist.
+	const expandLabel =
+		total !== null && total > files.length
+			? `show all ${files.length} of ${total} files`
+			: `show all ${files.length} files`;
 	return (
 		<div className="tv-od-section">
 			<div className="tv-od-section-title">Files · {total ?? files.length}</div>
@@ -209,7 +214,7 @@ function FileTable({ files, total }: { files: Record<string, unknown>[]; total: 
 			</div>
 			{files.length > 8 && (
 				<button type="button" className="tv-expand" onClick={() => setExpanded(value => !value)}>
-					{expanded ? "show fewer files" : `show all ${files.length} files`}
+					{expanded ? "show fewer files" : expandLabel}
 				</button>
 			)}
 		</div>
@@ -224,8 +229,15 @@ function ProjectBody({ details }: { details: Details }): ReactNode {
 	const status = statusText(project.status) ?? statusText(details.status);
 	const detailFiles = records(details.files);
 	const files = detailFiles.length > 0 ? detailFiles : records(project.files);
+	// The producer caps the embedded list and reports the real total in `fileCount`.
 	const embeddedFileCount = Array.isArray(details.files) || Array.isArray(project.files) ? files.length : null;
-	const fileCount = num(details.fileCount) ?? num(project.fileCount) ?? embeddedFileCount;
+	let fileCount = embeddedFileCount;
+	for (const raw of [details.fileCount, project.fileCount]) {
+		const reported = num(raw);
+		if (reported === null || !Number.isInteger(reported) || reported < files.length) continue;
+		fileCount = reported;
+		break;
+	}
 	return (
 		<>
 			<DetailSummary details={details} />
