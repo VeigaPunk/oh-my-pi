@@ -13,7 +13,7 @@
    - `packages/open-design/src/workspace.ts` / `catalog.ts` — DTOs as the pinned daemon (`nexu-io/open-design@5898d2fe`) sends them, with upstream citations.
    - `packages/open-design/src/router.ts` — the proxy the web surfaces (stats dashboard and browser relay) mount under `/api/open-design`; allowlisted routes plus preview-capability routes only, writes behind the host's auth.
    - `packages/open-design/src/exports.ts` / `clip.ts` — composed adapters for `exportProject` and `clip`/`extractBrand`.
-   - `packages/coding-agent/src/tools/open-design-details.ts` — narrows each daemon answer into `OpenDesignToolDetails` (counts, ids, preview URL, optional ≤64 KiB thumbnail).
+   - `packages/coding-agent/src/tools/open-design-details.ts` — narrows each daemon answer into `OpenDesignToolDetails` (counts, ids, preview URL, optional thumbnail whose complete data URL is ≤64 KiB).
    - `packages/coding-agent/src/tools/open-design-thumbnail.ts` — raster thumbnails for HTML/SVG/image previews via the isolated Chromium; never HTML/SVG or base64 HTML in details.
    - `packages/coding-agent/src/ui/tools/open-design.tsx` / `packages/coding-agent/src/ui/styles/tools/open-design.ts` — transcript presenter and look.
    - `docs/open-design.md` — setup, security model, surface matrix, and troubleshooting for the whole integration.
@@ -57,7 +57,7 @@
 Every result carries `details: OpenDesignToolDetails`, a tagged union by `kind`: `status`, `project`,
 `projectList`, `run`, `mediaTask`, `artifact`, `export`, `designSystem`, `designSystemList`, `skillList`, `pluginList`,
 `deploy`, `error`. Details hold ids, counts, an optional `previewUrl` relative to `/api/open-design`, and
-an optional ≤64 KiB `thumbnailDataUrl` when a raster preview could be produced, so transcripts and the HTML
+an optional `thumbnailDataUrl` whose complete data URL is ≤64 KiB when a raster preview could be produced, so transcripts and the HTML
 export viewer render without daemon access. Model-visible text stays a short summary: binary bodies, full
 HTML, and base64 never enter the transcript.
 

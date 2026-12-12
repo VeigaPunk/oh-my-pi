@@ -4,8 +4,9 @@
 
 ### Added
 
-- Collab guest sessions and static HTML exports now render read-only Open Design project/run/artifact/export/catalog/deploy/status/error cards with optional offline thumbnails and sandboxed inline previews. Sessions shared after secret redaction have tool details removed and show plain result text instead.
-- Inline artifact previews carry their Content-Security-Policy as a `<meta>` element inside the document's `<head>`; head-like text inside scripts, styles, textareas, comments and quoted attributes is ignored, and `<meta http-equiv="refresh">` pragmas are removed so previews cannot fetch remote resources or navigate the frame.
+- Collab guest sessions and static HTML exports now render read-only Open Design project/run/artifact/export/catalog/deploy/status/error cards with optional offline thumbnails and sandboxed inline previews. Thumbnail data URLs are capped at 64 KiB in total and accepted only when their raster signature matches the declared PNG, JPEG, WebP, or GIF type. Sessions shared after secret redaction have tool details removed and show plain result text instead.
+- Inline artifact previews run scripts in an opaque origin and block subresource requests. Their Content-Security-Policy is a `<meta>` in an explicit, parser-created `<head>` closed before authored markup; authored `http-equiv` metas, including refresh pragmas and additional CSPs, are removed.
+- Design-system palettes show every raw swatch value and support hex, named, and functional CSS colors such as `rgb()`, `hsl()`, and `oklch()`.
 - Project cards show the producer's real file total instead of the capped embedded list length, and the expand toggle states how many of the total files it can show.
 - Open Design media generation receipts and wait snapshots render offline: pending progress, completed file metadata, explicit stub/placeholder labels, and failure guidance from the classified `nextStep`.
 

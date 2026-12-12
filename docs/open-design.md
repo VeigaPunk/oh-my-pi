@@ -163,9 +163,10 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   `nosniff`, `no-store` and `Referrer-Policy: no-referrer`, and answer a bare `404` for an unknown, expired
   or malformed scope and for any path traversal. The stats mount still requires a loopback peer for these
   URLs. A leaked scope URL is a short-lived read of one local project: treat it like a signed link.
-- **Thumbnails are isolated.** When a result carries `thumbnailDataUrl`, it is a raster data URL of at most
-  64 KiB in one of `image/png`, `image/jpeg`, `image/webp` or `image/gif` — the formats the collab card
-  renders. HTML/SVG thumbnails are captured in a throwaway headless Chromium with JavaScript disabled,
+- **Thumbnails are isolated.** When a result carries `thumbnailDataUrl`, its **complete data URL** is at most
+  64 KiB and its type is one of `image/png`, `image/jpeg`, `image/webp` or `image/gif` — the formats the
+  collab card renders after checking that the decoded raster signature matches the declared type. HTML/SVG
+  thumbnails are captured in a throwaway headless Chromium with JavaScript disabled,
   network requests blocked, and a temporary profile; an AVIF/HEIC preview is transcoded to JPEG first and
   is never emitted as its own format. A missing browser, missing `ffmpeg`, timeout, or failure simply omits
   the thumbnail; it never fails the Open Design call and never downloads a browser.
