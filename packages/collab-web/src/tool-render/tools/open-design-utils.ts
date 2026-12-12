@@ -8,8 +8,11 @@
 import type { MediaFailureNextStep } from "@oh-my-pi/open-design/contract";
 import { isRecord } from "../util";
 
-/** Maximum decoded payload of an inline image preview: 64 KiB. */
+/** Maximum total length of an inline image data URL: 64 KiB. */
 export const MAX_IMAGE_DATA_URL_BYTES = 64 * 1024;
+
+/** Maximum authored HTML accepted by the inline artifact preview. */
+export const MAX_PREVIEW_HTML_CHARS = 64 * 1024;
 
 /** Default cap for {@link stringList}. */
 export const DEFAULT_STRING_LIST_LIMIT = 12;
@@ -48,66 +51,70 @@ export function safeExternalUrl(value: unknown): string | null {
 }
 
 const IMAGE_DATA_URL_RE = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]*={0,2})$/i;
-/** Longest base64 payload that can decode to {@link MAX_IMAGE_DATA_URL_BYTES} bytes. */
-const MAX_IMAGE_BASE64_CHARS = 4 * Math.ceil(MAX_IMAGE_DATA_URL_BYTES / 3);
+function hasImageSignature(mime: string, bytes: string): boolean {
+	const code = (index: number) => bytes.charCodeAt(index);
+	switch (mime.toLowerCase()) {
+		case "image/png":
+			return (
+				bytes.length >= 8 &&
+				code(0) === 0x89 &&
+				bytes.slice(1, 4) === "PNG" &&
+				code(4) === 0x0d &&
+				code(5) === 0x0a &&
+				code(6) === 0x1a &&
+				code(7) === 0x0a
+			);
+		case "image/jpeg":
+			return bytes.length >= 3 && code(0) === 0xff && code(1) === 0xd8 && code(2) === 0xff;
+		case "image/gif":
+			return bytes.startsWith("GIF87a") || bytes.startsWith("GIF89a");
+		case "image/webp":
+			return bytes.length >= 12 && bytes.startsWith("RIFF") && bytes.slice(8, 12) === "WEBP";
+		default:
+			return false;
+	}
+}
 
 /**
- * Accepts only an inline `data:image/(png|jpeg|webp|gif);base64,` payload —
- * exactly the raster types the host thumbnail producer emits — validates the
- * base64 alphabet/padding and the decoded size (≤ 64 KiB), and returns the
- * original string. SVG, AVIF and every other scheme or MIME are rejected;
- * nothing is fetched or decoded into image data.
+ * Accepts only a signature-checked `data:image/(png|jpeg|webp|gif);base64,`
+ * payload whose complete data URL is at most 64 KiB. Only the first sixteen
+ * base64 characters are decoded; length arithmetic handles the payload cap.
  */
 export function safeImageDataUrl(value: unknown): string | null {
-	if (typeof value !== "string") return null;
+	if (typeof value !== "string" || value.length > MAX_IMAGE_DATA_URL_BYTES) return null;
 	const match = IMAGE_DATA_URL_RE.exec(value);
 	if (match === null) return null;
 	const payload = match[2];
-	if (payload.length === 0 || payload.length > MAX_IMAGE_BASE64_CHARS) return null;
-	let decoded: string;
+	if (payload.length === 0 || payload.length % 4 === 1) return null;
+	const padding = payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0;
+	if (Math.floor((payload.length * 3) / 4) - padding <= 0) return null;
 	try {
-		decoded = atob(payload);
+		return hasImageSignature(match[1], atob(payload.slice(0, 16))) ? value : null;
 	} catch {
 		return null;
 	}
-	return decoded.length > 0 && decoded.length <= MAX_IMAGE_DATA_URL_BYTES ? value : null;
 }
 
-const BYTE_UNITS = ["KB", "MB", "GB", "TB", "PB"] as const;
+const BYTE_UNITS = ["KiB", "MiB", "GiB", "TiB", "PiB"] as const;
 
 /**
- * Human byte count in 1024-based units: `0 B`, `512 B`, `1.5 KB`, `2.3 MB`.
+ * Human byte count in 1024-based units: `0 B`, `512 B`, `1.5 KiB`, `2.3 MiB`.
  * Non-finite, negative and non-number inputs → null.
  */
 export function formatByteSize(value: unknown): string | null {
 	if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
-	if (value < 1024) return `${Math.round(value)} B`;
-	let scaled = value / 1024;
-	let unit = 0;
-	while (scaled >= 1024 && unit < BYTE_UNITS.length - 1) {
+	let scaled = value;
+	let unit = -1;
+	while (unit < BYTE_UNITS.length - 1) {
+		const rounded = scaled >= 10 || unit === -1 ? Math.round(scaled) : Number(scaled.toFixed(1));
+		if (rounded < 1024) return `${rounded} ${unit === -1 ? "B" : BYTE_UNITS[unit]}`;
 		scaled /= 1024;
 		unit += 1;
 	}
-	const text = scaled >= 10 ? `${Math.round(scaled)}` : scaled.toFixed(1).replace(/\.0$/, "");
-	return `${text} ${BYTE_UNITS[unit]}`;
+	return `${Math.round(scaled)} ${BYTE_UNITS[BYTE_UNITS.length - 1]}`;
 }
 
-const PREVIEW_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(PREVIEW_CSP)}">`;
-
-function escapeAttribute(value: string): string {
-	return value.replace(/[&"<>]/g, character => {
-		switch (character) {
-			case "&":
-				return "&amp;";
-			case '"':
-				return "&quot;";
-			case "<":
-				return "&lt;";
-			default:
-				return "&gt;";
-		}
-	});
-}
+const PREVIEW_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">`;
 
 function isWhitespace(character: string | undefined): boolean {
 	return character === " " || character === "\t" || character === "\n" || character === "\r" || character === "\f";
@@ -129,113 +136,62 @@ function findTagEnd(html: string, from: number): number {
 	return -1;
 }
 
-/** Index just past the tag name of a start/end tag starting at `from`. */
-function findTagNameEnd(html: string, from: number): number {
-	let index = from;
-	while (index < html.length && !isWhitespace(html[index]) && html[index] !== "/" && html[index] !== ">") index += 1;
-	return index;
-}
-
-/**
- * Elements whose content the HTML parser reads as raw text (or as an inert
- * comment when scripting is on, which a sandboxed preview always is): a
- * `<head>` or `<meta>` written inside one is text, never an element.
- */
-const RAW_TEXT_TAGS: Readonly<Record<string, true>> = {
-	script: true,
-	style: true,
-	textarea: true,
-	title: true,
-	xmp: true,
-	iframe: true,
-	noembed: true,
-	noframes: true,
-	noscript: true,
-	plaintext: true,
-};
-
-/** One markup token in document order; `name` is lowercased and empty for non-tags. */
-interface MarkupToken {
-	kind: "start" | "end" | "comment" | "declaration";
-	name: string;
+interface MetaToken {
 	start: number;
 	end: number;
 }
 
-/** Index just past the closing tag of a raw-text element, or the document end. */
-function rawTextEnd(html: string, name: string, from: number): number {
-	if (name === "plaintext") return html.length;
-	const closing = new RegExp(`</${name}(?=[\\s/>])`, "gi");
-	closing.lastIndex = from;
-	const match = closing.exec(html);
-	if (match === null) return html.length;
-	const end = findTagEnd(html, match.index + match[0].length);
-	return end === -1 ? html.length : end;
-}
-
 /**
- * Tokenize markup without a DOM: comments and declarations are skipped,
- * quoted attribute values are consumed with their tag, and raw-text elements
- * swallow their content. Only real tags become `start`/`end` tokens, so text
- * that merely looks like a tag can never be mistaken for one.
+ * Locate lexical meta start tags using the HTML comment and bogus-comment
+ * closing rules. Raw text is deliberately scanned too: removing an inert
+ * pragma-looking string is safer than trying to reproduce foreign-content
+ * and integration-point state with a second, subtly different HTML parser.
  */
-function scanMarkup(html: string): MarkupToken[] {
-	const tokens: MarkupToken[] = [];
+function scanMetaTags(html: string): MetaToken[] {
+	const tokens: MetaToken[] = [];
 	let index = 0;
 	while (index < html.length) {
 		const open = html.indexOf("<", index);
 		if (open === -1) break;
 		if (html.startsWith("<!--", open)) {
-			const close = html.indexOf("-->", open + 4);
-			const end = close === -1 ? html.length : close + 3;
-			tokens.push({ kind: "comment", name: "", start: open, end });
-			index = end;
+			if (html.startsWith("<!-->", open) || html.startsWith("<!--->", open)) {
+				index = html.indexOf(">", open + 4) + 1;
+				continue;
+			}
+			const close = /--!?>/g;
+			close.lastIndex = open + 4;
+			const match = close.exec(html);
+			index = match === null ? html.length : match.index + match[0].length;
 			continue;
 		}
 		const next = html[open + 1];
 		if (next === "!" || next === "?") {
-			const end = findTagEnd(html, open + 2);
-			if (end === -1) break;
-			tokens.push({ kind: "declaration", name: "", start: open, end });
-			index = end;
+			const close = html.indexOf(">", open + 2);
+			index = close === -1 ? html.length : close + 1;
 			continue;
 		}
-		const closing = next === "/";
-		const nameStart = open + (closing ? 2 : 1);
+		const nameStart = open + 1;
 		const first = html[nameStart];
 		if (first === undefined || !((first >= "a" && first <= "z") || (first >= "A" && first <= "Z"))) {
 			index = open + 1;
 			continue;
 		}
-		const nameEnd = findTagNameEnd(html, nameStart);
+		let nameEnd = nameStart;
+		while (nameEnd < html.length && !isWhitespace(html[nameEnd]) && html[nameEnd] !== "/" && html[nameEnd] !== ">") {
+			nameEnd += 1;
+		}
 		const end = findTagEnd(html, nameEnd);
 		if (end === -1) break;
-		const name = html.slice(nameStart, nameEnd).toLowerCase();
-		tokens.push({ kind: closing ? "end" : "start", name, start: open, end });
-		index = closing || RAW_TEXT_TAGS[name] !== true ? end : rawTextEnd(html, name, end);
+		if (html.slice(nameStart, nameEnd).toLowerCase() === "meta") tokens.push({ start: open, end });
+		index = end;
 	}
 	return tokens;
 }
 
-const NUMERIC_ENTITY_RE = /&#(x[0-9a-f]+|[0-9]+);/gi;
-
-/**
- * The parser decodes numeric character references in attribute values, so a
- * pragma can be spelled `&#114;efresh`. Only terminated references decode:
- * an unterminated one in an attribute value stays literal text.
- */
-function decodeNumericEntities(value: string): string {
-	return value.replace(NUMERIC_ENTITY_RE, (match, body: string) => {
-		const hex = body[1] === "x" || body[1] === "X";
-		const code = Number.parseInt(hex ? body.slice(2) : body, hex ? 16 : 10);
-		return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
-	});
-}
-
-/** Raw value of the first `name` attribute of one start tag, or null when absent. */
-function attributeValue(html: string, token: MarkupToken, name: string): string | null {
+/** True when the meta start tag has an `http-equiv` attribute, including a bare one. */
+function hasHttpEquiv(html: string, token: MetaToken): boolean {
 	const limit = token.end - 1;
-	let index = token.start + 1 + token.name.length;
+	let index = token.start + 5;
 	while (index < limit) {
 		if (isWhitespace(html[index]) || html[index] === "/") {
 			index += 1;
@@ -243,105 +199,51 @@ function attributeValue(html: string, token: MarkupToken, name: string): string 
 		}
 		const nameStart = index;
 		while (index < limit && !isWhitespace(html[index]) && html[index] !== "=" && html[index] !== "/") index += 1;
-		const attribute = html.slice(nameStart, index).toLowerCase();
+		if (html.slice(nameStart, index).toLowerCase() === "http-equiv") return true;
 		while (index < limit && isWhitespace(html[index])) index += 1;
-		let value: string | null = null;
-		if (html[index] === "=") {
-			index += 1;
-			while (index < limit && isWhitespace(html[index])) index += 1;
-			const quote = html[index];
-			if (quote === '"' || quote === "'") {
-				const close = html.indexOf(quote, index + 1);
-				const stop = close === -1 || close > limit ? limit : close;
-				value = html.slice(index + 1, stop);
-				index = stop < limit ? stop + 1 : limit;
-			} else {
-				const valueStart = index;
-				while (index < limit && !isWhitespace(html[index])) index += 1;
-				value = html.slice(valueStart, index);
-			}
+		if (html[index] !== "=") continue;
+		index += 1;
+		while (index < limit && isWhitespace(html[index])) index += 1;
+		const quote = html[index];
+		if (quote === '"' || quote === "'") {
+			const close = html.indexOf(quote, index + 1);
+			index = close === -1 || close > limit ? limit : close + 1;
+		} else {
+			while (index < limit && !isWhitespace(html[index])) index += 1;
 		}
-		if (attribute === name) return value;
 	}
-	return null;
+	return false;
 }
 
 /**
- * Remove every real `<meta http-equiv="refresh">` element. A refresh pragma
- * navigates the frame regardless of CSP, so the preview document must not
- * carry one; metas inside comments or raw text are inert text and are kept.
+ * Remove every meta with `http-equiv`, regardless of spelling or character
+ * references. srcDoc already has a Unicode string and an injected CSP, so no
+ * authored pragma (refresh, content-type, or a second CSP) is needed.
  */
-function stripRefreshPragmas(html: string): string {
-	const spans: [number, number][] = [];
-	for (const token of scanMarkup(html)) {
-		if (token.kind !== "start" || token.name !== "meta") continue;
-		const pragma = attributeValue(html, token, "http-equiv");
-		if (pragma !== null && decodeNumericEntities(pragma).trim().toLowerCase() === "refresh") {
-			spans.push([token.start, token.end]);
-		}
-	}
+function stripHttpEquivMetas(html: string): string {
+	const spans = scanMetaTags(html).filter(token => hasHttpEquiv(html, token));
 	if (spans.length === 0) return html;
-	let stripped = "";
+	const parts: string[] = [];
 	let cursor = 0;
-	for (const [start, end] of spans) {
-		stripped += html.slice(cursor, start);
+	for (const { start, end } of spans) {
+		parts.push(html.slice(cursor, start));
 		cursor = end;
 	}
-	return stripped + html.slice(cursor);
-}
-
-/** Where the CSP meta goes, and whether it needs its own `<head>` wrapper. */
-interface CspInsertion {
-	offset: number;
-	wrapper: boolean;
+	parts.push(html.slice(cursor));
+	return parts.join("");
 }
 
 /**
- * Pick an insertion point the HTML parser will put in the document's head: a
- * browser ignores a `<meta>` CSP delivered anywhere else, and everything after
- * the first body-opening token already belongs to the body. Only comments,
- * declarations, whitespace, `<html …>` and `<head …>` may precede it.
- */
-function cspInsertion(html: string): CspInsertion {
-	let doctypeEnd: number | null = null;
-	let htmlEnd: number | null = null;
-	let cursor = 0;
-	for (const token of scanMarkup(html)) {
-		// Character data between tokens opens the body: nothing later can be in the head.
-		if (html.slice(cursor, token.start).trim().length > 0) break;
-		cursor = token.end;
-		if (token.kind === "comment") continue;
-		if (token.kind === "declaration") {
-			if (doctypeEnd === null && /^<!doctype/i.test(html.slice(token.start, token.end))) doctypeEnd = token.end;
-			continue;
-		}
-		if (token.kind !== "start") break;
-		if (token.name === "head") return { offset: token.end, wrapper: false };
-		if (token.name === "html") {
-			htmlEnd ??= token.end;
-			continue;
-		}
-		break;
-	}
-	if (htmlEnd !== null) return { offset: htmlEnd, wrapper: true };
-	return { offset: doctypeEnd ?? 0, wrapper: false };
-}
-
-/**
- * Prefixes model-authored HTML with a restrictive CSP meta tag. The tag goes
- * right after a real `<head …>`, else into a new `<head>` inserted after a
- * real `<html …>`, else after the doctype, else before the fragment — never
- * into a script/style/textarea body, a quoted attribute value, a comment or an
- * already-open body, where a browser would ignore it. `<meta http-equiv="refresh">`
- * elements are dropped because a refresh pragma navigates regardless of CSP.
- * Nothing else in the authored markup is moved, rewritten or executed.
+ * Build a standards-mode document with the CSP in a parser-created head. The
+ * explicit head is closed before any authored markup, so malformed comments,
+ * foreign content, templates, body tags, and fake heads cannot move the policy.
+ * All authored `http-equiv` metas are removed, eliminating refresh navigation.
  */
 export function sandboxedPreviewDocument(value: unknown): string | null {
-	if (typeof value !== "string" || value.trim().length === 0) return null;
-	const document = stripRefreshPragmas(value);
-	const { offset, wrapper } = cspInsertion(document);
-	const meta = wrapper ? `<head>${PREVIEW_CSP_META}</head>` : PREVIEW_CSP_META;
-	return `${document.slice(0, offset)}${meta}${document.slice(offset)}`;
+	if (typeof value !== "string" || value.trim().length === 0 || value.length > MAX_PREVIEW_HTML_CHARS) {
+		return null;
+	}
+	return `<!doctype html><head>${PREVIEW_CSP_META}</head>${stripHttpEquivMetas(value)}`;
 }
 
 /**
@@ -427,23 +329,26 @@ export interface MediaNextStepView {
 const MEDIA_NEXT_STEP_VIEWS: Record<MediaFailureNextStep, { label: string; guidance: string }> = {
 	"revise-request": {
 		label: "Revise request",
-		guidance: "Adjust the prompt or references, then submit a new generation.",
+		guidance: "Revise the prompt or references, then submit a new generation.",
 	},
-	"switch-model": { label: "Switch model", guidance: "Choose a different model for this request." },
+	"switch-model": { label: "Switch model", guidance: "Choose another model, then submit a new generation." },
 	"open-settings": {
 		label: "Open settings",
-		guidance: "Review the media provider settings in Open Design.",
+		guidance: "Open the media provider settings, then submit a new generation.",
 	},
-	"sign-in": { label: "Sign in", guidance: "Sign in to the media provider, then try again." },
-	"add-credit": { label: "Add credit", guidance: "Add provider credit before trying again." },
+	"sign-in": { label: "Sign in", guidance: "Sign in to the media provider, then submit a new generation." },
+	"add-credit": { label: "Add credit", guidance: "Add credit to the provider account, then submit a new generation." },
 	"confirm-paid-resubmission": {
 		label: "Confirm paid resubmission",
-		guidance: "Resubmitting may incur provider charges; confirm before retrying.",
+		guidance: "Confirm the paid resubmission in Open Design; this dashboard never retries.",
 	},
-	"retry-later": { label: "Retry later", guidance: "The provider is temporarily unavailable; retry later." },
-	"update-app": { label: "Update app", guidance: "Update Open Design to a version that supports this request." },
-	unsupported: { label: "Unsupported", guidance: "This request is not supported by the selected model." },
-	"contact-support": { label: "Contact support", guidance: "Contact Open Design support with the task details." },
+	"retry-later": { label: "Retry later", guidance: "The provider is busy; submit a new generation later." },
+	"update-app": {
+		label: "Update app",
+		guidance: "Update Open Design until it supports this request, then try again.",
+	},
+	unsupported: { label: "Unsupported", guidance: "The provider does not support this model or request." },
+	"contact-support": { label: "Contact support", guidance: "Contact the media provider's support." },
 };
 
 /** Classify a failure's `error.nextStep` code into display text; unknown codes → null. */

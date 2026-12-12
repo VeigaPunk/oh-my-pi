@@ -5,7 +5,12 @@ import { createContext, runInContext, runInNewContext } from "node:vm";
 import { HTMLElement, parseHTML } from "@oh-my-pi/pi-utils/dom";
 import { Marked } from "@oh-my-pi/pi-utils/marked";
 import { TempDir } from "@oh-my-pi/pi-utils/temp";
-import { buildExportViewer, type ExportViewerMetadata } from "../scripts/build-export-viewer";
+import {
+	buildExportViewer,
+	parseBuildExportViewerArgs,
+	resolveExportViewerPaths,
+	type ExportViewerMetadata,
+} from "../scripts/build-export-viewer";
 import { assistant, message, TIMESTAMP } from "./helpers/Ucollabweb1";
 
 const temp = TempDir.createSync("omp-export-viewer-build-");
@@ -28,6 +33,24 @@ beforeAll(async () => {
 	source = new TextDecoder().decode(bytes);
 });
 afterAll(() => temp[Symbol.dispose]());
+
+it("keeps the canonical manifest beside the exports that import it", () => {
+	const agentDir = path.resolve(import.meta.dir, "../../coding-agent");
+	const assetsDir = path.join(agentDir, "export-assets");
+	const manifest = path.join(agentDir, "src/export/html/viewer.generated.json");
+	expect(resolveExportViewerPaths().metadataPath).toBe(manifest);
+	expect(resolveExportViewerPaths(assetsDir).metadataPath).toBe(manifest);
+	expect(resolveExportViewerPaths(path.relative(process.cwd(), assetsDir)).metadataPath).toBe(manifest);
+	expect(resolveExportViewerPaths(outDir).metadataPath).toBe(path.join(outDir, "viewer.generated.json"));
+});
+
+it("rejects malformed out-dir arguments before writing", () => {
+	expect(parseBuildExportViewerArgs([])).toBeUndefined();
+	expect(parseBuildExportViewerArgs(["--out-dir", outDir])).toBe(outDir);
+	for (const args of [["--out-dir"], ["--out-dir", "--whatever"], ["--whatever"], [outDir]]) {
+		expect(() => parseBuildExportViewerArgs(args)).toThrow("Usage:");
+	}
+});
 
 it("pins the exact uploaded bytes and removes only obsolete content-addressed files", async () => {
 	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -153,6 +176,42 @@ it("shares Markdown and highlighting with real tool cards without leaking math i
 		expect(document.querySelector("omp-tool-view .tr-md math")).not.toBeNull();
 		expect(document.querySelector("omp-tool-view .shared-highlight")?.textContent).toBe(code);
 		expect(new Marked().parse(tex, { async: false })).toBe(`<p>${tex}</p>\n`);
+	} finally {
+		runInContext("tool.remove(); tool.disconnectedCallback();", context);
+		flush();
+	}
+
+	context.toolPayload = JSON.stringify({
+		name: "open_design",
+		args: { action: "filePreview" },
+		defaultOpen: true,
+		result: {
+			content: [],
+			details: {
+				kind: "artifact",
+				id: "p/index.html",
+				name: "index.html",
+				content: '<meta http-equiv=refresh content="0;url=https://evil.test/"><p>Exported</p>',
+			},
+		},
+	});
+	runInContext(
+		`
+		tool.setAttribute("payload", toolPayload);
+		document.body.appendChild(tool);
+		tool.connectedCallback();
+	`,
+		context,
+	);
+	try {
+		flush();
+		runInContext('document.querySelector("omp-tool-view .tv-od-preview-toggle").click()', context);
+		flush();
+		const iframe = document.querySelector("omp-tool-view iframe");
+		expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
+		expect(iframe?.getAttribute("sandbox")).not.toContain("allow-same-origin");
+		expect(iframe?.getAttribute("srcdoc")).toContain("default-src 'none'");
+		expect(iframe?.getAttribute("srcdoc")).not.toContain("evil.test");
 	} finally {
 		runInContext("tool.remove(); tool.disconnectedCallback();", context);
 		flush();

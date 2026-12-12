@@ -575,6 +575,8 @@
 .tv-od-thumbnail {
 	display: block;
 	width: min(420px, 100%);
+	height: auto;
+	aspect-ratio: 16 / 9;
 	max-height: 240px;
 	object-fit: contain;
 	object-position: left center;
@@ -598,13 +600,19 @@
 .tv-od-preview-toggle:focus-visible {
 	outline: 2px solid var(--tv-ring);
 	outline-offset: 2px;
-	border-radius: 2px;
 }
 
 .tv-od-host-only {
 	font-size: 10.5px;
 	line-height: 1.45;
 	color: var(--tv-faint);
+	overflow-wrap: anywhere;
+}
+
+.tv-od-hint {
+	font-size: 11.5px;
+	line-height: 1.45;
+	color: var(--tv-muted);
 	overflow-wrap: anywhere;
 }
 
@@ -630,17 +638,6 @@
 	overflow: hidden;
 }
 
-.tv-od-file-row {
-	display: flex;
-	align-items: baseline;
-	gap: 10px;
-	padding: 4px 7px;
-}
-
-.tv-od-file-row + .tv-od-file-row {
-	border-top: 1px solid var(--tv-border);
-}
-
 .tv-od-file-name {
 	min-width: 0;
 	overflow: hidden;
@@ -650,8 +647,7 @@
 }
 
 .tv-od-file-meta {
-	flex: none;
-	margin-left: auto;
+	width: 34%;
 	font-size: 10px;
 	color: var(--tv-faint);
 }
@@ -725,11 +721,25 @@
 .tv-od-swatches {
 	display: inline-flex;
 	align-items: center;
+	flex-wrap: wrap;
+	gap: 4px 8px;
+}
+
+.tv-od-swatch-item {
+	display: inline-flex;
+	align-items: center;
 	gap: 4px;
+}
+
+.tv-od-swatch-value {
+	font-size: 10px;
+	color: var(--tv-muted);
+	overflow-wrap: anywhere;
 }
 
 .tv-od-swatch {
 	display: inline-block;
+	flex: none;
 	width: 18px;
 	height: 18px;
 	border: 1px solid var(--tv-border);
@@ -752,7 +762,6 @@
 .tv-od-data-table {
 	width: 100%;
 	border-collapse: collapse;
-	table-layout: fixed;
 	text-align: left;
 	font-size: 10.5px;
 }
@@ -794,10 +803,11 @@
 }
 
 .tv-od-description {
-	display: block;
+	display: -webkit-box;
 	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	white-space: normal;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
 }
 
 @media (max-width: 640px) {
@@ -888,7 +898,8 @@
 		animation: tv-pulse 1.4s ease-in-out infinite;
 	}
 
-	.tv-chev {
+	.tv-chev,
+	.tv-od-progress > span {
 		transition: none;
 	}
 

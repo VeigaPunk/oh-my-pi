@@ -1,4 +1,5 @@
 /** Open Design tool-result gallery captured from the local v0.27.4 reference daemon. */
+import type { Plugin } from "@oh-my-pi/open-design/catalog";
 import type { OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
 import type { SessionEntry, ToolCallContent } from "@oh-my-pi/pi-wire";
 
@@ -12,17 +13,17 @@ const INLINE_ARTIFACT = `<!doctype html>
 	:root { color-scheme: light; font-family: Inter, system-ui, sans-serif; }
 	body { margin: 0; background: #f6f6f1; color: #222; }
 	main { max-width: 520px; margin: 36px auto; padding: 28px; background: white; border-radius: 16px; }
-	.eyebrow { color: #ff385c; font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+	.eyebrow { color: #c62a4a; font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
 	h1 { margin: 8px 0; font-size: 30px; }
 	p { color: #606060; line-height: 1.6; }
-	button { padding: 10px 16px; border: 0; border-radius: 8px; background: #ff385c; color: white; cursor: pointer; }
+	button { padding: 10px 16px; border: 0; border-radius: 8px; background: #c62a4a; color: white; cursor: pointer; }
 </style>
 </head>
 <body>
 <main>
 	<span class="eyebrow">Open Design</span>
 	<h1>Local-first, shared safely.</h1>
-	<p>This inline artifact is rendered from the captured tool result. Its sandbox blocks network access and origin access.</p>
+	<p>This inline artifact is rendered from the captured tool result. Its sandbox isolates the origin and blocks subresource requests.</p>
 	<button id="preview-action" type="button">Test isolated script</button>
 	<p id="preview-status" aria-live="polite"></p>
 </main>
@@ -68,7 +69,7 @@ const CALLS: FixtureCall[] = [
 				name: "OMP Collab Fixture",
 				skillId: null,
 				designSystemId: "airbnb",
-				metadata: { kind: "prototype", skipDiscoveryBrief: true },
+				status: { value: "running" },
 				createdAt: 1_797_027_766_477,
 				updatedAt: 1_797_027_766_477,
 				lastUserQueryAt: null,
@@ -79,9 +80,10 @@ const CALLS: FixtureCall[] = [
 				{ name: "assets/hero.png", kind: "image", bytes: 184_320 },
 				{ name: "DESIGN.md", kind: "markdown", bytes: 7_168 },
 			],
-			previewUrl: "https://preview.open-design.test/omp-collab-fixture",
+			fileCount: 4,
+			previewUrl: "/projects/omp-collab-fixture/files/index.html/preview",
 			thumbnailDataUrl: THUMBNAIL,
-			summary: "Project captured from POST /api/projects on the reference daemon.",
+			summary: "Project detail captured from GET /api/projects/:id on the reference daemon.",
 		},
 	},
 	{
@@ -147,6 +149,61 @@ const CALLS: FixtureCall[] = [
 				"preview_refresh · waiting for final layout",
 			],
 			summary: "Generation is running with two artifacts written.",
+		},
+	},
+	{
+		id: "media-receipt",
+		action: "generateMedia",
+		intent: "Submitting an isolated media generation",
+		details: {
+			kind: "mediaTask",
+			projectId: "omp-collab-fixture",
+			task: { taskId: "task_gallery_receipt", status: "queued", startedAt: 1_797_027_840_000 },
+			summary: "Media submission accepted; no output file exists yet.",
+		},
+	},
+	{
+		id: "media-running",
+		action: "waitMediaTask",
+		intent: "Waiting for media generation progress",
+		details: {
+			kind: "mediaTask",
+			// The current producer puts the wait task id here; the card must not label it as a project.
+			projectId: "task_gallery_running",
+			task: {
+				taskId: "task_gallery_running",
+				status: "running",
+				startedAt: 1_797_027_840_000,
+				endedAt: null,
+				progress: ["Provider accepted the job", "Rendering the first frame"],
+				nextSince: 2,
+			},
+			summary: "Media task is still running.",
+		},
+	},
+	{
+		id: "media-failed",
+		action: "waitMediaTask",
+		intent: "Inspecting a failed media generation",
+		details: {
+			kind: "mediaTask",
+			task: {
+				taskId: "task_gallery_failed",
+				status: "failed",
+				startedAt: 1_797_027_840_000,
+				endedAt: 1_797_027_850_000,
+				progress: ["Provider rejected the prompt"],
+				nextSince: 1,
+				file: null,
+				error: {
+					message: "The provider rejected the prompt for content policy.",
+					code: "content_policy",
+					status: 400,
+					retryable: false,
+					nextStep: "revise-request",
+				},
+			},
+			summary: "Media task failed with a classified next step.",
 		},
 	},
 	{
@@ -317,13 +374,9 @@ const CALLS: FixtureCall[] = [
 					title: "3D Animated Boy Building Lego",
 					version: "0.1.0",
 					trust: "bundled",
-					marketplaceTrust: "official",
 					sourceKind: "bundled",
-					source:
-						"/fast/scratch/opendesign/open-design/plugins/_official/video-templates/3d-animated-boy-building-lego",
+					source: "3d-animated-boy-building-lego",
 					capabilitiesGranted: ["prompt:inject"],
-					fsPath:
-						"/fast/scratch/opendesign/open-design/plugins/_official/video-templates/3d-animated-boy-building-lego",
 					installedAt: 1_797_027_391_933,
 					updatedAt: 1_797_027_391_933,
 					manifest: {
@@ -338,11 +391,9 @@ const CALLS: FixtureCall[] = [
 					title: "Airbnb",
 					version: "0.1.0",
 					trust: "bundled",
-					marketplaceTrust: "official",
 					sourceKind: "bundled",
-					source: "/fast/scratch/opendesign/open-design/plugins/_official/design-systems/airbnb",
+					source: "airbnb",
 					capabilitiesGranted: ["prompt:inject"],
-					fsPath: "/fast/scratch/opendesign/open-design/plugins/_official/design-systems/airbnb",
 					installedAt: 1_797_027_391_933,
 					updatedAt: 1_797_027_391_933,
 					manifest: {
@@ -356,11 +407,9 @@ const CALLS: FixtureCall[] = [
 					title: "Agentic",
 					version: "0.1.0",
 					trust: "bundled",
-					marketplaceTrust: "official",
 					sourceKind: "bundled",
-					source: "/fast/scratch/opendesign/open-design/plugins/_official/design-systems/agentic",
+					source: "agentic",
 					capabilitiesGranted: ["prompt:inject"],
-					fsPath: "/fast/scratch/opendesign/open-design/plugins/_official/design-systems/agentic",
 					installedAt: 1_797_027_391_933,
 					updatedAt: 1_797_027_391_933,
 					manifest: {
@@ -370,7 +419,7 @@ const CALLS: FixtureCall[] = [
 							"Conversational AI-first interface with minimal controls, clear outcomes, and delegated task flows.",
 					},
 				},
-			],
+			] satisfies Omit<Plugin, "fsPath" | "marketplaceTrust">[] as unknown as Plugin[],
 			summary: "Three of the 478 plugins reported by the reference daemon.",
 		},
 	},
@@ -399,7 +448,7 @@ const CALLS: FixtureCall[] = [
 	},
 ];
 
-/** Append one user turn with all twelve Open Design details variants and their results. */
+/** Append one user turn with every Open Design details kind and representative media task states. */
 export function makeOpenDesignFixtureEntries(parentId: string, timestampMs: number, modelId: string): SessionEntry[] {
 	const userId = "e15-open-design-request";
 	const callEntryId = "e16-open-design-gallery";
@@ -407,7 +456,7 @@ export function makeOpenDesignFixtureEntries(parentId: string, timestampMs: numb
 		type: "toolCall",
 		id: `open-design-${call.id}`,
 		name: "open_design",
-		arguments: { action: call.action },
+		arguments: { action: call.action, i: call.intent },
 		intent: call.intent,
 	}));
 	const entries: SessionEntry[] = [
@@ -464,7 +513,10 @@ export function makeOpenDesignFixtureEntries(parentId: string, timestampMs: numb
 				toolName: "open_design",
 				content: [{ type: "text", text: call.details.summary ?? "Open Design result" }],
 				details: call.details,
-				isError: call.details.kind === "error",
+				isError:
+					call.details.kind === "error" ||
+					(call.details.kind === "mediaTask" &&
+						(call.details.task.status === "failed" || call.details.task.status === "interrupted")),
 				timestamp: timestampMs + 2_000 + index * 100,
 			},
 		});
