@@ -1,5 +1,8 @@
 import * as stats from "@oh-my-pi/omp-stats";
+import { getDotenvProjectDir } from "@oh-my-pi/pi-utils/dotenv-pin";
+import { Settings } from "../../config/settings";
 import { openTernPage } from "../../tools/browser/tern/user-page";
+import { resolveOpenDesignConnection } from "../../tools/open-design-config";
 import * as openUtils from "../../utils/open";
 
 export const DEFAULT_STATS_DASHBOARD_PORT = 3847;
@@ -84,7 +87,13 @@ export async function launchStatsDashboard(
 	let requestedAddressIgnored = false;
 
 	if (!activeStatsServer) {
-		activeStatsServer = await stats.startServer(args.port, args.host, { judge });
+		const cwd = getDotenvProjectDir();
+		const openDesign = resolveOpenDesignConnection(await Settings.loadReadOnly({ cwd }), { cwd });
+		activeStatsServer = await stats.startServer(args.port, args.host, {
+			judge,
+			openDesignDaemonUrl: openDesign.daemonUrl,
+			openDesignToken: openDesign.token,
+		});
 	} else {
 		requestedAddressIgnored = args.port !== activeStatsServer.port || args.host !== activeStatsServer.hostname;
 		// Resolves to the live in-process server; only re-registers the judge.

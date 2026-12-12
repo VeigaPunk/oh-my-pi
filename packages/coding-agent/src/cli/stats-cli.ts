@@ -8,6 +8,7 @@ import { Settings } from "../config/settings";
 import { formatKeyHint } from "../ui/keys/hints";
 import { truncateToWidth } from "../utils/text-width";
 import { postmortem } from "@oh-my-pi/pi-utils";
+import { getDotenvProjectDir } from "@oh-my-pi/pi-utils/dotenv-pin";
 import chalk from "@oh-my-pi/pi-utils/chalk";
 import { openStandaloneJudge } from "../judgment/standalone";
 import { openTernPage } from "../tools/browser/tern/user-page";
@@ -111,7 +112,9 @@ export async function runStatsCommand(cmd: StatsCommandArgs): Promise<void> {
 	const cwd = process.cwd();
 	// The daemon URL and token come from the operator's layers, then a launch-shell variable; a project `.env`
 	// is never consulted, so a checkout cannot point the dashboard at its own daemon or feed it a token.
-	const openDesign = resolveOpenDesignConnection(await Settings.loadReadOnly({ cwd }), { cwd });
+	const openDesign = resolveOpenDesignConnection(await Settings.loadReadOnly({ cwd }), {
+		cwd: getDotenvProjectDir(),
+	});
 	const { hostname, port, reused } = await startServer(cmd.port, cmd.host, {
 		judge: async () => (await openStandaloneJudge(cwd, "stats_frustration")).judge,
 		openDesignDaemonUrl: openDesign.daemonUrl,

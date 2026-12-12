@@ -1,7 +1,14 @@
 #!/usr/bin/env bun
 
 import { parseArgs } from "node:util";
-import { formatDuration, formatNumber, formatPercent, normalizePremiumRequests } from "@oh-my-pi/pi-utils";
+import {
+	filterChildShellEnv,
+	formatDuration,
+	formatNumber,
+	formatPercent,
+	normalizePremiumRequests,
+} from "@oh-my-pi/pi-utils";
+import { getDotenvProjectDir } from "@oh-my-pi/pi-utils/dotenv-pin";
 import chalk from "@oh-my-pi/pi-utils/chalk";
 import { formatErrorRate } from "./client/data/formatters";
 import { getDashboardStats, getTotalMessageCount, syncAllSessions } from "./aggregator";
@@ -141,6 +148,29 @@ export function parseStandaloneStatsArgs(args: string[]): StandaloneStatsArgs {
 	};
 }
 
+/** Resolve launch-shell Open Design settings for standalone `omp-stats`, excluding project dotenv values. */
+export function resolveStandaloneOpenDesignConnection(
+	env: Record<string, string | undefined> = process.env,
+	cwd: string = getDotenvProjectDir(),
+): { daemonUrl?: string; token?: string } {
+	const trusted = filterChildShellEnv(env, cwd);
+	const daemonUrl = trusted.OD_DAEMON_URL?.trim();
+	const token = trusted.OD_API_TOKEN?.trim();
+	return { ...(daemonUrl ? { daemonUrl } : {}), ...(token ? { token } : {}) };
+}
+
+/** Start the standalone dashboard with an explicitly resolved launch-shell connection. */
+export async function startStandaloneStatsDashboard(
+	values: Pick<StandaloneStatsArgs, "port" | "host">,
+	env: Record<string, string | undefined> = process.env,
+) {
+	const openDesign = resolveStandaloneOpenDesignConnection(env);
+	return startServer(values.port, values.host, {
+		openDesignDaemonUrl: openDesign.daemonUrl,
+		openDesignToken: openDesign.token,
+	});
+}
+
 /**
  * Main CLI entry point.
  */
@@ -173,7 +203,7 @@ Examples:
 	try {
 		if (!values.json && !values.sync) {
 			// The dashboard ingests sessions in the background and streams progress to the page.
-			const { port: actualPort } = await startServer(values.port, values.host);
+			const { port: actualPort } = await startStandaloneStatsDashboard(values);
 			console.log(`Dashboard available at: ${formatStatsDashboardUrl(values.host, actualPort)}`);
 			console.log("Press Ctrl+C to stop\n");
 			process.on("SIGINT", () => {

@@ -20,9 +20,15 @@ beforeAll(async () => {
 	daemon = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
-		fetch: () => new Response("upstream stub", { status: 404 }),
+		fetch: req =>
+			req.headers.get("authorization") === "Bearer security-daemon-token"
+				? new Response("upstream stub", { status: 200 })
+				: new Response("missing daemon token", { status: 401 }),
 	});
-	server = await startServer(0, undefined, { openDesignDaemonUrl: `http://127.0.0.1:${daemon.port}` });
+	server = await startServer(0, undefined, {
+		openDesignDaemonUrl: `http://127.0.0.1:${daemon.port}`,
+		openDesignToken: "security-daemon-token",
+	});
 	base = `http://127.0.0.1:${server.port}`;
 	origin = base;
 });
@@ -104,15 +110,17 @@ describe("Open Design session token", () => {
 		const forged = await write({ origin, [ACTION_HEADER]: "1" });
 		await forged.body?.cancel();
 		expect(forged.status).toBe(403);
+		expect(forged.headers.get("X-Omp-OpenDesign-Token-Stale")).toBe("1");
 
 		const wrongToken = await write({ origin, [ACTION_HEADER]: "1", [TOKEN_HEADER]: "x".repeat(43) });
 		await wrongToken.body?.cancel();
 		expect(wrongToken.status).toBe(403);
+		expect(wrongToken.headers.get("X-Omp-OpenDesign-Token-Stale")).toBe("1");
 
-		// All three headers pass the access rule; the stub daemon's 404 is the only failure left.
+		// The marker status proves the configured daemon, not the default loopback daemon, received the write.
 		const admitted = await write({ origin, [ACTION_HEADER]: "1", [TOKEN_HEADER]: token });
-		await admitted.body?.cancel();
-		expect(admitted.status).not.toBe(403);
+		expect(admitted.status).toBe(200);
+		expect(await admitted.text()).toBe("upstream stub");
 	});
 
 	it("requires the session token to mint a preview scope", async () => {
@@ -127,6 +135,7 @@ describe("Open Design session token", () => {
 		const denied = await mint({ origin, [ACTION_HEADER]: "1" });
 		await denied.body?.cancel();
 		expect(denied.status).toBe(403);
+		expect(denied.headers.get("X-Omp-OpenDesign-Token-Stale")).toBe("1");
 
 		const admitted = await mint({ origin, [ACTION_HEADER]: "1", [TOKEN_HEADER]: token });
 		expect(admitted.status).toBe(200);
@@ -144,8 +153,8 @@ describe("Open Design preview scope access", () => {
 
 		// A sandboxed iframe sends nothing but the scope itself.
 		const admitted = await fetch(`${base}${path}`);
-		expect(admitted.status).not.toBe(403);
-		expect(admitted.status).toBe(404); // the stub daemon has no file; the access rule let it through
+		expect(admitted.status).toBe(200); // the configured stub daemon received the scoped raw-file request
+		expect(await admitted.text()).toBe("upstream stub");
 
 		for (const headers of [
 			{ Host: `box.tail1234.ts.net:${port()}` },
@@ -158,11 +167,15 @@ describe("Open Design preview scope access", () => {
 		}
 	});
 
-	it("keeps refusing a normal Open Design read with a foreign Origin", async () => {
-		const response = await fetch(`${base}/api/open-design/projects`, {
-			headers: { origin: "http://evil.example" },
-		});
-		await response.body?.cancel();
-		expect(response.status).toBe(403);
+	it("keeps refusing a normal Open Design read with a foreign Origin or cross-site fetch metadata", async () => {
+		for (const headers of [
+			{ origin: "http://evil.example" },
+			{ origin: "null" },
+			{ "Sec-Fetch-Site": "cross-site" },
+		]) {
+			const response = await fetch(`${base}/api/open-design/projects`, { headers });
+			await response.body?.cancel();
+			expect(response.status).toBe(403);
+		}
 	});
 });
