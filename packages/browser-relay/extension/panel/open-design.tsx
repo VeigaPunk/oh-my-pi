@@ -68,7 +68,8 @@ const RUN_RECONNECT_DELAY_MS = 1_000;
 const DAEMON_STATUS_POLL_MS = 60_000;
 const TERMINAL_RUNS: Readonly<Record<string, true>> = { succeeded: true, failed: true, canceled: true };
 /** Only plain CSS colors reach a swatch's `background`; names, functions and hex are enough. */
-const COLOR = /^(?:#[\da-f]{3,8}|(?:rgb|hsl)a?\([^)]*\)|[a-z]+)$/i;
+const COLOR =
+	/^(?:#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})|(?:rgb|hsl)a?\([^)]*\)|[a-z]+)$/i;
 
 interface LogEntry {
 	key: number;
@@ -88,11 +89,15 @@ function colorSwatches(values: readonly string[]): string[] {
 	return [...seen];
 }
 
+const SHORT_DATE = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
 function updatedAtLabel(value: string | number | undefined): string | null {
 	if (value === undefined) return null;
-	const at = typeof value === "number" ? new Date(value < 1e12 ? value * 1000 : value) : new Date(value);
+	const numeric = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+	if (typeof numeric === "number" && numeric <= 0) return null;
+	const at = typeof numeric === "number" ? new Date(numeric < 1e11 ? numeric * 1000 : numeric) : new Date(numeric);
 	if (Number.isNaN(at.getTime())) return null;
-	return at.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+	return SHORT_DATE.format(at);
 }
 
 function Notice(props: { tone: "error" | "ok" | "info"; children: ReactNode }): ReactNode {
@@ -232,6 +237,7 @@ export function OpenDesignPanel(props: {
 	const activeRef = useRef(active);
 	activeRef.current = active;
 	const logSequenceRef = useRef(0);
+	const lineSequenceRef = useRef(0);
 	const previewRequestRef = useRef(0);
 	const previewTimerRef = useRef<number | null>(null);
 	/** The project on screen, kept across a rebuilt gateway so its preview can be re-minted (a rebuilt gateway means a new bearer, which revoked the old scope). */
@@ -778,7 +784,11 @@ export function OpenDesignPanel(props: {
 		const text = event.data.length <= RUN_EVENT_RAW_DATA_LIMIT ? event.data : `${event.data.slice(0, RUN_EVENT_RAW_DATA_LIMIT - 1)}…`;
 		const entry: LogEntry = { key: logSequenceRef.current, event: { ...event, data: text } };
 		pendingRunEventsRef.current = [...pendingRunEventsRef.current.slice(-(RUN_LOG_LIMIT - 1)), entry];
-		if (line !== null) pendingRunLinesRef.current = appendRunLine(pendingRunLinesRef.current, line);
+		if (line !== null)
+			pendingRunLinesRef.current = appendRunLine(pendingRunLinesRef.current, {
+				...line,
+				sequence: ++lineSequenceRef.current,
+			});
 		if (runFrameRef.current === null)
 			runFrameRef.current = requestAnimationFrame(() => flushRunEvents());
 	};
@@ -1174,7 +1184,13 @@ export function OpenDesignPanel(props: {
 								disabled={projectList.length === 0}
 								onChange={event => setExistingProjectId(event.target.value)}
 							>
-								<option value="">{projectList.length === 0 ? "No projects yet" : "Choose a project"}</option>
+								<option value="">
+									{projectList.length === 0
+										? catalogError === null
+											? "No projects yet"
+											: "Projects did not load"
+										: "Choose a project"}
+								</option>
 								{projectList.map(project => (
 									<option key={project.id} value={project.id}>
 										{project.name}
@@ -1300,6 +1316,9 @@ export function OpenDesignPanel(props: {
 									</option>
 								))}
 							</select>
+							{designSystemMissing && (
+								<span className="od-hint">Choose a design system for this skill before starting.</span>
+							)}
 						</div>
 						<div className="pn-form-row">
 							<label className="pn-form-label" htmlFor={`${base}-run-agent`}>
@@ -1430,8 +1449,8 @@ export function OpenDesignPanel(props: {
 						/>
 					) : (
 						<ol className="od-log" role="log" aria-live="off" aria-label="Readable Open Design run log">
-							{runLines.map((line, index) => (
-								<li key={`${index}:${line.kind}`} className="od-log-row">
+						{runLines.map((line, index) => (
+							<li key={line.sequence ?? `${index}:${line.kind}`} className="od-log-row">
 									<span className={`od-log-kind od-log-kind--${line.kind}`}>{line.kind}</span>
 									<span className="od-log-data">{line.text}</span>
 								</li>
@@ -1470,7 +1489,11 @@ export function OpenDesignPanel(props: {
 				{catalogLoading && projects.length === 0 ? (
 					<Loading label="Loading projects…" />
 				) : projects.length === 0 ? (
-					<EmptyState title="No projects yet" hint="Clip a page or start a run to create one." />
+					catalogError === null ? (
+						<EmptyState title="No projects yet" hint="Clip a page into a new project to get started." />
+					) : (
+						<EmptyState title="Projects did not load" hint="Use Retry above to try the catalog again." />
+					)
 				) : (
 					<ul className="od-list">
 						{projectList.map(project => {
@@ -1669,7 +1692,11 @@ export function OpenDesignPanel(props: {
 					{catalogLoading ? (
 						<Loading label="Loading design systems…" />
 					) : designSystems.length === 0 ? (
-						<EmptyState title="No design systems" hint="Import one in Open Design to see it here." />
+						catalogError === null ? (
+							<EmptyState title="No design systems" hint="Import one in Open Design to see it here." />
+						) : (
+							<EmptyState title="Design systems did not load" hint="Use Retry above to try the catalog again." />
+						)
 					) : visibleSystems.length === 0 ? (
 						<EmptyState title="No matches" hint="Try a different search." />
 					) : (
@@ -1729,7 +1756,11 @@ export function OpenDesignPanel(props: {
 					{catalogLoading ? (
 						<Loading label="Loading skills…" />
 					) : skills.length === 0 ? (
-						<EmptyState title="No skills" hint="Skills installed in Open Design appear here." />
+						catalogError === null ? (
+							<EmptyState title="No skills" hint="Skills installed in Open Design appear here." />
+						) : (
+							<EmptyState title="Skills did not load" hint="Use Retry above to try the catalog again." />
+						)
 					) : visibleSkills.length === 0 ? (
 						<EmptyState title="No matches" hint="Try a different search." />
 					) : (
@@ -1774,7 +1805,11 @@ export function OpenDesignPanel(props: {
 					{catalogLoading ? (
 						<Loading label="Loading plugins…" />
 					) : plugins.length === 0 ? (
-						<EmptyState title="No plugins" hint="Plugins installed in Open Design appear here." />
+						catalogError === null ? (
+							<EmptyState title="No plugins" hint="Plugins installed in Open Design appear here." />
+						) : (
+							<EmptyState title="Plugins did not load" hint="Use Retry above to try the catalog again." />
+						)
 					) : visiblePlugins.length === 0 ? (
 						<EmptyState title="No matches" hint="Try a different search." />
 					) : (
@@ -1895,13 +1930,14 @@ export function OpenDesignPanel(props: {
 					<div className="od-banner od-banner--warn" role="alert">
 						<AlertTriangle size={14} className="od-banner-icon" aria-hidden="true" />
 						<div className="od-banner-copy">
-							<strong>Open Design daemon is not reachable.</strong>
+							<strong>Open Design daemon is unreachable or refused authorization.</strong>
 							<span>
 								Daemon: <code>{status.daemonUrl}</code>
 							</span>
 							<span>
-								Start the OD daemon, or set <code>openDesign.daemonUrl</code> (or <code>OD_DAEMON_URL</code>) to
-								its URL, then Retry.
+								Start the OD daemon and set its URL with <code>openDesign.daemonUrl</code> (or{" "}
+								<code>OD_DAEMON_URL</code>); if it requires a token, set <code>openDesign.apiToken</code> (or{" "}
+								<code>OD_API_TOKEN</code>), then Retry.
 							</span>
 						</div>
 					</div>

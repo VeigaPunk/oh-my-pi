@@ -1056,7 +1056,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 				more={moreEntries}
 			/>
 			<main className="pn-body">
-				<div hidden={surface !== "design"}>
+				<div className="pn-surface-design" hidden={surface !== "design"}>
 					{designMounted && <OpenDesignPanel
 						worker={worker}
 						tab={activeTab}
@@ -1103,7 +1103,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 				)}
 				<Toasts notices={allToasts} onDismiss={id => setDismissedToasts(seen => new Set(seen).add(id))} />
 			</main>
-			<div hidden={surface !== "chat" || owner !== undefined}>
+			<div className="pn-surface-chat" hidden={surface !== "chat" || owner !== undefined}>
 				<Composer
 					handle={composerRef}
 					worker={worker}

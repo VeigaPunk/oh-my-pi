@@ -245,6 +245,35 @@ describe("createOpenDesignGateway", () => {
 		}
 	});
 
+	it("drops malformed catalog rows instead of letting daemon drift crash the panel", async () => {
+		Reflect.set(globalThis, "fetch", async (input: string | URL | Request) => {
+			const target = String(input);
+			if (target.endsWith("/projects"))
+				return Response.json({ projects: [{ id: "p1", name: "Valid" }, { id: "bad" }] });
+			if (target.endsWith("/design-systems"))
+				return Response.json({
+					designSystems: [{ id: "d1", title: "Valid", swatches: ["#fff", 7] }, { title: "No id" }],
+				});
+			if (target.endsWith("/skills")) return Response.json({ skills: [{ id: "s1", name: "Valid" }, null] });
+			if (target.endsWith("/agents"))
+				return Response.json({
+					agents: [
+						{ id: "a1", name: "Valid", available: true },
+						{ id: "a2", name: 2 },
+					],
+				});
+			if (target.endsWith("/plugins"))
+				return Response.json({ plugins: [{ id: "x1", title: "Valid" }, { manifest: {} }] });
+			throw new Error(`Unexpected request: ${target}`);
+		});
+		const gateway = await createOpenDesignGateway(credentialWorker());
+		expect(await gateway.projects()).toEqual([{ id: "p1", name: "Valid" }]);
+		expect(await gateway.designSystems()).toEqual([{ id: "d1", name: "Valid", swatches: [] }]);
+		expect(await gateway.skills()).toEqual([{ id: "s1", name: "Valid" }]);
+		expect(await gateway.agents()).toEqual([{ id: "a1", name: "Valid" }]);
+		expect(await gateway.plugins()).toEqual([{ id: "x1", name: "Valid" }]);
+	});
+
 	it("requests ZIP as the contract format and names the downloaded archive", async () => {
 		let exportBody = "";
 		Reflect.set(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {

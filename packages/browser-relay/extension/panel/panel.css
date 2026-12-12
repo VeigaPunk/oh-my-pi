@@ -545,6 +545,21 @@ body {
 	min-height: 0;
 }
 
+/* Both surfaces stay mounted so drafts and daemon runs survive a switch. */
+.pn-surface-design {
+	flex: 1;
+	min-height: 0;
+}
+
+.pn-surface-chat {
+	display: contents;
+}
+
+.pn-surface-design[hidden],
+.pn-surface-chat[hidden] {
+	display: none;
+}
+
 .pn-transcript-wrap {
 	position: absolute;
 	inset: 0;

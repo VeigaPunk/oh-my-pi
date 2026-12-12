@@ -140,27 +140,42 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 
 		async projects(signal?: AbortSignal): Promise<readonly OpenDesignProject[]> {
 			const response = await client.projects({ signal });
-			return response.projects.map(toProject);
+			return response.projects.flatMap(project => {
+				const item = toProject(project);
+				return item === null ? [] : [item];
+			});
 		},
 
 		async designSystems(signal?: AbortSignal): Promise<readonly OpenDesignSystem[]> {
 			const response = await client.designSystems({ signal });
-			return response.designSystems.map(toDesignSystem);
+			return response.designSystems.flatMap(system => {
+				const item = toDesignSystem(system);
+				return item === null ? [] : [item];
+			});
 		},
 
 		async skills(signal?: AbortSignal): Promise<readonly OpenDesignSkill[]> {
 			const response = await client.skills({ signal });
-			return response.skills.map(toSkill);
+			return response.skills.flatMap(skill => {
+				const item = toSkill(skill);
+				return item === null ? [] : [item];
+			});
 		},
 
 		async agents(signal?: AbortSignal): Promise<readonly OpenDesignAgent[]> {
 			const response = await client.agents({ signal });
-			return response.agents.filter(agent => agent.available).map(toAgent);
+			return response.agents.flatMap(agent => {
+				const item = agent.available ? toAgent(agent) : null;
+				return item === null ? [] : [item];
+			});
 		},
 
 		async plugins(signal?: AbortSignal): Promise<readonly OpenDesignPlugin[]> {
 			const response = await client.plugins({ signal });
-			return response.plugins.map(toPlugin);
+			return response.plugins.flatMap(plugin => {
+				const item = toPlugin(plugin);
+				return item === null ? [] : [item];
+			});
 		},
 
 		async clip(input: OpenDesignClipInput, signal?: AbortSignal): Promise<void> {
@@ -283,7 +298,9 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 
 		async duplicateProject(projectId: string, signal?: AbortSignal): Promise<OpenDesignProject> {
 			const response = await client.duplicateProject({ id: projectId, signal });
-			return toProject(response.project);
+			const project = toProject(response.project);
+			if (project === null) throw new Error("Open Design returned an invalid duplicated project");
+			return project;
 		},
 
 		async deleteProject(projectId: string, signal?: AbortSignal): Promise<void> {
@@ -292,11 +309,24 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 	};
 };
 
-function toProject(project: Project): OpenDesignProject {
-	return { id: project.id, name: project.name, updatedAt: project.updatedAt };
+function nonEmpty(value: unknown): value is string {
+	return typeof value === "string" && value !== "";
+}
+
+function optionalText(value: unknown): string | undefined {
+	return typeof value === "string" ? value : undefined;
+}
+
+function toProject(project: Project): OpenDesignProject | null {
+	if (project === null || typeof project !== "object" || !nonEmpty(project.id) || !nonEmpty(project.name)) return null;
+	const updatedAt =
+		typeof project.updatedAt === "string" || typeof project.updatedAt === "number" ? project.updatedAt : undefined;
+	return { id: project.id, name: project.name, ...(updatedAt === undefined ? {} : { updatedAt }) };
 }
 
 function toRun(run: Run): OpenDesignRun {
+	if (!nonEmpty(run.id) || !nonEmpty(run.status))
+		throw new Error("Open Design returned an invalid run");
 	return {
 		id: run.id,
 		status: run.status,
@@ -304,35 +334,44 @@ function toRun(run: Run): OpenDesignRun {
 	};
 }
 
-function toDesignSystem(system: DesignSystem): OpenDesignSystem {
+function toDesignSystem(system: DesignSystem): OpenDesignSystem | null {
+	if (system === null || typeof system !== "object" || !nonEmpty(system.id) || !nonEmpty(system.title)) return null;
 	return {
 		id: system.id,
 		name: system.title,
-		category: system.category,
-		summary: system.summary,
+		...(optionalText(system.category) === undefined ? {} : { category: system.category }),
+		...(optionalText(system.summary) === undefined ? {} : { summary: system.summary }),
 		swatches: isStringArray(system.swatches) ? system.swatches : [],
 	};
 }
 
-function toSkill(skill: Skill): OpenDesignSkill {
+function toSkill(skill: Skill): OpenDesignSkill | null {
+	if (skill === null || typeof skill !== "object" || !nonEmpty(skill.id) || !nonEmpty(skill.name)) return null;
 	return {
 		id: skill.id,
 		name: skill.name,
-		description: skill.description,
-		designSystemRequired: skill.designSystemRequired,
+		...(optionalText(skill.description) === undefined ? {} : { description: skill.description }),
+		...(typeof skill.designSystemRequired === "boolean"
+			? { designSystemRequired: skill.designSystemRequired }
+			: {}),
 	};
 }
 
-function toAgent(agent: Agent): OpenDesignAgent {
-	return { id: agent.id, name: agent.name };
+function toAgent(agent: Agent): OpenDesignAgent | null {
+	return agent !== null && typeof agent === "object" && nonEmpty(agent.id) && nonEmpty(agent.name)
+		? { id: agent.id, name: agent.name }
+		: null;
 }
 
-function toPlugin(plugin: Plugin): OpenDesignPlugin {
+function toPlugin(plugin: Plugin): OpenDesignPlugin | null {
+	if (plugin === null || typeof plugin !== "object" || !nonEmpty(plugin.id) || !nonEmpty(plugin.title)) return null;
 	return {
 		id: plugin.id,
 		name: plugin.title,
-		version: plugin.version,
-		description: plugin.manifest?.description,
+		...(optionalText(plugin.version) === undefined ? {} : { version: plugin.version }),
+		...(optionalText(plugin.manifest?.description) === undefined
+			? {}
+			: { description: plugin.manifest.description }),
 	};
 }
 

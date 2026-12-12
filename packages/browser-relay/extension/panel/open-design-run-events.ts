@@ -14,6 +14,8 @@ export interface RunEventLine {
 	kind: RunEventLineKind;
 	/** Human text; `describeRunEvent` never returns an empty one. */
 	text: string;
+	/** Stable display identity, assigned by the panel; merged deltas keep their row's identity. */
+	sequence?: number;
 }
 
 /** Rows the panel keeps while a run streams; older rows fall off the top. */
@@ -190,7 +192,14 @@ export function appendRunLine(lines: readonly RunEventLine[], line: RunEventLine
 		const available = RUN_EVENT_MERGED_LINE_LIMIT - last.text.length;
 		if (available <= 0) return [...lines];
 		const addition = line.text.length <= available ? line.text : `${line.text.slice(0, available - 1)}…`;
-		return [...lines.slice(0, -1), { kind: line.kind, text: last.text + addition }];
+		return [
+			...lines.slice(0, -1),
+			{
+				kind: line.kind,
+				text: last.text + addition,
+				...(last.sequence === undefined ? {} : { sequence: last.sequence }),
+			},
+		];
 	}
 	const merged = [...lines, line];
 	return merged.length <= RUN_EVENT_LINE_LIMIT ? merged : merged.slice(merged.length - RUN_EVENT_LINE_LIMIT);
