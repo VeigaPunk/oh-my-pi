@@ -18,6 +18,7 @@ This repo contains multiple packages, but **`packages/coding-agent/`** is the pr
 |`packages/natives`|Bindings for native text/image/grep operations|
 |`packages/stats`|Local observability dashboard (`omp stats`)|
 |`packages/omptype`|ArkType-compatible schema validation with a lazy JIT runtime|
+|`packages/open-design`|Shared Open Design daemon contract, proxy client, and router|
 |`packages/utils`|Shared utilities (logger, streams, temp files)|
 |`crates/natives`|Rust crate for performance-critical text/grep ops|
 |`site`|omp.sh landing + docs (React/Vite; own install, not a workspace member); `bun run site:deploy` → Cloudflare Pages|
