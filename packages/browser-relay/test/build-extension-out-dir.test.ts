@@ -126,3 +126,36 @@ it("refuses --out-dir through a symlinked HOME before clearing anything", async 
 it("still refuses the real home directory when it is not behind a symlink", () => {
 	expectRefusal(os.homedir(), savedHome);
 });
+
+it("refuses a non-empty directory without an omp build marker without deleting anything", async () => {
+	const foreign = path.join(scratch, "foreign");
+	await fs.mkdir(foreign);
+	const marker = path.join(foreign, "keep-me.txt");
+	await fs.writeFile(marker, "keep");
+	const result = Bun.spawnSync({
+		cmd: [process.execPath, path.join(packageDir, "scripts/build-extension.ts"), "--out-dir", foreign],
+		cwd: packageDir,
+		env: { ...process.env, HOME: homeLink },
+		stdout: "pipe",
+		stderr: "pipe",
+		timeout: 30_000,
+	});
+	expect(result.exitCode).not.toBe(0);
+	expect(result.stderr.toString()).toContain("needs an omp build marker");
+	expect(await fs.readFile(marker, "utf8")).toBe("keep");
+});
+
+it("accepts --out-dir=<path> and writes a marked, loadable extension", async () => {
+	const output = path.join(scratch, "unpacked-equals");
+	const result = Bun.spawnSync({
+		cmd: [process.execPath, path.join(packageDir, "scripts/build-extension.ts"), `--out-dir=${output}`],
+		cwd: packageDir,
+		env: { ...process.env, HOME: homeLink },
+		stdout: "pipe",
+		stderr: "pipe",
+		timeout: 70_000,
+	});
+	expect(result.exitCode).toBe(0);
+	expect(JSON.parse(await fs.readFile(path.join(output, "manifest.json"), "utf8"))).toHaveProperty("manifest_version");
+	expect(await fs.readFile(path.join(output, ".omp-relay-build"), "utf8")).toContain("unpacked build");
+}, 70_000);

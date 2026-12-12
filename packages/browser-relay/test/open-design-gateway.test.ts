@@ -82,6 +82,53 @@ describe("createOpenDesignGateway", () => {
 		expect(authorizations).toEqual(["Bearer relay-1", "Bearer relay-2"]);
 	});
 
+	it("streams run events with the relay credential, Accept header, and resume cursor", async () => {
+		let target = "";
+		let headers: Headers | undefined;
+		Reflect.set(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+			target = String(input);
+			headers = new Headers(init?.headers);
+			return new Response('id: 2\nevent: end\ndata: {"status":"succeeded"}\n\n', {
+				headers: { "content-type": "text/event-stream" },
+			});
+		});
+		const gateway = await createOpenDesignGateway(credentialWorker());
+		const controller = new AbortController();
+		const events = [];
+		for await (const event of gateway.runEvents("run-one", controller.signal, "1")) events.push(event);
+
+		expect(target).toBe("http://127.0.0.1:43123/api/open-design/runs/run-one/events?after=1");
+		expect(target).not.toContain(credential);
+		expect(headers?.get("authorization")).toBe(`Bearer ${credential}`);
+		expect(headers?.get("accept")).toContain("text/event-stream");
+		expect(events).toEqual([{ id: "2", event: "end", data: '{"status":"succeeded"}' }]);
+	});
+
+	it("replays a write once after the relay's own authentication refusal", async () => {
+		let credentialCalls = 0;
+		let fetches = 0;
+		const worker = {
+			request: async () => {
+				credentialCalls++;
+				return { baseUrl: "http://127.0.0.1:43123/api/open-design", token: `relay-${credentialCalls}` };
+			},
+		} as unknown as WorkerClient;
+		Reflect.set(globalThis, "fetch", async () => {
+			fetches++;
+			if (fetches === 1)
+				return Response.json(
+					{ error: { code: "UNAUTHORIZED", message: "stale pair" } },
+					{ status: 401, headers: { [OPEN_DESIGN_RELAY_AUTH_HEADER]: OPEN_DESIGN_RELAY_AUTH_VALUE } },
+				);
+			return Response.json({ shareResiduals: [] });
+		});
+
+		const gateway = await createOpenDesignGateway(worker);
+		await gateway.deleteProject("project-one");
+		expect(fetches).toBe(2);
+		expect(credentialCalls).toBe(2);
+	});
+
 	it("does not refresh or replay a daemon 401, even for a non-idempotent write", async () => {
 		let credentialCalls = 0;
 		let fetches = 0;

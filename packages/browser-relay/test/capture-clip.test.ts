@@ -22,8 +22,6 @@ function pngDataUrl(width: number, height: number): string {
 	return `data:image/png;base64,${Buffer.from(testPng(width, height)).toString("base64")}`;
 }
 
-const PNG_DATA_URL = pngDataUrl(100, 100);
-
 /** PNG pixel size from the IHDR chunk: Bun has no createImageBitmap, so the test decodes the real header. */
 function pngSize(bytes: Uint8Array): { width: number; height: number } {
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -106,9 +104,12 @@ let servedHtml: string;
 let servedUrl: string;
 let servedViewport: { width: number; height: number };
 let documentId: string;
+let documentIdAfterPick: string | null;
 let pickResult: PickResult | null;
 let pickMessages: { includeHtml?: boolean; pickId?: string }[];
 let scriptRuns: number;
+let captureSize: { width: number; height: number };
+let screenshotFails: boolean;
 let switchToOnPick: number | null;
 let events: string[];
 let updates: Array<{ tabId: number; active?: boolean }>;
@@ -126,9 +127,12 @@ beforeEach(() => {
 	servedUrl = "https://one.example/";
 	servedViewport = { width: 100, height: 100 };
 	documentId = "document-one";
+	documentIdAfterPick = null;
 	pickResult = ELEMENT_PICK;
 	pickMessages = [];
 	scriptRuns = 0;
+	captureSize = { width: 100, height: 100 };
+	screenshotFails = false;
 	drawCalls = [];
 	switchToOnPick = null;
 	events = [];
@@ -166,6 +170,7 @@ beforeEach(() => {
 						setActive(switchToOnPick);
 						events.push(`switch:${switchToOnPick}`);
 					}
+					if (documentIdAfterPick !== null) documentId = documentIdAfterPick;
 					if (message.includeHtml !== true) {
 						if (pickResult === null) return null;
 						const { html: _html, ...descriptorOnly } = pickResult as Extract<PickResult, { kind: "element" }>;
@@ -177,10 +182,11 @@ beforeEach(() => {
 				return undefined;
 			},
 			captureVisibleTab: async (windowId: number) => {
+				if (screenshotFails) throw new Error("Failed to capture tab");
 				const active = activeIn(windowId);
 				captures.push({ windowId, activeTabId: active?.id ?? -1 });
 				events.push(`capture:${active?.id ?? -1}`);
-				return PNG_DATA_URL;
+				return pngDataUrl(captureSize.width, captureSize.height);
 			},
 		},
 		scripting: {
@@ -257,7 +263,7 @@ it("leaves omp's overlay host out of a clip's HTML without touching the live pag
 	expect(clip?.html).toContain('<main id="page">');
 	expect(clip?.html).toContain("<h1>Hello</h1>");
 	expect(clip?.html).not.toContain(`<${OVERLAY_HOST_TAG}`);
-	// The injected function clones: the page still carries the overlay's live element.
+	// The injected function serializes into an inert document: the live page keeps the overlay's element.
 	expect(document.querySelector(OVERLAY_HOST_TAG)).not.toBeNull();
 	expect(document.documentElement?.outerHTML).toContain(`<${OVERLAY_HOST_TAG}`);
 });
@@ -298,4 +304,51 @@ it("activates a non-active tab before a viewport capture", async () => {
 	expect(updates).toEqual([{ tabId: 1, active: true }]);
 	expect(captures).toEqual([{ windowId: 1, activeTabId: 1 }]);
 	expect(events.indexOf("update:1")).toBeLessThan(events.indexOf("capture:1"));
+});
+
+it("activates a background tab before the clip picker", async () => {
+	tabsById.get(1)!.active = false;
+	tabsById.get(2)!.active = true;
+	await clipTab(1, { selection: true, screenshot: false });
+	expect(updates[0]).toEqual({ tabId: 1, active: true });
+	expect(events.indexOf("update:1")).toBeLessThan(events.indexOf("pick"));
+});
+
+it("crops a picked element using the screenshot's device-pixel scale", async () => {
+	captureSize = { width: 200, height: 200 };
+	const clip = await clipTab(1, { selection: true, screenshot: true });
+	expect(pngSize(Buffer.from(clip!.screenshotPng!, "base64"))).toEqual({ width: 20, height: 20 });
+	expect(drawCalls).toHaveLength(1);
+	expect(drawCalls[0]?.slice(1, 5)).toEqual([0, 0, 20, 20]);
+	expect(drawCalls[0]?.slice(5)).toEqual([0, 0, 20, 20]);
+	expect(pickMessages).toEqual([{ includeHtml: true, pickId: expect.any(String) }]);
+});
+
+it("falls back to a full viewport screenshot when the page size changed during the pick", async () => {
+	servedViewport = { width: 200, height: 200 };
+	const clip = await clipTab(1, { selection: true, screenshot: true });
+	expect(pngSize(Buffer.from(clip!.screenshotPng!, "base64"))).toEqual({ width: 100, height: 100 });
+	expect(drawCalls).toEqual([]);
+});
+
+it("returns the HTML and reports a failed optional screenshot instead of losing the clip", async () => {
+	screenshotFails = true;
+	const clip = await clipTab(1, { selection: true, screenshot: true });
+	expect(clip?.html).toBe(servedHtml);
+	expect(clip?.screenshotPng).toBeUndefined();
+	expect(clip?.screenshotError).toBe("Failed to capture tab");
+});
+
+it("rejects a clip whose document changed while the user was picking", async () => {
+	documentIdAfterPick = "document-two";
+	await expect(clipTab(1, { selection: true, screenshot: true })).rejects.toThrow("page changed");
+	expect(captures).toEqual([]);
+});
+
+it("does not read HTML or capture after the picker is cancelled", async () => {
+	pickResult = null;
+	const clip = await clipTab(1, { selection: true, screenshot: true });
+	expect(clip).toBeNull();
+	expect(scriptRuns).toBe(1);
+	expect(captures).toEqual([]);
 });

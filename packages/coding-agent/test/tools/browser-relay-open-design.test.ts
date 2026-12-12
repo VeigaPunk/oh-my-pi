@@ -12,7 +12,11 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { RelaySocket } from "@oh-my-pi/pi-coding-agent/tools/browser/relay/bridge";
-import type { RelayToExtMessage } from "@oh-my-pi/pi-coding-agent/tools/browser/relay/protocol";
+import {
+	OPEN_DESIGN_RELAY_AUTH_HEADER,
+	OPEN_DESIGN_RELAY_AUTH_VALUE,
+	type RelayToExtMessage,
+} from "@oh-my-pi/pi-coding-agent/tools/browser/relay/protocol";
 import { type RelayServer, startRelayServer } from "@oh-my-pi/pi-coding-agent/tools/browser/relay/server";
 
 /** A Chrome-shaped extension id (`[a-p]{32}`), as the websocket `Origin` carries it. */
@@ -207,6 +211,21 @@ describe("browser relay Open Design pairing", () => {
 			headers: { origin: EXTENSION_ORIGIN, ...authorization(pairing.token) },
 		});
 		expect(response.status).toBe(404);
+	});
+
+	it("marks only its own authentication refusal and makes it readable to the paired extension", async () => {
+		const relay = startRelay();
+		await pairExtension(relay);
+		const url = `${unpairedBase(relay)}${UNKNOWN_PATH}`;
+		const response = await fetch(url, {
+			headers: { origin: EXTENSION_ORIGIN, ...authorization(BEARER) },
+		});
+		expect(response.status).toBe(401);
+		expect(response.headers.get(OPEN_DESIGN_RELAY_AUTH_HEADER)).toBe(OPEN_DESIGN_RELAY_AUTH_VALUE);
+		expect(response.headers.get("access-control-allow-origin")).toBe(EXTENSION_ORIGIN);
+		expect(response.headers.get("access-control-expose-headers")).toContain(OPEN_DESIGN_RELAY_AUTH_HEADER);
+		const body = (await response.json()) as { error?: { code?: unknown } };
+		expect(body.error?.code).toBe("UNAUTHORIZED");
 	});
 
 	it("refuses reads and writes that carry no pairing token", async () => {
@@ -448,6 +467,10 @@ describe("browser relay Open Design pairing", () => {
 			const body = await response.text();
 			expect(body).toContain("Open Design request failed");
 			expect(body).not.toContain("/home/operator");
+			// A persistent settings failure is cooled down instead of reloading the whole settings stack per request.
+			const again = await fetch(scopeUrl(pairing, "B".repeat(43)));
+			expect(again.status).toBe(502);
+			expect(unreadable).toHaveBeenCalledTimes(1);
 		} finally {
 			unreadable.mockRestore();
 		}
