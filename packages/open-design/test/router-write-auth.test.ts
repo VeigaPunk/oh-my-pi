@@ -130,4 +130,47 @@ describe("createOpenDesignRouter write refusal headers", () => {
 		expect(response.headers.get("x-test-refusal")).toBe("1");
 		expect(daemon.requests).toHaveLength(0);
 	});
+
+	it("gates DELETE before forwarding it", async () => {
+		const daemon = startDaemon(() => Response.json({ ok: true }));
+		const path = `${"/api/open-design"}/projects/p1`;
+		const request = () => proxyRequest(path, { method: "DELETE" });
+
+		const denied = await mustRespond(routerFor(daemon.url)(request()));
+		expect(denied.status).toBe(403);
+		expect(daemon.requests).toHaveLength(0);
+
+		const allowed = await mustRespond(routerFor(daemon.url, () => true)(request()));
+		expect(allowed.status).toBe(200);
+		expect(daemon.requests).toHaveLength(1);
+		expect(daemon.requests[0]?.method).toBe("DELETE");
+		expect(daemon.requests[0]?.path).toBe("/api/projects/p1");
+	});
+
+	it("drops framing and credential headers from a host refusal", async () => {
+		const daemon = startDaemon(() => new Response("unexpected", { status: 500 }));
+		const router = routerFor(daemon.url, () => ({
+			authorized: false as const,
+			headers: {
+				"X-Test-Refusal": "1",
+				"Retry-After": "9",
+				"Content-Length": "999",
+				"Transfer-Encoding": "chunked",
+				Connection: "close",
+				"Set-Cookie": "sid=attacker",
+				"Content-Type": "text/event-stream",
+			},
+		}));
+
+		const response = await mustRespond(router(proxyRequest("/api/open-design/projects", createWrite())));
+		expect(response.status).toBe(403);
+		expect(response.headers.get("x-test-refusal")).toBe("1");
+		expect(response.headers.get("retry-after")).toBe("9");
+		expect(response.headers.get("content-length")).not.toBe("999");
+		expect(response.headers.get("transfer-encoding")).toBeNull();
+		expect(response.headers.get("connection")).toBeNull();
+		expect(response.headers.get("set-cookie")).toBeNull();
+		expect(response.headers.get("content-type")).toContain("application/json");
+		expect(daemon.requests).toHaveLength(0);
+	});
 });

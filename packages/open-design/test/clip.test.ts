@@ -149,6 +149,174 @@ describe("clip adapter", () => {
 		expect(daemon.requests.filter(request => request.path === "/api/projects")).toHaveLength(2);
 	});
 
+	it("rolls back a created project after a caller abort using an independent cleanup signal", async () => {
+		const caller = new AbortController();
+		const daemon = startDaemon(request => {
+			if (request.method === "POST" && request.path === "/api/projects") {
+				return Response.json({ project: { id: "clip-rollback", name: "Example article" } });
+			}
+			if (request.method === "POST" && request.path === "/api/projects/clip-rollback/files") {
+				caller.abort();
+				return new Response("upload failed", { status: 500 });
+			}
+			if (request.method === "DELETE" && request.path === "/api/projects/clip-rollback") {
+				return Response.json({ ok: true });
+			}
+			return new Response(`unexpected ${request.method} ${request.path}`, { status: 500 });
+		});
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+
+		const error = await rejectionOf(
+			client.request("clip", {
+				signal: caller.signal,
+				body: { ...PAGE, clientRequestId: "clip-rollback", target: {} },
+			}),
+		);
+		expect(error).toBeInstanceOf(OpenDesignError);
+		expect(
+			daemon.requests.some(
+				request => request.method === "DELETE" && request.path === "/api/projects/clip-rollback",
+			),
+		).toBe(true);
+	});
+
+	it("removes partial uploads from an existing project without deleting the project", async () => {
+		const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]).toString("base64");
+		const daemon = startDaemon(request => {
+			if (request.method === "GET" && request.path === "/api/projects/p1") {
+				return Response.json({ project: { id: "p1", name: "Existing" } });
+			}
+			if (request.method === "GET" && request.path === "/api/projects/p1/files") {
+				return Response.json({ files: [{ name: "index.html", type: "file" }] });
+			}
+			if (request.method === "POST" && request.path === "/api/projects/p1/files") {
+				if (request.body.includes('filename="clip-selection.html"')) {
+					return new Response("selection upload failed", { status: 500 });
+				}
+				return Response.json({ file: { name: "uploaded" } });
+			}
+			if (request.method === "DELETE" && request.path.startsWith("/api/projects/p1/files/")) {
+				return Response.json({ ok: true });
+			}
+			return new Response(`unexpected ${request.method} ${request.path}`, { status: 500 });
+		});
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+
+		const error = clientError(
+			await rejectionOf(
+				client.request("clip", {
+					body: {
+						...PAGE,
+						selectionHtml: "<p>selected</p>",
+						screenshotPng: png,
+						target: { projectId: "p1" },
+					},
+				}),
+			),
+		);
+		expect(error.status).toBe(500);
+		const deletedFiles = daemon.requests
+			.filter(request => request.method === "DELETE")
+			.map(request => request.path)
+			.sort();
+		expect(deletedFiles).toEqual([
+			"/api/projects/p1/files/clip-screenshot.png",
+			"/api/projects/p1/files/clip.html",
+		]);
+		expect(daemon.requests.some(request => request.method === "DELETE" && request.path === "/api/projects/p1")).toBe(
+			false,
+		);
+	});
+
+	it("rolls back a reserved brand and ignores screenshot fields on the brand path", async () => {
+		const daemon = startDaemon(request => {
+			if (request.method === "POST" && request.path === "/api/brands") {
+				return Response.json({ id: "brand-1", projectId: "p1" });
+			}
+			if (request.method === "POST" && request.path === "/api/brands/brand-1/extract-from-html") {
+				return new Response("extraction failed", { status: 500 });
+			}
+			if (request.method === "DELETE" && request.path === "/api/brands/brand-1") {
+				return Response.json({ ok: true });
+			}
+			return new Response(`unexpected ${request.method} ${request.path}`, { status: 500 });
+		});
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+
+		await rejectionOf(
+			client.request("clip", {
+				body: {
+					...PAGE,
+					screenshotPng: "not-a-png",
+					selectionHtml: 42,
+					target: { asBrand: true, newProjectName: "Acme" },
+				},
+			}),
+		);
+		expect(
+			daemon.requests.some(request => request.method === "DELETE" && request.path === "/api/brands/brand-1"),
+		).toBe(true);
+		// The invalid screenshot/selection never blocked the brand request.
+		expect(daemon.requests.some(request => request.path === "/api/brands/brand-1/extract-from-html")).toBe(true);
+	});
+
+	it("uses index.html when an adopted project has no entry file yet", async () => {
+		const daemon = startDaemon(request => {
+			if (request.method === "POST" && request.path === "/api/projects") {
+				return Response.json(
+					{ error: { code: "BAD_REQUEST", message: "UNIQUE constraint failed: projects.id" } },
+					{ status: 400 },
+				);
+			}
+			if (request.method === "GET" && request.path === "/api/projects/clip-empty") {
+				return Response.json({ project: { id: "clip-empty", name: "Empty" } });
+			}
+			if (request.method === "GET" && request.path === "/api/projects/clip-empty/files") {
+				return Response.json({ files: [] });
+			}
+			if (request.method === "POST" && request.path === "/api/projects/clip-empty/files") {
+				return Response.json({ file: { name: "index.html" } });
+			}
+			return new Response(`unexpected ${request.method} ${request.path}`, { status: 500 });
+		});
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+
+		const response = await client.request("clip", {
+			body: { ...PAGE, clientRequestId: "clip-empty", target: {} },
+		});
+		expect(response.project?.id).toBe("clip-empty");
+		const upload = daemon.requests.find(request => request.method === "POST" && request.path.endsWith("/files"));
+		expect(upload?.body).toContain('name="index.html"');
+		expect(upload?.body).not.toContain('name="clip.html"');
+	});
+
+	it("adopts and rolls back a project whose create response was lost", async () => {
+		let createdId = "";
+		let uploads = 0;
+		const daemon = startDaemon(request => {
+			if (request.method === "POST" && request.path === "/api/projects") {
+				createdId = (JSON.parse(request.body) as { id: string }).id;
+				return new Response("connection lost", { status: 500 });
+			}
+			if (request.method === "GET" && request.path === `/api/projects/${createdId}`) {
+				return Response.json({ project: { id: createdId, name: "Lost response" } });
+			}
+			if (request.method === "GET" && request.path === `/api/projects/${createdId}/files`) {
+				return Response.json({ files: [] });
+			}
+			if (request.method === "POST" && request.path === `/api/projects/${createdId}/files`) {
+				uploads++;
+				return Response.json({ file: { name: "index.html" } });
+			}
+			return new Response(`unexpected ${request.method} ${request.path}`, { status: 500 });
+		});
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+
+		const response = await client.request("clip", { body: { ...PAGE, target: {} } });
+		expect(response.project?.id).toBe(createdId);
+		expect(uploads).toBe(1);
+	});
+
 	it("refuses an unsafe clientRequestId before any daemon call", async () => {
 		const daemon = startDaemon(() => new Response("unexpected", { status: 500 }));
 		const client = new OpenDesignClient({ daemonUrl: daemon.url });

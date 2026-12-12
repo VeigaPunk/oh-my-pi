@@ -227,7 +227,8 @@ describe("preview scopes", () => {
 		const router = routerFor(daemon.url, { authorizeWrite: () => true });
 		const { scope } = await mint(router);
 
-		for (const path of ["../secret", "%2e%2e/secret", "%5Csecret", "secret%00.html"]) {
+		// Each case survives the URL parser's dot-segment normalization and reaches isSafePreviewPath.
+		for (const path of ["..%2Fsecret", "%252e%252e/secret", "%5Csecret", "secret%00.html", "assets//x", "a%0Ab"]) {
 			const response = await mustRespond(router(proxyRequest(previewPath(scope, path))));
 			expect(response.status).toBe(404);
 			expect(await response.text()).toBe("Not Found");
@@ -289,5 +290,109 @@ describe("preview scopes", () => {
 		expect(error).toBeInstanceOf(OpenDesignBrowserError);
 		expect((error as OpenDesignBrowserError).code).toBe("FORBIDDEN");
 		expect((error as OpenDesignBrowserError).status).toBe(403);
+	});
+
+	it("checks host authorization before parsing an invalid mint body", async () => {
+		const daemon = startDaemon(() => new Response("unexpected", { status: 500 }));
+		const router = routerFor(daemon.url, { authorizeWrite: () => false });
+		const response = await mustRespond(
+			router(
+				proxyRequest(`${OPEN_DESIGN_PREFIX}/projects/p1/preview-scope`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: "{",
+				}),
+			),
+		);
+		expect(response.status).toBe(403);
+		expect(daemon.requests).toHaveLength(0);
+	});
+
+	it("rejects unusable mint project ids and entries before storing a scope", async () => {
+		const daemon = startDaemon(() => new Response("unexpected", { status: 500 }));
+		const store = new PreviewScopeStore();
+		const router = routerFor(daemon.url, { authorizeWrite: () => true, previewScopes: store });
+		const mintRequest = (projectId: string, body?: unknown): Request => {
+			const init: RequestInit = { method: "POST" };
+			if (body !== undefined) {
+				init.headers = { "content-type": "application/json" };
+				init.body = JSON.stringify(body);
+			}
+			return proxyRequest(
+				`${OPEN_DESIGN_PREFIX}/projects/${encodeURIComponent(projectId)}/preview-scope`,
+				init,
+			);
+		};
+
+		// `..` is normalized away by the URL parser before routing; these ids survive to validation.
+		for (const projectId of ["p%201", "a/b", "a\\b", "a\u0000b", "user:dir", "x".repeat(129)]) {
+			const response = await mustRespond(router(mintRequest(projectId)));
+			expect(response.status).toBe(400);
+		}
+		for (const entry of ["../x", "/abs", "a%2fb", "a%01.html", "a\r\nb", "assets//x", "a/./b"]) {
+			const response = await mustRespond(router(mintRequest("p1", { entry })));
+			expect(response.status).toBe(400);
+		}
+		expect(store.size).toBe(0);
+		expect(daemon.requests).toHaveLength(0);
+	});
+
+	it("rejects invalid store limits and evicts a busy owner's own scopes first", () => {
+		for (const options of [
+			{ ttlMs: Number.NaN },
+			{ ttlMs: 0 },
+			{ ttlMs: Number.POSITIVE_INFINITY },
+			{ limit: Number.NaN },
+			{ limit: 0 },
+			{ limit: 1.5 },
+		]) {
+			expect(() => new PreviewScopeStore(options)).toThrow(RangeError);
+		}
+
+		const store = new PreviewScopeStore({ ttlMs: 60_000, limit: 3, now: () => 10 });
+		const a1 = store.mint("a", "owner-a").scope;
+		const a2 = store.mint("a", "owner-a").scope;
+		const b1 = store.mint("b", "owner-b").scope;
+		const a3 = store.mint("a", "owner-a").scope;
+
+		expect(store.resolve(a1)).toBeUndefined();
+		expect(store.resolve(a2)?.projectId).toBe("a");
+		expect(store.resolve(b1)?.projectId).toBe("b");
+		expect(store.resolve(a3)?.projectId).toBe("a");
+		expect(store.size).toBe(3);
+	});
+
+	it("refuses a minted payload that points outside this proxy's preview prefix", async () => {
+		const evil = createOpenDesignBrowserClient({
+			fetch: async () =>
+				Response.json({
+					scope: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
+					url: "https://evil.example/preview/scope/index.html",
+					expiresAt: 7,
+				}),
+		});
+		const error = await evil.createPreviewScope("p1").catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(OpenDesignBrowserError);
+		expect((error as OpenDesignBrowserError).code).toBe("INVALID_RESPONSE");
+
+		const scope = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+		const wrongScope = createOpenDesignBrowserClient({
+			fetch: async () =>
+				Response.json({
+					scope,
+					url: `${OPEN_DESIGN_PREFIX}/preview/${"A".repeat(43)}/index.html`,
+					expiresAt: 7,
+				}),
+		});
+		const mismatched = await wrongScope.createPreviewScope("p1").catch((caught: unknown) => caught);
+		expect((mismatched as OpenDesignBrowserError).code).toBe("INVALID_RESPONSE");
+	});
+
+	it("refuses scope URL traversal and malformed scope ids", () => {
+		const scope = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+		const client = createOpenDesignBrowserClient();
+		expect(() => client.previewScopeUrl(scope, "../status")).toThrow(OpenDesignBrowserError);
+		expect(() => client.previewScopeUrl(scope, "/etc/passwd")).toThrow(OpenDesignBrowserError);
+		expect(() => client.previewScopeUrl("short", "index.html")).toThrow(OpenDesignBrowserError);
 	});
 });

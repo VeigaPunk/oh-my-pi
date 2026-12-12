@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { OpenDesignClient } from "../src/client";
 import { OPEN_DESIGN_PREFIX } from "../src/contract";
 import { createOpenDesignRouter, type OpenDesignRouter } from "../src/router";
+import { JSON_BODY_LIMIT } from "../src/validation";
 
 interface DaemonRequest {
 	method: string;
@@ -498,5 +499,198 @@ describe("createOpenDesignRouter", () => {
 		expect(events.status).toBe(200);
 		await events.body?.cancel();
 		expect(daemon.requests.at(-1)?.search).toBe("?after=5");
+	});
+
+	it("caps streamed JSON and rejects malformed or wrong-type bodies before any daemon call", async () => {
+		const daemon = startDaemon(() => new Response("unexpected", { status: 500 }));
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+		const router = createOpenDesignRouter({ client, authorizeWrite: () => true });
+
+		const oversizedStream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new Uint8Array(JSON_BODY_LIMIT + 1));
+				controller.close();
+			},
+		});
+		const oversizedInit: RequestInit & { duplex: "half" } = {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: oversizedStream,
+			duplex: "half",
+		};
+		await proxyError(
+			await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/projects`, oversizedInit))),
+			413,
+			"BAD_REQUEST",
+		);
+
+		const wrongType = await mustRespond(
+			router(
+				proxyRequest(`${OPEN_DESIGN_PREFIX}/projects`, {
+					method: "POST",
+					headers: { "content-type": "text/csv" },
+					body: "a,b",
+				}),
+			),
+		);
+		await proxyError(wrongType, 415, "BAD_REQUEST");
+
+		const invalidJson = await mustRespond(
+			router(
+				proxyRequest(`${OPEN_DESIGN_PREFIX}/projects`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: "{",
+				}),
+			),
+		);
+		await proxyError(invalidJson, 400, "BAD_REQUEST");
+
+		const wrongZipType = await mustRespond(
+			router(
+				proxyRequest(`${OPEN_DESIGN_PREFIX}/import/claude-design`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: "{}",
+				}),
+			),
+		);
+		await proxyError(wrongZipType, 415, "BAD_REQUEST");
+
+		const emptyZip = await mustRespond(
+			router(
+				proxyRequest(`${OPEN_DESIGN_PREFIX}/import/claude-design`, {
+					method: "POST",
+					headers: { "content-type": "application/zip" },
+					body: new Blob([], { type: "application/zip" }),
+				}),
+			),
+		);
+		await proxyError(emptyZip, 400, "BAD_REQUEST");
+		expect(daemon.requests).toHaveLength(0);
+	});
+
+	it("times out a stalled request body with a typed 408", async () => {
+		const daemon = startDaemon(() => new Response("unexpected", { status: 500 }));
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+		const router = createOpenDesignRouter({ client, authorizeWrite: () => true, bodyIdleTimeoutMs: 20 });
+		const stalled = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode('{"name":"slow"'));
+			},
+		});
+		const init: RequestInit & { duplex: "half" } = {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: stalled,
+			duplex: "half",
+		};
+		const started = performance.now();
+		const response = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/projects`, init)));
+		await proxyError(response, 408, "TIMEOUT");
+		expect(performance.now() - started).toBeLessThan(1000);
+		expect(daemon.requests).toHaveLength(0);
+	});
+
+	it("bounds a scoped preview fetch and maps daemon failures without leaking a project name", async () => {
+		const daemon = startDaemon(request => {
+			if (request.path === "/api/projects/p404/raw/index.html") {
+				return new Response("missing", { status: 404 });
+			}
+			if (request.path === "/api/projects/p500/raw/index.html") {
+				return new Response("boom", { status: 500 });
+			}
+			return new Promise<Response>(() => {});
+		});
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+		const router = createOpenDesignRouter({ client, authorizeWrite: () => true, previewTimeoutMs: 20 });
+
+		const mint = async (projectId: string): Promise<string> => {
+			const response = await mustRespond(
+				router(
+					proxyRequest(`${OPEN_DESIGN_PREFIX}/projects/${projectId}/preview-scope`, {
+						method: "POST",
+					}),
+				),
+			);
+			expect(response.status).toBe(200);
+			return ((await response.json()) as { scope: string }).scope;
+		};
+
+		const missing = await mint("p404");
+		const notFound = await mustRespond(
+			router(proxyRequest(`${OPEN_DESIGN_PREFIX}/preview/${missing}/index.html`)),
+		);
+		expect(notFound.status).toBe(404);
+		expect(await notFound.text()).toBe("Not Found");
+
+		const broken = await mint("p500");
+		const failed = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/preview/${broken}/index.html`)));
+		await proxyError(failed, 500, "DAEMON_ERROR");
+
+		const stuck = await mint("stuck");
+		const started = performance.now();
+		const timedOut = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/preview/${stuck}/index.html`)));
+		await proxyError(timedOut, 504, "TIMEOUT");
+		expect(performance.now() - started).toBeLessThan(1000);
+	});
+
+	it("keeps SSE and export streams outside the preview deadline", async () => {
+		const daemon = startDaemon(async request => {
+			await Bun.sleep(25);
+			if (request.path === "/api/runs/r1/events") {
+				return new Response("event: done\ndata: {}\n\n", { headers: { "content-type": "text/event-stream" } });
+			}
+			if (request.path === "/api/projects/p1/export") {
+				return new Response("<!doctype html>exported", { headers: { "content-type": "text/html" } });
+			}
+			return new Response("unexpected", { status: 500 });
+		});
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+		const router = createOpenDesignRouter({ client, authorizeWrite: () => true, previewTimeoutMs: 1 });
+
+		const events = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/runs/r1/events`)));
+		expect(events.status).toBe(200);
+		expect(await events.text()).toContain("event: done");
+
+		const exported = await mustRespond(
+			router(
+				proxyRequest(`${OPEN_DESIGN_PREFIX}/projects/p1/export`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ format: "html", fileName: "index.html" }),
+				}),
+			),
+		);
+		expect(exported.status).toBe(200);
+		expect(await exported.text()).toContain("exported");
+	});
+
+	it("reports a throwing host gate to the diagnostic hook", async () => {
+		const daemon = startDaemon(() => new Response("unexpected", { status: 500 }));
+		const seen: unknown[] = [];
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+		const router = createOpenDesignRouter({
+			client,
+			authorizeWrite: async () => {
+				throw new Error("gate crashed");
+			},
+			onError: error => {
+				seen.push(error);
+			},
+		});
+		const response = await mustRespond(
+			router(
+				proxyRequest(`${OPEN_DESIGN_PREFIX}/projects`, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: "{}",
+				}),
+			),
+		);
+		await proxyError(response, 403, "FORBIDDEN");
+		expect(seen).toHaveLength(1);
+		expect(String(seen[0])).toContain("gate crashed");
+		expect(daemon.requests).toHaveLength(0);
 	});
 });

@@ -126,6 +126,10 @@ export interface OpenDesignRouterOptions {
 	scopeOwner?: (request: Request) => string | undefined;
 	/** Diagnostic hook for swallowed router-internal and host-gate failures. */
 	onError?: (error: unknown, request: Request) => void;
+	/** Deadline for raw preview daemon calls; defaults to 120 s. SSE/export streams never use it. */
+	previewTimeoutMs?: number;
+	/** Maximum idle gap while reading a request body; defaults to 30 s. */
+	bodyIdleTimeoutMs?: number;
 }
 
 /** Returns a response for requests under the Open Design prefix, `null` otherwise. */
@@ -170,7 +174,7 @@ export function createOpenDesignRouter(options: OpenDesignRouterOptions = {}): O
 				}
 			}
 
-			const requestOptions = await buildRequestOptions(request, url, route, params);
+			const requestOptions = await buildRequestOptions(request, url, route, params, options);
 			return finalizeResponse(await client.execute(route.action, requestOptions), route.action);
 		} catch (error) {
 			options.onError?.(error, request);
@@ -258,7 +262,7 @@ async function handlePreviewCapability(
 		if (method !== "GET") {
 			return errorResponse(405, "BAD_REQUEST", "Method not allowed", { allow: "GET" });
 		}
-		return serveScopedPreview(relative, client, previewScopes, request.signal);
+		return serveScopedPreview(relative, client, previewScopes, request.signal, options.previewTimeoutMs);
 	}
 
 	const mint = /^\/projects\/([^/]+)\/preview-scope$/.exec(relative);
@@ -280,7 +284,7 @@ async function handlePreviewCapability(
 		return errorResponse(403, "FORBIDDEN", "Open Design writes require host authorization", authorization.headers);
 	}
 
-	const body = await readJsonBody(request);
+	const body = await readJsonBody(request, options.bodyIdleTimeoutMs ?? BODY_IDLE_TIMEOUT_MS);
 	const entry = previewEntry(body);
 	const owner = options.scopeOwner?.(request);
 	const { scope, expiresAt } = previewScopes.mint(projectId, owner === undefined || owner === "" ? undefined : owner);
@@ -321,6 +325,7 @@ async function serveScopedPreview(
 	client: OpenDesignClient,
 	previewScopes: PreviewScopeStore,
 	signal: AbortSignal,
+	timeoutMs = PREVIEW_FILE_TIMEOUT_MS,
 ): Promise<Response> {
 	const match = /^\/preview\/([^/]+)\/(.+)$/.exec(relative);
 	const scope = match?.[1];
@@ -342,7 +347,7 @@ async function serveScopedPreview(
 	try {
 		response = await client.send(`/api/projects/${encodeURIComponent(bound.projectId)}/raw/${encoded}`, {
 			method: "GET",
-			signal: AbortSignal.any([signal, AbortSignal.timeout(PREVIEW_FILE_TIMEOUT_MS)]),
+			signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
 		});
 	} catch (error) {
 		if (error instanceof OpenDesignError && (error.status === 404 || error.status === 400)) return notFound();
@@ -479,11 +484,15 @@ async function buildRequestOptions(
 	url: URL,
 	route: CompiledRoute,
 	params: Readonly<Record<string, string>>,
+	routerOptions: OpenDesignRouterOptions,
 ): Promise<OpenDesignRequest> {
 	// Raw preview actions otherwise have no client cutoff. SSE and export streams keep only the caller's signal.
 	const signal =
 		PREVIEW_ACTIONS[route.action] === true
-			? AbortSignal.any([request.signal, AbortSignal.timeout(PREVIEW_FILE_TIMEOUT_MS)])
+			? AbortSignal.any([
+					request.signal,
+					AbortSignal.timeout(routerOptions.previewTimeoutMs ?? PREVIEW_FILE_TIMEOUT_MS),
+				])
 			: request.signal;
 	const options: OpenDesignRequest = { signal };
 	const id = params.id;
@@ -501,7 +510,10 @@ async function buildRequestOptions(
 	if (lastEventId) options.lastEventId = lastEventId;
 
 	if (route.method !== "POST") return options;
-	const body = route.action === "importClaudeDesign" ? await readZipBody(request) : await readJsonBody(request);
+	const body =
+		route.action === "importClaudeDesign"
+			? await readZipBody(request, routerOptions.bodyIdleTimeoutMs ?? BODY_IDLE_TIMEOUT_MS)
+			: await readJsonBody(request, routerOptions.bodyIdleTimeoutMs ?? BODY_IDLE_TIMEOUT_MS);
 	if (route.action === "generateMedia" && !hasMediaConfirmation(body)) {
 		throw new OpenDesignError("BAD_REQUEST", MEDIA_CONFIRMATION_REQUIRED, 400);
 	}
@@ -509,8 +521,8 @@ async function buildRequestOptions(
 	return options;
 }
 
-async function readJsonBody(request: Request): Promise<unknown> {
-	const { bytes, chunks, total } = await readBody(request, JSON_BODY_LIMIT);
+async function readJsonBody(request: Request, idleTimeoutMs: number): Promise<unknown> {
+	const { bytes, chunks, total } = await readBody(request, JSON_BODY_LIMIT, idleTimeoutMs);
 	if (total === 0) return undefined;
 
 	const contentType = (request.headers.get("content-type") ?? "").toLowerCase().split(";", 1)[0]?.trim() ?? "";
@@ -538,12 +550,12 @@ async function readJsonBody(request: Request): Promise<unknown> {
 	}
 }
 
-async function readZipBody(request: Request): Promise<Blob> {
+async function readZipBody(request: Request, idleTimeoutMs: number): Promise<Blob> {
 	const contentType = (request.headers.get("content-type") ?? "").toLowerCase().split(";", 1)[0]?.trim() ?? "";
 	if (contentType !== "" && ZIP_CONTENT_TYPES[contentType] !== true) {
 		throw new OpenDesignError("BAD_REQUEST", "Expected a ZIP request body", 415);
 	}
-	const { bytes, chunks, total } = await readBody(request, ZIP_BODY_LIMIT);
+	const { bytes, chunks, total } = await readBody(request, ZIP_BODY_LIMIT, idleTimeoutMs);
 	if (total === 0) {
 		throw new OpenDesignError("BAD_REQUEST", "Claude Design ZIP file required", 400);
 	}
@@ -560,7 +572,7 @@ interface ReadBodyResult {
 }
 
 /** Reads a request body with a hard byte cap and an idle deadline; Content-Length is checked first. */
-async function readBody(request: Request, limit: number): Promise<ReadBodyResult> {
+async function readBody(request: Request, limit: number, idleTimeoutMs: number): Promise<ReadBodyResult> {
 	const declared = request.headers.get("content-length");
 	const declaredLength = declared === null ? Number.NaN : Number(declared);
 	if (Number.isFinite(declaredLength) && declaredLength > limit) {
@@ -577,7 +589,7 @@ async function readBody(request: Request, limit: number): Promise<ReadBodyResult
 				const { promise: timeout, reject } = Promise.withResolvers<never>();
 				const idle = setTimeout(
 					() => reject(new OpenDesignError("TIMEOUT", "Request body read timed out", 408)),
-					BODY_IDLE_TIMEOUT_MS,
+					idleTimeoutMs,
 				);
 				try {
 					const read = reader.read();
