@@ -655,7 +655,13 @@ function ProjectTemplateDetail({
 				const createProject = (startRun: boolean) => {
 					if (action.pending) return;
 					void action.run(async () => {
-						const project = await createOdProject({ name });
+						// `kind: "template"` + `templateId` is what makes the daemon copy the
+						// saved snapshot's files into the new project; without it the project
+						// is created empty and the template's design is silently lost.
+						const project = await createOdProject({
+							name,
+							metadata: { kind: "template", templateId: template.id, templateLabel: name },
+						});
 						navigate(startRun ? { tab: "runs", id: `new:${project.id}` } : { tab: "projects", id: project.id });
 						return startRun ? `Created ${project.name}; open the run form to start.` : `Created ${project.name}`;
 					});

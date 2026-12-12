@@ -83,8 +83,13 @@ export const getOdAgents = (signal?: AbortSignal) => list<OdAgent>("agents", "ag
 // ── projects ────────────────────────────────────────────────────────────────
 export const getOdProjects = (signal?: AbortSignal) => list<OdProject>("projects", "projects", { signal });
 export const getOdProject = (id: string, signal?: AbortSignal) => item<OdProject>("project", "project", { id, signal });
-export const createOdProject = (body: { name: string; skillId?: string; designSystemId?: string }) =>
-	item<OdProject>("createProject", "project", { body });
+export const createOdProject = (body: {
+	name: string;
+	skillId?: string;
+	designSystemId?: string;
+	/** Daemon-owned project metadata; `kind: "template"` + `templateId` seeds a saved template's files. */
+	metadata?: Record<string, unknown>;
+}) => item<OdProject>("createProject", "project", { body });
 export const deleteOdProject = (id: string) => call<unknown>("deleteProject", { id });
 export const duplicateOdProject = (id: string, name?: string) =>
 	item<OdProject>("duplicateProject", "project", { id, body: name ? { name } : {} });
