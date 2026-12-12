@@ -51,7 +51,7 @@ All thirteen `details.kind` values are covered:
 | `mediaTask` | Submission receipt or wait snapshot: task id, project, surface/model, progress lines, completed file name/size/MIME, explicit placeholder labels for stubs, and failure/interruption messages with the classified next step. |
 | `artifact` | Name/id and optional thumbnail, plus an inline preview only when the result carries inline content. |
 | `export` | Export file name, format badge and formatted byte size. |
-| `designSystem` | Title, status, category, surface, source, summary, up to 8 palette swatches (colored only for valid hex values) and up to 8 font names. |
+| `designSystem` | Title, status, category, surface, source, summary, up to 8 palette swatches and up to 8 font names. Every swatch shows its raw value; hex, named, and functional CSS colors (for example `rgb()`, `hsl()`, and `oklch()`) are colored when accepted. |
 | `designSystemList` | Table of name, category, palette and source (first 8 rows, expandable). |
 | `skillList` | Table of skill, category, mode and description (first 8 rows, expandable). |
 | `pluginList` | Table of plugin, version, trust and description (first 8 rows, expandable). |
@@ -64,9 +64,9 @@ Safety and offline behavior:
 
 - Card text is rendered by React and therefore escaped; model-authored HTML appears only inside the sandboxed artifact iframe.
 - Only absolute `http(s)` URLs without userinfo become links. They open in a new tab with `rel="noopener noreferrer"`. A relative `previewUrl` is host-only: the guest shows a note instead of linking to it or fetching it.
-- Thumbnails are limited to inline `data:image/(png|jpeg|webp|gif);base64,` payloads whose decoded size is at most 64 KiB — the raster types the host thumbnail producer emits. SVG, AVIF, remote URLs and every other MIME type or scheme are rejected.
-- An `artifact` card shows an inline preview only when inline content was captured. The preview is a manually expanded `<iframe sandbox="allow-scripts">` — never `allow-same-origin` — whose document is prefixed with a CSP that denies network access, forms, `<base>` and objects, allowing only inline scripts and styles, `data:` fonts, and `data:`/`blob:` images and media.
-- The CSP is inserted where a browser honors it: right after a real `<head …>`, else in a new `<head>` after a real `<html …>`, else after the doctype, else before the fragment. Head-like text inside comments, `<script>`/`<style>`/`<textarea>` bodies and quoted attribute values is never treated as an element. Real `<meta http-equiv="refresh">` pragmas are removed, because a refresh navigates the frame regardless of CSP.
+- Thumbnails are limited to inline `data:image/(png|jpeg|webp|gif);base64,` payloads whose **complete data URL** is at most 64 KiB. The decoded bytes must have the raster signature matching the declared PNG, JPEG, WebP, or GIF type. SVG, AVIF, remote URLs, signature mismatches, and every other MIME type or scheme are rejected.
+- An `artifact` card shows an inline preview only when inline content was captured. The preview is a manually expanded `<iframe sandbox="allow-scripts">` — never `allow-same-origin` — so scripts run in an **opaque origin**. Its CSP blocks subresource requests, forms, `<base>` and objects while allowing only inline scripts and styles, `data:` fonts, and `data:`/`blob:` images and media.
+- The preview document starts with an explicit, parser-created `<head>` containing the CSP as a `<meta>` element; that head is closed before any authored markup, so malformed comments, foreign content, templates, body tags, and fake heads cannot relocate the policy. Authored `http-equiv` metas, including refresh pragmas and additional CSPs, are removed.
 - Open Design cards and their inline previews make no daemon or proxy requests in static exports. Standard session exports retain their existing `marked`/`highlight.js` downloads; only an external link the user chooses to click adds another request.
 - Media task cards never submit generation or poll the daemon; they render only the receipt or wait snapshot stored in the tool result. Outputs flagged `intentionalStub` or `usedStubFallback` are labeled as placeholders and never presented as generated deliverables.
 

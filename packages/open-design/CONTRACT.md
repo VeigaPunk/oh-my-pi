@@ -128,8 +128,9 @@ and `OPEN_DESIGN_ROUTES`.
 areas above. Every result carries `details: OpenDesignToolDetails` (defined in `contract.ts`), a tagged
 union by `kind`: `status`, `project`, `projectList`, `run`, `mediaTask`, `artifact`, `export`, `designSystem`,
 `designSystemList`, `skillList`, `pluginList`, `deploy`, `error`. Previews are referenced by
-`previewUrl` relative to the proxy prefix (when present) plus an optional inline `thumbnailDataUrl`
-(≤ 64 KiB) so the collab transcript and the exported HTML viewer render without daemon access.
+`previewUrl` relative to the proxy prefix (when present) plus an optional inline `thumbnailDataUrl` whose
+complete data URL is ≤ 64 KiB, so the collab transcript and the exported HTML viewer render without daemon
+access.
 
 The agent actions `generate_media` (exec; project `id`) and `wait_media_task` (read; task `id`)
 map to the `generateMedia` and `waitMediaTask` proxy actions. Results carry
