@@ -4,7 +4,22 @@
  */
 
 import type { Tone } from "../ui/Badge";
-import type { OdProjectFile, OdRunEvent, OdRunStatus } from "./types";
+import type {
+	AudioKind,
+	GenerateMediaRequest,
+	MediaFailureNextStep,
+	MediaModel,
+	MediaTaskStatus,
+	OdCloudMediaModels,
+	OdExportFormat,
+	OdMediaModels,
+	OdProjectFile,
+	OdRunEvent,
+	OdRunStatus,
+	OpenDesignPreviewScope,
+	ProjectMediaTask,
+	ProjectMediaTaskFile,
+} from "./types";
 
 export type OdTab =
 	| "overview"
@@ -86,6 +101,34 @@ export function isTerminalRun(status: OdRunStatus | string | undefined): boolean
 	return status === "succeeded" || status === "failed" || status === "canceled";
 }
 
+/** Badge tone for the daemon's project, deployment and media status words. */
+export function statusTone(status: string): Tone {
+	switch (status.toLowerCase()) {
+		case "ready":
+		case "live":
+		case "succeeded":
+		case "done":
+		case "completed":
+			return "ok";
+		case "failed":
+		case "error":
+			return "bad";
+		case "running":
+		case "queued":
+		case "building":
+		case "pending":
+		case "in_progress":
+			return "accent";
+		case "canceled":
+		case "cancelled":
+		case "paused":
+		case "interrupted":
+			return "warn";
+		default:
+			return "neutral";
+	}
+}
+
 /**
  * Accept only plain CSS color literals from the daemon before they reach a
  * `style` attribute (hex, rgb/hsl/oklch/oklab/lab/lch functions, named colors).
@@ -142,6 +185,253 @@ export function pickEntryFile(files: readonly OdProjectFile[]): OdProjectFile | 
 export function toMillis(value: number | null | undefined): number | null {
 	if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return null;
 	return value < 1e12 ? value * 1000 : value;
+}
+
+/** Minted preview scopes live 30 minutes; refresh this long before expiry. */
+export const PREVIEW_SCOPE_REFRESH_WINDOW_MS = 5 * 60_000;
+
+/** Whether a preview scope is missing, malformed, or close enough to expiry to mint a new one. */
+export function shouldRefreshPreviewScope(
+	scope: Pick<OpenDesignPreviewScope, "expiresAt"> | null | undefined,
+	nowMs = Date.now(),
+	windowMs = PREVIEW_SCOPE_REFRESH_WINDOW_MS,
+): boolean {
+	return !scope || !Number.isFinite(scope.expiresAt) || scope.expiresAt - nowMs <= windowMs;
+}
+
+/** Why one export format can or cannot run for the selected project file. */
+export function exportFormatAvailability(
+	format: OdExportFormat,
+	file: Pick<OdProjectFile, "name" | "mime"> | null,
+): { enabled: boolean; reason: string } {
+	if (!file) return { enabled: false, reason: "Pick a file to export" };
+	if (format === "zip") return { enabled: true, reason: "Export project archive as ZIP" };
+	if (format === "mp4") {
+		return /\.mp4$/i.test(file.name) || file.mime === "video/mp4"
+			? { enabled: true, reason: "Export as MP4" }
+			: { enabled: false, reason: "MP4 export requires a rendered .mp4 file" };
+	}
+	const label = format.toUpperCase();
+	if (/\.(?:mp4|webm|mov)$/i.test(file.name) || file.mime.startsWith("video/"))
+		return { enabled: false, reason: `Cannot export a video file as ${label}` };
+	if (/\.(?:mp3|wav|ogg|m4a|flac)$/i.test(file.name) || file.mime.startsWith("audio/"))
+		return { enabled: false, reason: `Cannot export an audio file as ${label}` };
+	if (/\.pdf$/i.test(file.name) || file.mime === "application/pdf") {
+		return format === "pdf"
+			? { enabled: true, reason: "Export as PDF" }
+			: { enabled: false, reason: `Cannot export a PDF file as ${label}` };
+	}
+	if (/\.(?:png|jpe?g|gif|webp|svg)$/i.test(file.name) || file.mime.startsWith("image/")) {
+		return format === "image"
+			? { enabled: true, reason: "Export as Image" }
+			: { enabled: false, reason: `Cannot export an image file as ${label}` };
+	}
+	return { enabled: true, reason: format === "image" ? "Export as Image" : `Export as ${label}` };
+}
+
+/**
+ * Reference images are project-relative file names, never URLs or host paths:
+ * split a newline/comma list, cap it at 16, and reject anything the daemon
+ * would refuse. `image` is the primary reference, `images` the extras.
+ */
+export function parseMediaReferencePaths(raw: string): { image?: string; images?: string[]; error?: string } {
+	const entries = raw
+		.split(/[\n,]/)
+		.map(entry => entry.trim())
+		.filter(entry => entry.length > 0);
+	if (entries.length === 0) return {};
+	if (entries.length > 16) return { error: "Reference images: at most 16 files" };
+	for (const entry of entries) {
+		if (/^(?:~|[a-z][\w+.-]*(?::|%3a))/i.test(entry))
+			return { error: `Reference image must be a project-relative path: ${entry}` };
+		if (entry.startsWith("/") || entry.includes("\\") || entry.length > 1024)
+			return { error: `Reference image must be a project-relative path: ${entry}` };
+		if (/[\u0000-\u001f\u007f]/.test(entry))
+			return { error: `Reference image must be a project-relative path: ${entry}` };
+		if (entry.split("/").some(segment => segment === "." || segment === ".."))
+			return { error: `Reference image must be a project-relative path: ${entry}` };
+		if (!/\.(?:png|jpe?g|gif|webp)$/i.test(entry))
+			return { error: `Reference images must be PNG, JPEG, WebP or GIF files: ${entry}` };
+	}
+	return entries.length === 1 ? { image: entries[0] } : { image: entries[0], images: entries.slice(1) };
+}
+
+/** One catalogue row the generation form can pick, tagged with the catalogue it came from. */
+export interface MediaModelChoice {
+	id: string;
+	label: string;
+	provider: string;
+	/** `cloud` is this workspace's Vela catalogue; `static` is the daemon's fixed catalogue. */
+	source: "cloud" | "static";
+	default?: boolean;
+}
+
+/**
+ * Models the form may pick for one surface. Workspace Cloud entries come only
+ * from the cloud response; static entries are listed apart and never imply
+ * workspace availability. An id present in both keeps its cloud row.
+ */
+export function mediaModelChoices(
+	catalog: OdMediaModels | null | undefined,
+	cloud: OdCloudMediaModels | null | undefined,
+	surface: GenerateMediaRequest["surface"],
+	audioKind: AudioKind = "music",
+): MediaModelChoice[] {
+	const choices: MediaModelChoice[] = [];
+	const seen = new Set<string>();
+	const add = (models: readonly MediaModel[] | undefined, source: MediaModelChoice["source"]) => {
+		for (const model of models ?? []) {
+			if (seen.has(model.id)) continue;
+			seen.add(model.id);
+			choices.push({
+				id: model.id,
+				label: model.label || model.id,
+				provider: model.provider,
+				source,
+				default: model.default,
+			});
+		}
+	};
+	if (surface === "image") {
+		add(cloud?.image, "cloud");
+		add(catalog?.image, "static");
+	} else if (surface === "video") {
+		add(cloud?.video, "cloud");
+		add(catalog?.video, "static");
+	} else {
+		add(catalog?.audio?.[audioKind], "static");
+	}
+	return choices;
+}
+
+/** Inputs of one generation form submission; numbers stay strings until validated. */
+export interface MediaGenerationDraft {
+	surface: GenerateMediaRequest["surface"];
+	model: string;
+	prompt?: string;
+	output?: string;
+	aspect?: string;
+	quality?: string;
+	resolution?: string;
+	duration?: string;
+	voice?: string;
+	language?: string;
+	audioKind?: AudioKind;
+	loop?: boolean;
+	promptInfluence?: string;
+	references?: string;
+}
+
+function optionalText(value: string | undefined): string | undefined {
+	const text = value?.trim();
+	return text ? text : undefined;
+}
+
+function optionalNumber(value: string | undefined): number | undefined {
+	const text = value?.trim();
+	if (!text) return undefined;
+	const parsed = Number(text);
+	return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+/**
+ * The body for one confirmed submission, or why it cannot be sent. The
+ * confirmation is never defaulted: a caller must pass `true` explicitly.
+ */
+export function buildMediaGenerationBody(
+	draft: MediaGenerationDraft,
+	confirmed: boolean,
+): { body?: GenerateMediaRequest; error?: string } {
+	if (!confirmed) return { error: "Confirm that this submission uses a media provider and may incur charges." };
+	const model = draft.model.trim();
+	if (!model) return { error: "Choose a model." };
+	const references = parseMediaReferencePaths(draft.references ?? "");
+	if (references.error) return { error: references.error };
+	const body: GenerateMediaRequest = { confirm: true, surface: draft.surface, model };
+	const prompt = optionalText(draft.prompt);
+	if (prompt !== undefined) body.prompt = prompt;
+	const output = optionalText(draft.output);
+	if (output !== undefined) body.output = output;
+	if (draft.surface !== "audio") {
+		const aspect = optionalText(draft.aspect);
+		if (aspect !== undefined) body.aspect = aspect;
+		const quality = optionalText(draft.quality);
+		if (quality !== undefined) body.quality = quality;
+		const resolution = optionalText(draft.resolution);
+		if (resolution !== undefined) body.resolution = resolution;
+		const duration = optionalNumber(draft.duration);
+		if (duration !== undefined) body.duration = duration;
+	} else {
+		body.audioKind = draft.audioKind ?? "music";
+		const duration = optionalNumber(draft.duration);
+		if (duration !== undefined) body.duration = duration;
+		const voice = optionalText(draft.voice);
+		if (voice !== undefined) body.voice = voice;
+		const language = optionalText(draft.language);
+		if (language !== undefined) body.language = language;
+		if (draft.loop === true) body.loop = true;
+		const influence = optionalNumber(draft.promptInfluence);
+		if (influence !== undefined) body.promptInfluence = influence;
+	}
+	if (references.image !== undefined) body.image = references.image;
+	if (references.images !== undefined) body.images = references.images;
+	return { body };
+}
+
+/** Whether a finished output is a placeholder, never a deliverable. */
+export function isPlaceholderMediaFile(
+	file: Pick<ProjectMediaTaskFile, "intentionalStub" | "usedStubFallback"> | null | undefined,
+): boolean {
+	return file?.intentionalStub === true || file?.usedStubFallback === true;
+}
+
+/** Human guidance for the daemon's failure `nextStep`; never an automatic retry. */
+export const MEDIA_NEXT_STEP_HINTS: Record<MediaFailureNextStep, string> = {
+	"revise-request": "Revise the prompt or references, then submit a new generation.",
+	"switch-model": "Choose another model, then submit a new generation.",
+	"open-settings": "Open the media provider settings, then submit a new generation.",
+	"sign-in": "Sign in to the media provider, then submit a new generation.",
+	"add-credit": "Add credit to the provider account, then submit a new generation.",
+	"confirm-paid-resubmission": "Confirm the paid resubmission in Open Design; this dashboard never retries.",
+	"retry-later": "The provider is busy; submit a new generation later.",
+	"update-app": "Update Open Design until it supports this request, then try again.",
+	unsupported: "The provider does not support this model or request.",
+	"contact-support": "Contact the media provider's support.",
+};
+
+/** One daemon media task mapped for a table row. */
+export interface MediaTaskRow {
+	/** React row key: always the daemon's `taskId`. */
+	key: string;
+	taskId: string;
+	surface: string | null;
+	model: string | null;
+	status: MediaTaskStatus;
+	progressCount: number;
+	fileName: string | null;
+	fileSize: number | null;
+	fileMime: string | null;
+	/** `intentionalStub`/`usedStubFallback`: the file is a placeholder, not a deliverable. */
+	placeholder: boolean;
+	errorMessage: string | null;
+	nextStep: MediaFailureNextStep | null;
+}
+
+export function mediaTaskRows(tasks: readonly ProjectMediaTask[]): MediaTaskRow[] {
+	return tasks.map(task => ({
+		key: task.taskId,
+		taskId: task.taskId,
+		surface: task.surface ?? null,
+		model: task.model ?? null,
+		status: task.status,
+		progressCount: task.progressCount,
+		fileName: task.file?.name ?? null,
+		fileSize: task.file?.size ?? null,
+		fileMime: task.file?.mime ?? null,
+		placeholder: isPlaceholderMediaFile(task.file),
+		errorMessage: task.error?.message ?? null,
+		nextStep: task.error?.nextStep ?? null,
+	}));
 }
 
 export type RunEventKind = "text" | "thinking" | "tool" | "status" | "error" | "end" | "other";
