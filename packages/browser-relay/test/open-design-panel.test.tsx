@@ -133,6 +133,7 @@ interface Harness {
 	cancel: { calls: number; failNext: boolean; runs: OpenDesignRun[] };
 	previewCalls: { client: number; projectId: string }[];
 	previews: OpenDesignPreview[];
+	previewFailures: number;
 	timers: FakeTimer[];
 	/** Clip captures the worker was asked for; resolve one to hand the panel a page (or null when cancelled). */
 	clipPages: { resolve(value: PageClip | null): void }[];
@@ -241,6 +242,7 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 	const cancel: Harness["cancel"] = { calls: 0, failNext: false, runs: [] };
 	const previewCalls: Harness["previewCalls"] = [];
 	const previews: Harness["previews"] = [];
+	let previewFailures = 0;
 	const clipPages: Harness["clipPages"] = [];
 	const clipInputs: Harness["clipInputs"] = [];
 	const starts: Harness["starts"] = [];
@@ -294,6 +296,10 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 			},
 			preview: async projectId => {
 				previewCalls.push({ client, projectId });
+				if (harness.previewFailures > 0) {
+					harness.previewFailures--;
+					throw new Error("preview mint failed");
+				}
 				return previews.shift() ?? { contentType: "text/html; charset=utf-8", html: "<p>preview</p>" };
 			},
 			exportProject: async () => ({ blob: new Blob(["x"]), filename: "x.zip" }),
@@ -406,6 +412,12 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 		cancel,
 		previewCalls,
 		previews,
+		get previewFailures() {
+			return previewFailures;
+		},
+		set previewFailures(value: number) {
+			previewFailures = value;
+		},
 		timers,
 		clipPages,
 		clipInputs,
@@ -573,6 +585,28 @@ describe("Open Design panel runs", () => {
 		expect(harness.panel.hasButton("Start run")).toBe(true);
 	});
 
+	it("resumes an active daemon run on the rebuilt gateway instead of orphaning it", async () => {
+		const harness = await mount();
+		await prepareRun(harness);
+		await harness.panel.click("Start run");
+		expect(harness.streams).toHaveLength(1);
+
+		await act(async () => harness.connectWorker());
+		await settle();
+		expect(harness.streams[0]?.signal.aborted).toBe(true);
+		expect(harness.streams).toHaveLength(2);
+		expect(harness.panel.text()).toContain("reconnecting to the existing run");
+		expect(harness.panel.hasButton("Cancel run")).toBe(true);
+		expect(harness.cancel.calls).toBe(0);
+
+		harness.streams[1]?.end();
+		await settle();
+		harness.runFetches[0]?.resolve({ id: "run-1", projectId: "p1", status: "succeeded" });
+		await settle();
+		expect(harness.panel.text()).toContain("Run succeeded.");
+		expect(harness.panel.hasButton("Start run")).toBe(true);
+	});
+
 	it("aborts the live stream and cancels the daemon run when the panel unmounts", async () => {
 		const harness = await mount();
 		await prepareRun(harness);
@@ -643,6 +677,35 @@ describe("Open Design panel preview", () => {
 			{ client: 1, projectId: "p1" },
 			{ client: 2, projectId: "p1" },
 		]);
+	});
+
+	it("keeps the still-valid preview on screen when a background renewal fails", async () => {
+		const harness = await mount({ fakeTimers: true });
+		harness.previews.push({ ...SCOPED, expiresAt: Date.now() + PREVIEW_SCOPE_TTL_MS });
+		await harness.panel.click("Projects");
+		await harness.panel.clickSelector(".od-list-btn");
+		const renewal = harness.timers.find(timer => !timer.cancelled && timer.delay > 1_000);
+		expect(renewal).toBeDefined();
+		harness.previewFailures = 1;
+
+		await act(async () => renewal?.run());
+		await settle();
+		expect(harness.panel.text()).toContain("preview mint failed");
+		expect(harness.panel.container.querySelector("iframe")?.getAttribute("src")).toBe(SCOPED.url);
+		expect(harness.previewCalls).toHaveLength(2);
+	});
+
+	it("pauses renewal while the Open Design surface is hidden or another section is open", async () => {
+		const harness = await mount({ fakeTimers: true });
+		harness.previews.push({ ...SCOPED, expiresAt: Date.now() + PREVIEW_SCOPE_TTL_MS });
+		await harness.panel.click("Projects");
+		await harness.panel.clickSelector(".od-list-btn");
+		const renewal = harness.timers.find(timer => !timer.cancelled && timer.delay > 1_000);
+		expect(renewal).toBeDefined();
+
+		await harness.panel.click("Create");
+		expect(renewal?.cancelled).toBe(true);
+		expect(harness.previewCalls).toHaveLength(1);
 	});
 
 	it("cancels the scheduled renewal when the panel closes", async () => {
