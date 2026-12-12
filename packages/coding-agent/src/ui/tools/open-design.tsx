@@ -20,9 +20,16 @@ import type { ToolHead, ToolPresenter, ToolView, ToolViewState } from "./contrac
 import { resultText } from "./default";
 import { registerToolPresenter } from "./registry";
 
+/** Actions the tool schema accepts (the raw stream/media client actions are not tool actions). */
+export type OpenDesignToolAction =
+	| Exclude<OpenDesignAction, "runEvents" | "generateMedia" | "waitMediaTask">
+	| "waitRun"
+	| "generate_media"
+	| "wait_media_task";
+
 /** Args the `open_design` tool accepts. */
 export interface OpenDesignArgs {
-	readonly action?: OpenDesignAction | "waitRun" | "generate_media" | "wait_media_task";
+	readonly action?: OpenDesignToolAction;
 	readonly id?: string;
 	readonly name?: string;
 	readonly query?: Readonly<Record<string, string>>;
@@ -44,6 +51,8 @@ export interface OpenDesignTermRow {
 
 /** Terminal facts of the `open-design` look. */
 export type OpenDesignTerm = {
+	/** Real body rows behind `rows`, when `rows` ends with a truncation marker. */
+	readonly total?: number;
 	readonly look: "open-design";
 	readonly result?: boolean;
 	/** `Open Design`. */
@@ -78,11 +87,11 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
 	wait_media_task: "wait media task",
 };
 
-/** The action as people read it (`createProject` → `create project`). */
+/** The action as people read it (`createProject` → `create project`); unknown text is sanitized. */
 export function openDesignActionLabel(action: string | undefined): string | undefined {
 	const name = action?.trim();
 	if (!name) return undefined;
-	return ACTION_LABELS[name] ?? name.replace(/([a-z\d])([A-Z])/g, "$1 $2").toLowerCase();
+	return ACTION_LABELS[name] ?? oneLine(name.replace(/([a-z\d])([A-Z])/g, "$1 $2"), TRUNCATE_LENGTHS.SHORT);
 }
 
 /** Text made safe for a row: no controls, tabs expanded, one line, truncated. */
@@ -109,6 +118,8 @@ interface Presentation {
 	readonly subject?: string;
 	readonly facts: readonly string[];
 	readonly rows: readonly OpenDesignTermRow[];
+	/** Real rows behind `rows`, when `rows` ends with a truncation marker. */
+	readonly total?: number;
 	readonly note?: string;
 	readonly empty?: string;
 	readonly error?: string;
@@ -164,14 +175,16 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 		}
 		case "project": {
 			const files = details.files;
+			// `fileCount` is the daemon's total; `files` is capped and must not become the headline count.
+			const total = details.fileCount ?? files?.length ?? 0;
 			const rows: OpenDesignTermRow[] = (files ?? []).slice(0, MAX_ROWS).map(file => ({
 				label: oneLine(file.name, TRUNCATE_LENGTHS.CONTENT) ?? "file",
 				value: fileValue(file),
 			}));
-			const hidden = (files?.length ?? 0) - rows.length;
+			const hidden = total - rows.length;
 			if (hidden > 0) rows.push({ label: `… ${hidden} more`, tone: "muted" });
 			const facts: string[] = [];
-			if (files !== undefined) facts.push(formatCount("file", files.length));
+			if (files !== undefined || details.fileCount !== undefined) facts.push(formatCount("file", total));
 			facts.push(...media);
 			return {
 				subject:
@@ -179,8 +192,9 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 					oneLine(details.project?.id, TRUNCATE_LENGTHS.LINE),
 				facts,
 				rows,
+				total,
 				note,
-				empty: files !== undefined && files.length === 0 && !note ? "no files" : undefined,
+				empty: total === 0 && !note ? "no files" : undefined,
 			};
 		}
 		case "projectList": {
@@ -198,6 +212,7 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 								"project",
 						),
 				),
+				total: projects.length,
 				note,
 				empty: projects.length === 0 ? "no projects" : undefined,
 			};
@@ -207,10 +222,14 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 			const rows: OpenDesignTermRow[] = [];
 			const runError = oneLine(run?.error, TRUNCATE_LENGTHS.LONG);
 			if (runError) rows.push({ label: runError, tone: "error" });
-			for (const event of (details.events ?? []).slice(-MAX_ROWS)) {
+			const events = details.events ?? [];
+			// Runs progress toward their latest event; show newest first so the collapsed preview is the tail.
+			for (const event of events.slice(-MAX_ROWS).reverse()) {
 				const label = oneLine(event, TRUNCATE_LENGTHS.LONG);
 				if (label) rows.push({ label, tone: "muted" });
 			}
+			const hiddenEvents = events.length - Math.min(events.length, MAX_ROWS);
+			if (hiddenEvents > 0) rows.push({ label: `… ${hiddenEvents} earlier events`, tone: "muted" });
 			const facts: string[] = [];
 			const status = oneLine(run?.status, TRUNCATE_LENGTHS.SHORT);
 			if (status) facts.push(status);
@@ -228,6 +247,7 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 				subject: oneLine(run?.id, TRUNCATE_LENGTHS.LINE),
 				facts,
 				rows,
+				total: rows.length - (hiddenEvents > 0 ? 1 : 0) + hiddenEvents,
 				note,
 				empty: facts.length === 0 && rows.length === 0 ? "no run data" : undefined,
 			};
@@ -238,7 +258,8 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 			const facts: string[] = [task.status];
 			const failed = task.status === "failed" || task.status === "interrupted";
 			if ("nextSince" in task) {
-				if (task.error?.nextStep) facts.push(task.error.nextStep);
+				const nextStep = oneLine(task.error?.nextStep, TRUNCATE_LENGTHS.SHORT);
+				if (nextStep) facts.push(nextStep);
 				if (task.file) {
 					if (task.file.intentionalStub || task.file.usedStubFallback) facts.push("placeholder");
 					rows.push({
@@ -321,6 +342,7 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 								"design system",
 						),
 				),
+				total: systems.length,
 				note,
 				empty: systems.length === 0 ? "no design systems" : undefined,
 			};
@@ -340,6 +362,7 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 								"skill",
 						),
 				),
+				total: skills.length,
 				note,
 				empty: skills.length === 0 ? "no skills" : undefined,
 			};
@@ -356,6 +379,7 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 			return {
 				facts: [formatCount("plugin", plugins.length), ...media],
 				rows,
+				total: plugins.length,
 				note,
 				empty: plugins.length === 0 ? "no plugins" : undefined,
 			};
@@ -402,6 +426,7 @@ function presentText(text: string, partial: boolean): Presentation {
 	return {
 		facts: [],
 		rows,
+		total,
 		note: partial ? "partial" : undefined,
 		empty: total === 0 ? "no output" : undefined,
 	};
@@ -454,10 +479,12 @@ function viewOf(
 	state: ToolViewState,
 	result: boolean,
 ): ToolView {
-	const partial = state.isPartial && state.cancelled !== true;
+	// A pending call is waiting, not partial; only a streamed result can be partial.
+	const partial = result && state.isPartial && state.cancelled !== true;
 	const cancelled = state.cancelled === true;
 	const action = openDesignActionLabel(args?.action);
 	const rows = presentation.rows;
+	const facts = presentation.facts.slice(0, MAX_FACTS);
 	const body: JSXNode[] = [];
 	if (rows.length > 0) {
 		body.push(
@@ -490,8 +517,9 @@ function viewOf(
 			title: "Open Design",
 			...(action ? { action } : {}),
 			...(presentation.subject ? { subject: presentation.subject } : {}),
-			...(presentation.facts.length > 0 ? { facts: presentation.facts } : {}),
+			...(facts.length > 0 ? { facts } : {}),
 			...(rows.length > 0 ? { rows } : {}),
+			...(presentation.total !== undefined ? { total: presentation.total } : {}),
 			...(presentation.note ? { note: presentation.note } : {}),
 			...(presentation.empty ? { empty: presentation.empty } : {}),
 			...(presentation.error ? { error: presentation.error } : {}),
