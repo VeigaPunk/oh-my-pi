@@ -318,10 +318,7 @@ describe("preview scopes", () => {
 				init.headers = { "content-type": "application/json" };
 				init.body = JSON.stringify(body);
 			}
-			return proxyRequest(
-				`${OPEN_DESIGN_PREFIX}/projects/${encodeURIComponent(projectId)}/preview-scope`,
-				init,
-			);
+			return proxyRequest(`${OPEN_DESIGN_PREFIX}/projects/${encodeURIComponent(projectId)}/preview-scope`, init);
 		};
 
 		// `..` is normalized away by the URL parser before routing; these ids survive to validation.

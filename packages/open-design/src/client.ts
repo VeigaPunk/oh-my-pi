@@ -228,12 +228,7 @@ export class OpenDesignError extends Error {
 	/** A non-idempotent write may have committed before its response was lost; do not blindly retry it. */
 	readonly outcomeUnknown?: boolean;
 
-	constructor(
-		code: OpenDesignErrorCode,
-		message: string,
-		status: number,
-		options: { outcomeUnknown?: boolean } = {},
-	) {
+	constructor(code: OpenDesignErrorCode, message: string, status: number, options: { outcomeUnknown?: boolean } = {}) {
 		super(message);
 		this.name = "OpenDesignError";
 		this.code = code;
@@ -460,9 +455,7 @@ export class OpenDesignClient {
 		const id = requireId(options.id);
 		const name = requireName(options.name);
 		const documentPreview = DOCUMENT_PREVIEW_EXTENSIONS[extensionOf(name)] === true;
-		const encoded = documentPreview
-			? encodeURIComponent(name)
-			: name.replace(/[^/]+/g, encodeURIComponent);
+		const encoded = documentPreview ? encodeURIComponent(name) : name.replace(/[^/]+/g, encodeURIComponent);
 		const path = documentPreview
 			? `/api/projects/${encodeURIComponent(id)}/files/${encoded}/preview`
 			: `/api/projects/${encodeURIComponent(id)}/raw/${encoded}`;
@@ -1093,7 +1086,8 @@ function idempotencyRequestId(value: unknown): string | undefined {
 
 /** The run message a critique request starts with, naming the caller's own brief or file when given. */
 function critiqueMessage(body: Record<string, unknown>, fileName: string | undefined): string {
-	const target = fileName === undefined ? "this project's current artifact" : `the artifact ${JSON.stringify(fileName)}`;
+	const target =
+		fileName === undefined ? "this project's current artifact" : `the artifact ${JSON.stringify(fileName)}`;
 	const brief = typeof body.message === "string" ? Array.from(body.message.trim()).slice(0, 2_000).join("") : "";
 	const focus = brief.length > 0 ? ` Focus: ${brief}` : "";
 	return `Run a 5-dimension design critique on ${target}: score philosophy, hierarchy, detail, functionality, and innovation; cite evidence and report Keep / Fix / Quick-wins.${focus}`;

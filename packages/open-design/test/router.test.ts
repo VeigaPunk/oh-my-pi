@@ -620,9 +620,7 @@ describe("createOpenDesignRouter", () => {
 		};
 
 		const missing = await mint("p404");
-		const notFound = await mustRespond(
-			router(proxyRequest(`${OPEN_DESIGN_PREFIX}/preview/${missing}/index.html`)),
-		);
+		const notFound = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/preview/${missing}/index.html`)));
 		expect(notFound.status).toBe(404);
 		expect(await notFound.text()).toBe("Not Found");
 

@@ -634,8 +634,12 @@ async function readJsonRecord(response: Response, what: string): Promise<Record<
 	try {
 		payload = await response.json();
 	} catch (error) {
-		if (typeof error === "object" && error !== null && "name" in error &&
-			(error.name === "AbortError" || error.name === "TimeoutError")) {
+		if (
+			typeof error === "object" &&
+			error !== null &&
+			"name" in error &&
+			(error.name === "AbortError" || error.name === "TimeoutError")
+		) {
 			throw new OpenDesignError("TIMEOUT", `${what} response was aborted`, 408);
 		}
 		throw new OpenDesignError("INVALID_RESPONSE", `${what} response is not valid JSON`, 502);

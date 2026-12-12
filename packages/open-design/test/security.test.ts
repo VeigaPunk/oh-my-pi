@@ -375,10 +375,7 @@ describe("browser-facing error sanitization", () => {
 
 	it("truncates long daemon text to the documented 200-character ceiling", async () => {
 		const daemon = startDaemon(() =>
-			Response.json(
-				{ error: { message: `ENOENT open '/home/u/secret/x' ${"a".repeat(500)}` } },
-				{ status: 500 },
-			),
+			Response.json({ error: { message: `ENOENT open '/home/u/secret/x' ${"a".repeat(500)}` } }, { status: 500 }),
 		);
 		const client = new OpenDesignClient({ daemonUrl: daemon.url });
 		const router = createOpenDesignRouter({ client });

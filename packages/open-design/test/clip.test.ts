@@ -174,9 +174,7 @@ describe("clip adapter", () => {
 		);
 		expect(error).toBeInstanceOf(OpenDesignError);
 		expect(
-			daemon.requests.some(
-				request => request.method === "DELETE" && request.path === "/api/projects/clip-rollback",
-			),
+			daemon.requests.some(request => request.method === "DELETE" && request.path === "/api/projects/clip-rollback"),
 		).toBe(true);
 	});
 
@@ -219,10 +217,7 @@ describe("clip adapter", () => {
 			.filter(request => request.method === "DELETE")
 			.map(request => request.path)
 			.sort();
-		expect(deletedFiles).toEqual([
-			"/api/projects/p1/files/clip-screenshot.png",
-			"/api/projects/p1/files/clip.html",
-		]);
+		expect(deletedFiles).toEqual(["/api/projects/p1/files/clip-screenshot.png", "/api/projects/p1/files/clip.html"]);
 		expect(daemon.requests.some(request => request.method === "DELETE" && request.path === "/api/projects/p1")).toBe(
 			false,
 		);

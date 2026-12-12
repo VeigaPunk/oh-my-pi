@@ -411,9 +411,7 @@ describe("OpenDesignClient", () => {
 				throw new TypeError("connection reset");
 			},
 		});
-		const unreachable = clientError(
-			await rejectionOf(write.request("createProject", { body: { name: "Demo" } })),
-		);
+		const unreachable = clientError(await rejectionOf(write.request("createProject", { body: { name: "Demo" } })));
 		expect(unreachable.code).toBe("UNREACHABLE");
 		expect(writes).toBe(1);
 	});
@@ -465,9 +463,7 @@ describe("OpenDesignClient", () => {
 		});
 		const form = new FormData();
 		form.set("file", new Blob([], { type: "application/zip" }), "empty.zip");
-		const empty = clientError(
-			await rejectionOf(client.request("importClaudeDesign", { body: form })),
-		);
+		const empty = clientError(await rejectionOf(client.request("importClaudeDesign", { body: form })));
 		expect(empty.code).toBe("BAD_REQUEST");
 		expect(empty.status).toBe(400);
 
