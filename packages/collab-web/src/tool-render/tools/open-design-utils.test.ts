@@ -76,9 +76,13 @@ describe("safeImageDataUrl", () => {
 		expect(safeImageDataUrl("data:image/png;base64,AA==")).toBe("data:image/png;base64,AA==");
 	});
 
-	it("rejects SVG, other schemes and malformed base64", () => {
+	it("rejects SVG, AVIF, other schemes and malformed base64", () => {
 		for (const value of [
 			"data:image/svg+xml;base64,PHN2Zy8+",
+			// The host producer transcodes AVIF/HEIF input; a card never receives one.
+			"data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAA",
+			"data:image/heic;base64,AAAA",
+			"data:image/heif;base64,AAAA",
 			"data:text/html;base64,PGI+",
 			"https://example.com/a.png",
 			"data:image/png,AAAA",

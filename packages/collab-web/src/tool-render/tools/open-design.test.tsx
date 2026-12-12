@@ -254,14 +254,32 @@ describe("open_design hostile details", () => {
 		expect(html).not.toContain("Files · 50");
 	});
 
-	it("reads the real total from the project record when the details omit it", () => {
-		const files = Array.from({ length: 9 }, (_, index) => ({ name: `page-${index}.html` }));
+	it("reports the total the producer sets on the files action's project result", () => {
+		// `open_design {action:"files"}` answers with a project details payload: capped rows plus the total.
+		const files = Array.from({ length: 50 }, (_, index) => ({ name: `page-${index}.html` }));
 		const html = render(
-			detailsResult({ kind: "project", project: { id: "big", name: "Big", fileCount: 120 }, files }),
+			detailsResult({
+				kind: "project",
+				project: { id: "big", name: "Big" },
+				files,
+				fileCount: 120,
+				summary: "Big · 120 files · showing 50",
+			}),
 		);
 		expect(html).toContain('<span class="tv-kv-key">files</span><span class="tv-kv-val">120</span>');
 		expect(html).toContain("Files · 120");
-		expect(html).toContain("show all 9 of 120 files");
+		expect(html).toContain("show all 50 of 120 files");
+	});
+
+	it("ignores a fileCount that is not a plausible total for the rows it describes", () => {
+		const files = Array.from({ length: 9 }, (_, index) => ({ name: `page-${index}.html` }));
+		for (const reported of [3, -1, 8.5, Number.NaN, Number.POSITIVE_INFINITY, "120", null, true]) {
+			const html = render(
+				detailsResult({ kind: "project", project: { id: "big", name: "Big" }, files, fileCount: reported }),
+			);
+			expect(html).toContain('<span class="tv-kv-key">files</span><span class="tv-kv-val">9</span>');
+			expect(html).toContain("Files · 9");
+		}
 	});
 
 	it("keeps the embedded list length when no total is reported or the total is impossible", () => {

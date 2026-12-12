@@ -229,15 +229,14 @@ function ProjectBody({ details }: { details: Details }): ReactNode {
 	const status = statusText(project.status) ?? statusText(details.status);
 	const detailFiles = records(details.files);
 	const files = detailFiles.length > 0 ? detailFiles : records(project.files);
-	// The producer caps the embedded list and reports the real total in `fileCount`.
+	// The producer caps the embedded list at 50 and reports the real total in `fileCount`.
 	const embeddedFileCount = Array.isArray(details.files) || Array.isArray(project.files) ? files.length : null;
-	let fileCount = embeddedFileCount;
-	for (const raw of [details.fileCount, project.fileCount]) {
-		const reported = num(raw);
-		if (reported === null || !Number.isInteger(reported) || reported < files.length) continue;
-		fileCount = reported;
-		break;
-	}
+	const reportedFileCount = num(details.fileCount);
+	// A total below the rows it describes is impossible: keep the rows' own count.
+	const fileCount =
+		reportedFileCount !== null && Number.isInteger(reportedFileCount) && reportedFileCount >= files.length
+			? reportedFileCount
+			: embeddedFileCount;
 	return (
 		<>
 			<DetailSummary details={details} />

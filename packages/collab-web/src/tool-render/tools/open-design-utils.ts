@@ -50,10 +50,11 @@ const IMAGE_DATA_URL_RE = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0
 const MAX_IMAGE_BASE64_CHARS = 4 * Math.ceil(MAX_IMAGE_DATA_URL_BYTES / 3);
 
 /**
- * Accepts only an inline `data:image/(png|jpeg|webp|gif);base64,` payload,
- * validates the base64 alphabet/padding and the decoded size (≤ 64 KiB), and
- * returns the original string. SVG and every other scheme or MIME are
- * rejected; nothing is fetched or decoded into image data.
+ * Accepts only an inline `data:image/(png|jpeg|webp|gif);base64,` payload —
+ * exactly the raster types the host thumbnail producer emits — validates the
+ * base64 alphabet/padding and the decoded size (≤ 64 KiB), and returns the
+ * original string. SVG, AVIF and every other scheme or MIME are rejected;
+ * nothing is fetched or decoded into image data.
  */
 export function safeImageDataUrl(value: unknown): string | null {
 	if (typeof value !== "string") return null;
