@@ -3,9 +3,12 @@ import { createOdSessionStore, createOdTokenFetch } from "../src/client/open-des
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+/** The dashboard marks its own stale-token refusal; a daemon 403 has no such header. */
+const STALE = { "X-Omp-OpenDesign-Token-Stale": "1" };
+
 /** A page's write client: session store + token-carrying fetch, no globals. */
-function page(fetchImpl: Fetch) {
-	return createOdTokenFetch(fetchImpl, createOdSessionStore(fetchImpl));
+function page(fetchImpl: Fetch, onToken?: (obtained: boolean) => void) {
+	return createOdTokenFetch(fetchImpl, createOdSessionStore(fetchImpl), onToken);
 }
 
 describe("Open Design write token", () => {
@@ -21,7 +24,7 @@ describe("Open Design write token", () => {
 				? Response.json({ ok: true })
 				: Response.json(
 						{ error: { code: "FORBIDDEN", message: "Open Design writes require host authorization" } },
-						{ status: 403 },
+						{ status: 403, headers: STALE },
 					);
 		};
 		const post = page(fetchImpl);
@@ -43,7 +46,7 @@ describe("Open Design write token", () => {
 				return Response.json({ token });
 			}
 			sent.push(new Headers(init?.headers).get("X-Omp-OpenDesign-Token"));
-			return Response.json({ error: { code: "FORBIDDEN", message: "nope" } }, { status: 403 });
+			return Response.json({ error: { code: "FORBIDDEN", message: "nope" } }, { status: 403, headers: STALE });
 		};
 		const post = page(fetchImpl);
 
@@ -54,6 +57,55 @@ describe("Open Design write token", () => {
 		// The refusal cleared the token, so the next write asks for a new one.
 		expect((await post("/api/open-design/projects", { method: "POST" })).status).toBe(403);
 		expect(sent).toEqual(["token-0", "token-1", "token-2", "token-3"]);
+	});
+
+	it("never replays a daemon refusal, so a write the daemon acted on is sent once", async () => {
+		const attempts: (string | null)[] = [];
+		let sessions = 0;
+		const fetchImpl: Fetch = async (input, init) => {
+			if (input === "/api/open-design/session") {
+				sessions++;
+				return Response.json({ token: "valid" });
+			}
+			attempts.push(new Headers(init?.headers).get("X-Omp-OpenDesign-Token"));
+			// The daemon answers 403 after doing part of the work: a retry would repeat it.
+			return Response.json(
+				{ error: { code: "FORBIDDEN", message: "the daemon refused this project" } },
+				{ status: 403 },
+			);
+		};
+
+		const res = await page(fetchImpl)("/api/open-design/projects/p1/deploy", { method: "POST" });
+		expect(res.status).toBe(403);
+		expect(await res.json()).toEqual({ error: { code: "FORBIDDEN", message: "the daemon refused this project" } });
+		expect(attempts).toEqual(["valid"]);
+		expect(sessions).toBe(1);
+	});
+
+	it("releases the refused response before retrying", async () => {
+		let cancelled = false;
+		let writes = 0;
+		const fetchImpl: Fetch = async input => {
+			if (input === "/api/open-design/session") return Response.json({ token: "t" });
+			writes++;
+			if (writes > 1) return Response.json({ ok: true });
+			return new Response(
+				new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode("refused"));
+					},
+					cancel() {
+						cancelled = true;
+					},
+				}),
+				{ status: 403, headers: STALE },
+			);
+		};
+
+		const res = await page(fetchImpl)("/api/open-design/projects", { method: "POST" });
+		expect(res.status).toBe(200);
+		expect(writes).toBe(2);
+		expect(cancelled).toBe(true);
 	});
 
 	it("keeps reads header-free and never retries them", async () => {
@@ -78,12 +130,75 @@ describe("Open Design write token", () => {
 					? Response.json({ token: "stale" })
 					: new Response("loopback only", { status: 403 });
 			}
-			return new Response("forbidden", { status: 403 });
+			return new Response("forbidden", { status: 403, headers: STALE });
 		};
 
+		// The refused response's body was released for the retry, so the refusal
+		// stands on its status alone.
 		const res = await page(fetchImpl)("/api/open-design/projects", { method: "DELETE" });
 		expect(res.status).toBe(403);
-		expect(await res.text()).toBe("forbidden");
+		expect(await res.text()).toBe("");
 		expect(sessionCalls).toBe(2);
+	});
+});
+
+describe("Open Design session store", () => {
+	it("asks again after a refused session instead of failing forever", async () => {
+		let sessionCalls = 0;
+		const writes: (string | null)[] = [];
+		const fetchImpl: Fetch = async (input, init) => {
+			if (input === "/api/open-design/session") {
+				sessionCalls++;
+				// The dashboard was restarting: the first request never reaches it.
+				if (sessionCalls === 1) throw new TypeError("Failed to fetch");
+				return Response.json({ token: "fresh" });
+			}
+			writes.push(new Headers(init?.headers).get("X-Omp-OpenDesign-Token"));
+			return Response.json({ ok: true });
+		};
+		const post = page(fetchImpl);
+
+		await expect(post("/api/open-design/projects", { method: "POST" })).rejects.toThrow("Failed to fetch");
+		expect(sessionCalls).toBe(1);
+		expect(writes).toEqual([]);
+
+		const res = await post("/api/open-design/projects", { method: "POST" });
+		expect(res.status).toBe(200);
+		expect(sessionCalls).toBe(2);
+		expect(writes).toEqual(["fresh"]);
+	});
+
+	it("keeps a token it obtained, so writes do not re-fetch the session", async () => {
+		let sessionCalls = 0;
+		const fetchImpl: Fetch = async input => {
+			if (input === "/api/open-design/session") {
+				sessionCalls++;
+				return Response.json({ token: "one" });
+			}
+			return Response.json({ ok: true });
+		};
+		const post = page(fetchImpl);
+
+		expect((await post("/api/open-design/projects", { method: "POST" })).status).toBe(200);
+		expect((await post("/api/open-design/projects", { method: "POST" })).status).toBe(200);
+		expect(sessionCalls).toBe(1);
+	});
+
+	it("tells the page whether a write could get a token", async () => {
+		const outcomes: boolean[] = [];
+		let sessionCalls = 0;
+		const fetchImpl: Fetch = async input => {
+			if (input === "/api/open-design/session") {
+				sessionCalls++;
+				if (sessionCalls === 1) return new Response("loopback only", { status: 403 });
+				return Response.json({ token: "fresh" });
+			}
+			return Response.json({ ok: true });
+		};
+		const post = page(fetchImpl, obtained => outcomes.push(obtained));
+
+		await expect(post("/api/open-design/projects", { method: "POST" })).rejects.toThrow("localhost");
+		expect((await post("/api/open-design/projects", { method: "POST" })).status).toBe(200);
+		expect(outcomes).toEqual([false, true]);
 	});
 });

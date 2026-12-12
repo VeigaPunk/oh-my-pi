@@ -1,3 +1,4 @@
+import { toError } from "@oh-my-pi/pi-utils/type-guards";
 import { ArrowLeft } from "lucide-react";
 import { type FormEvent, useDeferredValue, useMemo, useState } from "react";
 import { formatInteger, formatRelativeTime, formatTimestamp } from "../../data/formatters";
@@ -17,11 +18,19 @@ import {
 	Table,
 	TableSkeleton,
 } from "../../ui";
-import { applyOdPlugin, getOdPlugin, getOdPlugins, getOdProjects, installOdPlugin, uninstallOdPlugin } from "../api";
+import {
+	applyOdPlugin,
+	createOdProject,
+	getOdPlugin,
+	getOdPlugins,
+	installOdPlugin,
+	startOdRun,
+	uninstallOdPlugin,
+} from "../api";
 import { useOdGeneration } from "../invalidate";
 import { distinctValues, matchesQuery, toMillis } from "../model";
 import { ActionStatus, Field, MetaChips, type OdViewProps, useAction } from "../shared";
-import type { OdPlugin } from "../types";
+import type { OdPlugin, OdPluginApplyResult } from "../types";
 import "./plugins.css";
 
 /** Plugin rows rendered at once; the daemon list runs to hundreds of entries. */
@@ -299,41 +308,55 @@ function PluginDetail({ id, active, navigate }: PluginDetailProps) {
 				<ArrowLeft size={13} /> Back
 			</button>
 			<QueryView query={plugin} skeleton={<DetailSkeleton />}>
-				{item => <PluginDetailBody plugin={item} active={active} navigate={navigate} />}
+				{item => <PluginDetailBody plugin={item} navigate={navigate} />}
 			</QueryView>
 		</div>
 	);
 }
 
-function PluginDetailBody({
-	plugin,
-	active,
-	navigate,
-}: {
-	plugin: OdPlugin;
-	active: boolean;
-	navigate: OdViewProps["navigate"];
-}) {
-	const generation = useOdGeneration();
-	const projects = useQuery(["od", "projects", generation], ({ signal }) => getOdProjects(signal), {
-		enabled: active,
-	});
+function PluginDetailBody({ plugin, navigate }: { plugin: OdPlugin; navigate: OdViewProps["navigate"] }) {
 	const apply = useAction();
 	const uninstall = useAction();
-	const [projectId, setProjectId] = useState("");
-	const [applyResult, setApplyResult] = useState<unknown>(null);
+	const [applyResult, setApplyResult] = useState<OdPluginApplyResult | null>(null);
+	const [started, setStarted] = useState<{ projectId: string; projectName: string; runId: string | null } | null>(
+		null,
+	);
 	const [confirming, setConfirming] = useState(false);
 	const title = plugin.title ?? plugin.manifest?.title ?? plugin.id;
 	const description = plugin.manifest?.description;
 	const installedAt = toMillis(plugin.installedAt);
 	const updatedAt = toMillis(plugin.updatedAt);
 
-	const submitApply = (event: FormEvent<HTMLFormElement>) => {
-		event.preventDefault();
+	/**
+	 * Applying is preparation, not persistence: the daemon renders the plugin's
+	 * brief and project patch and writes nothing. The new project pins the
+	 * plugin (the daemon then stores an applied-plugin snapshot) and the run the
+	 * brief was written for starts on it, so the plugin is really applied.
+	 */
+	const startWithPlugin = () => {
+		setStarted(null);
 		void apply.run(async () => {
-			const result = projectId ? await applyOdPlugin(plugin.id, { projectId }) : await applyOdPlugin(plugin.id);
+			const result = await applyOdPlugin(plugin.id);
 			setApplyResult(result);
-			return projectId ? "Applied to the selected project." : "Applied in a new project.";
+			const brief = typeof result.query === "string" ? result.query.trim() : "";
+			if (brief === "") throw new Error("The plugin returned no prompt to run.");
+			const patch = result.projectMetadata ?? {};
+			const project = await createOdProject({
+				name: (typeof patch.name === "string" && patch.name.trim()) || title,
+				...(typeof patch.skillId === "string" ? { skillId: patch.skillId } : {}),
+				...(typeof patch.designSystemId === "string" ? { designSystemId: patch.designSystemId } : {}),
+				pluginId: plugin.id,
+			});
+			// The project exists from here on, so its shortcut stays even if the run fails.
+			setStarted({ projectId: project.id, projectName: project.name, runId: null });
+			let runId: string;
+			try {
+				runId = (await startOdRun({ projectId: project.id, message: brief })).runId;
+			} catch (error) {
+				throw new Error(`Created ${project.name}, but its run did not start: ${toError(error).message}`);
+			}
+			setStarted({ projectId: project.id, projectName: project.name, runId });
+			return `Created ${project.name} and started its run`;
 		});
 	};
 
@@ -397,44 +420,45 @@ function PluginDetailBody({
 			</Card>
 
 			<Card
-				title="Apply to a project"
-				description="Apply this plugin to an existing project, or let Open Design create a new one."
+				title="Start a project with this plugin"
+				description="Open Design creates a project for the plugin, pins it there, and starts a run with the plugin's own brief."
 			>
-				<form className="od-form" onSubmit={submitApply}>
-					<Field
-						label="Project"
-						hint={
-							<>
-								Leave <span className="mono">New project</span> selected to have Open Design create one for this
-								apply.
-							</>
-						}
+				<div className="od-actions">
+					<button
+						type="button"
+						className="btn"
+						data-variant="primary"
+						data-size="sm"
+						disabled={apply.pending}
+						onClick={startWithPlugin}
 					>
-						<QueryView query={projects} skeleton={<Skeleton height={30} />}>
-							{list => (
-								<select
-									className="input"
-									aria-label="Apply to project"
-									value={projectId}
-									onChange={event => setProjectId(event.target.value)}
-								>
-									<option value="">New project</option>
-									{list.map(project => (
-										<option key={project.id} value={project.id}>
-											{project.name}
-										</option>
-									))}
-								</select>
-							)}
-						</QueryView>
-					</Field>
+						{apply.pending ? "Starting…" : "Create project and run"}
+					</button>
+					<ActionStatus action={apply} />
+				</div>
+				{started !== null && (
 					<div className="od-actions">
-						<button type="submit" className="btn" data-variant="primary" data-size="sm" disabled={apply.pending}>
-							{apply.pending ? "Applying…" : "Apply plugin"}
+						{started.runId !== null && (
+							<button
+								type="button"
+								className="btn"
+								data-size="sm"
+								onClick={() => navigate({ tab: "runs", id: started.runId })}
+							>
+								Open run
+							</button>
+						)}
+						<button
+							type="button"
+							className="btn"
+							data-size="sm"
+							data-variant="ghost"
+							onClick={() => navigate({ tab: "projects", id: started.projectId })}
+						>
+							Open {started.projectName}
 						</button>
-						<ActionStatus action={apply} />
 					</div>
-				</form>
+				)}
 				{applyResult !== null && (
 					<div className="od-plugin-apply-result">
 						<JsonBlock data={applyResult} title="Apply result" />

@@ -128,6 +128,8 @@ export interface OdStartRunRequest {
 	skillId?: string;
 	designSystemId?: string;
 	model?: string;
+	/** Pin an installed plugin to this run; the daemon persists an applied-plugin snapshot. */
+	pluginId?: string;
 }
 
 export interface OdStartRunResponse {
@@ -144,6 +146,9 @@ export interface OdRunEvent {
 
 export const OD_EXPORT_FORMATS = ["html", "pdf", "pptx", "mp4", "zip", "image"] as const;
 export type OdExportFormat = (typeof OD_EXPORT_FORMATS)[number];
+
+/** Deploy providers the pinned daemon accepts (`DeployProviderId` in its contract). */
+export type OdDeployProviderId = "vercel-self" | "cloudflare-pages";
 
 export interface OdDeployment {
 	id: string;
@@ -206,6 +211,36 @@ export interface OdPlugin {
 	manifest?: { name?: string; description?: string; title?: string; tags?: string[] };
 }
 
+/**
+ * `POST /plugins/:id/apply` answers the plugin's rendered brief plus the
+ * project patch it wants; it persists nothing, so the caller turns this into a
+ * project (pinning `pluginId`) and the run the brief was written for.
+ */
+export interface OdPluginApplyResult {
+	ok?: boolean;
+	/** The rendered example brief; a run's `message`. */
+	query: string;
+	projectMetadata?: {
+		name?: string;
+		skillId?: string;
+		designSystemId?: string;
+		taskKind?: string;
+		[key: string]: unknown;
+	};
+	trust?: string;
+	capabilitiesGranted?: string[];
+	capabilitiesRequired?: string[];
+	appliedPlugin?: {
+		pluginId?: string;
+		pluginTitle?: string;
+		/** Empty until a project pins the plugin or a run resolves it. */
+		snapshotId?: string;
+		inputs?: Record<string, unknown>;
+	};
+	warnings?: string[];
+	[key: string]: unknown;
+}
+
 export interface OdTemplate {
 	id: string;
 	name?: string;
@@ -229,14 +264,38 @@ export interface OdPromptTemplate {
 	source?: string;
 }
 
-export interface OdBrand {
-	id: string;
-	name?: string;
-	url?: string;
+/** A brand's identity and lifecycle (`meta` in the daemon's brand files). */
+export interface OdBrandMeta {
+	id?: string;
+	sourceUrl?: string;
 	status?: string;
 	createdAt?: number;
 	updatedAt?: number;
+	error?: string | null;
+	projectId?: string | null;
+	designSystemId?: string | null;
+	[key: string]: unknown;
+}
+
+/** The extracted kit itself; null until extraction finishes. */
+export interface OdBrandKit {
+	name?: string;
+	tagline?: string;
+	description?: string;
+	sourceUrl?: string;
 	colors?: unknown;
+	[key: string]: unknown;
+}
+
+/** A list entry: `GET /brands` wraps every brand as `{ meta, brand }`. */
+export interface OdBrandSummary {
+	meta: OdBrandMeta;
+	brand: OdBrandKit | null;
+}
+
+/** `GET /brands/:id`: the summary plus its prose guide. */
+export interface OdBrandDetail extends OdBrandSummary {
+	guide: string | null;
 }
 
 export interface OdLiveArtifact {
@@ -260,14 +319,36 @@ export type OdMediaTask = ProjectMediaTask;
 export type OdMediaTaskFile = ProjectMediaTaskFile;
 export type OdMediaTaskError = ProjectMediaTaskError;
 
+/** `RoutineSchedule` in the daemon contract; unknown kinds stay untrusted. */
+export type OdRoutineSchedule =
+	| { kind: "hourly"; minute: number }
+	| { kind: "daily" | "weekdays"; time: string; timezone: string }
+	| { kind: "weekly"; time: string; timezone: string; weekday: number };
+
+/** The routine's newest run (`lastRun` in the daemon contract; there is no `lastRunAt`). */
+export interface OdRoutineLastRun {
+	runId?: string;
+	status?: string;
+	trigger?: string;
+	startedAt?: number;
+	completedAt?: number;
+	projectId?: string;
+	conversationId?: string;
+	agentRunId?: string;
+	summary?: string;
+	error?: string;
+	errorCode?: string;
+}
+
 export interface OdRoutine {
 	id: string;
 	name?: string;
 	title?: string;
 	description?: string;
-	schedule?: unknown;
+	schedule?: OdRoutineSchedule | string | null;
 	enabled?: boolean;
-	lastRunAt?: number | null;
+	nextRunAt?: number | null;
+	lastRun?: OdRoutineLastRun | null;
 }
 
 export interface OdConformance {

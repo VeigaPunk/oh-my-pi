@@ -1,6 +1,6 @@
 import { isRecord } from "@oh-my-pi/pi-utils/type-guards";
 import { ArrowLeft, Sparkles } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { extractOdBrand, getOdBrand, getOdBrands } from "../api";
 import { formatRelativeTime, formatTimestamp } from "../../data/formatters";
 import { useQuery } from "../../data/query";
@@ -9,6 +9,9 @@ import { safeCssColor, toMillis } from "../model";
 import { ActionStatus, Field, type OdViewProps, useAction } from "../shared";
 import { Badge, Card, EmptyState, JsonBlock, KeyValues, QueryView, TableSkeleton, type Tone } from "../../ui";
 import "./brands.css";
+
+/** Extraction runs on the daemon after the request returns; ask again this often while one is running. */
+const BRAND_POLL_MS = 5_000;
 
 export function BrandsView(props: OdViewProps) {
 	const id = props.id;
@@ -176,7 +179,15 @@ function Swatches({ colors }: { colors: readonly string[] }) {
 
 function BrandsList({ active, navigate }: { active: boolean; navigate: OdViewProps["navigate"] }) {
 	const generation = useOdGeneration();
-	const brands = useQuery(["od", "brands", generation], ({ signal }) => getOdBrands(signal), { enabled: active });
+	const [extracting, setExtracting] = useState(false);
+	const brands = useQuery(["od", "brands", generation], ({ signal }) => getOdBrands(signal), {
+		enabled: active,
+		// The list never refreshed itself, so a finished extraction stayed
+		// "extracting" on screen until a reload.
+		pollMs: extracting ? BRAND_POLL_MS : undefined,
+	});
+	const anyExtracting = (brands.data ?? []).some(item => brandView(item)?.status === "extracting");
+	useEffect(() => setExtracting(anyExtracting), [anyExtracting]);
 	const action = useAction();
 	const [url, setUrl] = useState("");
 	const [name, setName] = useState("");
@@ -318,11 +329,15 @@ function BrandsList({ active, navigate }: { active: boolean; navigate: OdViewPro
 
 function BrandDetail({ active, id, navigate }: { active: boolean; id: string; navigate: OdViewProps["navigate"] }) {
 	const generation = useOdGeneration();
+	const [extracting, setExtracting] = useState(false);
 	const brand = useQuery(["od", "brand", generation, id], ({ signal }) => getOdBrand(id, signal), {
 		enabled: active,
+		// The detail page shows the status too: refresh it while it extracts.
+		pollMs: extracting ? BRAND_POLL_MS : undefined,
 	});
 	const data = brand.data;
 	const identity = data ? brandIdentity(data) : null;
+	useEffect(() => setExtracting(identity?.status === "extracting"), [identity?.status]);
 	const swatches = identity ? brandSwatches(identity.colors) : [];
 	return (
 		<div className="stack">
@@ -344,19 +359,35 @@ function BrandDetail({ active, id, navigate }: { active: boolean; id: string; na
 				}
 			>
 				<QueryView query={brand} skeleton={<TableSkeleton rows={5} />}>
-					{value => (
-						<div className="stack">
-							{swatches.length > 0 && <Swatches colors={swatches} />}
-							<KeyValues
-								items={brandFields(value).map(field => ({
-									key: field.key,
-									label: field.label,
-									value: <span className="mono">{field.value}</span>,
-								}))}
-							/>
-							<JsonBlock data={value} title="Brand JSON" />
-						</div>
-					)}
+					{value => {
+						// The answer is `{ meta, brand, guide }`: identity and status live in
+						// `meta`, and the prose guide sits beside the kit rather than in it.
+						const guide =
+							isRecord(value) && typeof value.guide === "string" && value.guide.trim().length > 0
+								? value.guide
+								: null;
+						return (
+							<div className="stack">
+								{swatches.length > 0 && <Swatches colors={swatches} />}
+								<KeyValues
+									items={brandFields(value)
+										.filter(field => field.key !== "guide")
+										.map(field => ({
+											key: field.key,
+											label: field.label,
+											value: <span className="mono">{field.value}</span>,
+										}))}
+								/>
+								{guide !== null && (
+									<div className="stack" style={{ gap: 4 }}>
+										<span className="section-label">Brand guide</span>
+										<pre className="code-block">{guide}</pre>
+									</div>
+								)}
+								<JsonBlock data={value} title="Brand JSON" />
+							</div>
+						);
+					}}
 				</QueryView>
 			</Card>
 		</div>

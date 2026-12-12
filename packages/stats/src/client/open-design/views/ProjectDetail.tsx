@@ -49,6 +49,7 @@ import {
 } from "../api";
 import { useOdGeneration } from "../invalidate";
 import {
+	DEPLOY_PROVIDERS,
 	exportFormatAvailability,
 	isPreviewableFile,
 	mediaTaskRows,
@@ -63,6 +64,7 @@ import { ActionStatus, SandboxFrame, useAction } from "../shared";
 import {
 	OD_EXPORT_FORMATS,
 	type OdConversation,
+	type OdDeployProviderId,
 	type OdDeployment,
 	type OdExportFormat,
 	type OdProject,
@@ -267,8 +269,16 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 	const [duplicated, setDuplicated] = useState<OdProject | null>(null);
 	const [deleteOpen, setDeleteOpen] = useState(false);
 	const [deployOpen, setDeployOpen] = useState(false);
+	const [providerId, setProviderId] = useState<OdDeployProviderId>("vercel-self");
 	const [target, setTarget] = useState<DeployTarget>("preview");
-	const [preflight, setPreflight] = useState<{ value: unknown } | null>(null);
+	const [preflight, setPreflight] = useState<{ value: unknown; fileName: string } | null>(null);
+	const provider = DEPLOY_PROVIDERS.find(entry => entry.id === providerId) ?? DEPLOY_PROVIDERS[0];
+	// The daemon rejects an explicit production target for Vercel, so only the
+	// chosen provider's targets are offered and anything else falls back.
+	const deployTargets = provider.production
+		? DEPLOY_TARGETS
+		: DEPLOY_TARGETS.filter(option => option.value !== "production");
+	const effectiveTarget: DeployTarget = deployTargets.some(option => option.value === target) ? target : "preview";
 
 	const duplicate = useAction();
 	const critique = useAction();
@@ -294,7 +304,7 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 	} | null>(null);
 	const previewRef = useRef(preview);
 	previewRef.current = preview;
-	const [previewError, setPreviewError] = useState<Error | null>(null);
+	const [previewError, setPreviewError] = useState<{ projectId: string; entry: string; error: Error } | null>(null);
 	const [previewRetry, setPreviewRetry] = useState(0);
 
 	useEffect(() => {
@@ -314,7 +324,8 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 					setPreviewError(null);
 				})
 				.catch((error: unknown) => {
-					if (!cancelled) setPreviewError(toError(error));
+					// A failed mint belongs to the file it was for, not to whatever is selected now.
+					if (!cancelled) setPreviewError({ projectId, entry: htmlEntry, error: toError(error) });
 				})
 				.finally(() => {
 					minting = false;
@@ -370,10 +381,21 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 
 	const runPreflight = () => {
 		if (!selectedFile) return;
+		const fileName = selectedFile.name;
 		setPreflight(null);
 		void preflightAction.run(async () => {
-			const result = await odDeployPreflight(projectId, selectedFile.name);
-			setPreflight({ value: result });
+			const result = await odDeployPreflight(projectId, fileName, providerId);
+			// The plan echoes the entry it covers: a plan for another file is not
+			// stored, and the render below hides a plan the reader has moved off.
+			const record = result !== null && typeof result === "object" ? (result as Record<string, unknown>) : {};
+			const planned =
+				typeof record.entry === "string"
+					? record.entry
+					: typeof record.fileName === "string"
+						? record.fileName
+						: null;
+			if (planned !== null && planned !== fileName) return;
+			setPreflight({ value: result, fileName });
 			return "Preflight passed";
 		});
 	};
@@ -383,7 +405,7 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 		const fileName = selectedFile.name;
 		setDeployOpen(false);
 		void deployAction.run(async () => {
-			const deployment = await odDeploy(projectId, { fileName, target });
+			const deployment = await odDeploy(projectId, { fileName, target: effectiveTarget, providerId });
 			return deployment.url ? `Deployed to ${deployment.url}` : "Deployment started";
 		});
 	};
@@ -541,9 +563,9 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 							/>
 						) : previewUrl !== null ? (
 							<SandboxFrame src={previewUrl} title={`Preview of ${selectedFile.name}`} height={560} />
-						) : previewError ? (
+						) : previewError && previewError.projectId === projectId && previewError.entry === htmlEntry ? (
 							<ErrorState
-								error={previewError}
+								error={previewError.error}
 								onRetry={() => {
 									setPreviewError(null);
 									setPreviewRetry(retry => retry + 1);
@@ -640,16 +662,34 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 				title="Deploy"
 				description={selectedFile ? `Deploying ${selectedFile.name}` : "Select a previewable file above to deploy."}
 				actions={
-					<Segmented
-						size="sm"
-						aria-label="Deploy target"
-						options={DEPLOY_TARGETS}
-						value={target}
-						onChange={value => {
-							setTarget(value);
-							setPreflight(null);
-						}}
-					/>
+					<div className="row">
+						<select
+							className="input od-deploy-provider"
+							aria-label="Deploy provider"
+							value={providerId}
+							onChange={event => {
+								const next = DEPLOY_PROVIDERS.find(entry => entry.id === event.target.value);
+								if (next) setProviderId(next.id);
+								setPreflight(null);
+							}}
+						>
+							{DEPLOY_PROVIDERS.map(entry => (
+								<option key={entry.id} value={entry.id}>
+									{entry.label}
+								</option>
+							))}
+						</select>
+						<Segmented
+							size="sm"
+							aria-label="Deploy target"
+							options={deployTargets}
+							value={effectiveTarget}
+							onChange={value => {
+								setTarget(value);
+								setPreflight(null);
+							}}
+						/>
+					</div>
 				}
 				flush
 			>
@@ -677,7 +717,9 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 						<ActionStatus action={preflightAction} />
 						<ActionStatus action={deployAction} />
 					</div>
-					{preflight && <JsonBlock data={preflight.value} title="Preflight result" />}
+					{preflight !== null && preflight.fileName === selectedFile?.name && (
+						<JsonBlock data={preflight.value} title="Preflight result" />
+					)}
 				</div>
 				<div className="section-label od-deploy-history-label">History</div>
 				<QueryView
@@ -777,7 +819,7 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 				primaryAction={{ label: "Deploy", onClick: confirmDeploy, disabled: deployAction.pending }}
 			>
 				<p>
-					Deploy {selectedFile?.name ?? "the project"} to {target}?
+					Deploy {selectedFile?.name ?? "the project"} to {effectiveTarget} on {provider.label}?
 				</p>
 			</Modal>
 

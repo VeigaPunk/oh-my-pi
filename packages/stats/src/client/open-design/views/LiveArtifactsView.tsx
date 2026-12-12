@@ -112,6 +112,10 @@ function LiveArtifactsList({
 			>
 				{projectId === null ? (
 					<EmptyState title="Pick a project to see its live artifacts." />
+				) : artifacts.stale ? (
+					// The held list still belongs to the previous project; a tile here would
+					// address the other project's artifact under this one.
+					<TableSkeleton rows={4} />
 				) : (
 					<QueryView
 						query={artifacts}
@@ -226,7 +230,8 @@ function LiveArtifactDetail({
 							data-size="sm"
 							data-variant="primary"
 							onClick={refresh}
-							disabled={action.pending}
+							disabled={artifact === null || action.pending}
+							title={artifact === null ? "The artifact is not part of this project" : "Refresh the artifact"}
 						>
 							<RefreshCw size={13} className={action.pending ? "spin" : undefined} /> Refresh
 						</button>
@@ -239,7 +244,16 @@ function LiveArtifactDetail({
 						{updated !== null && <span className="micro dim">updated {updated}</span>}
 						<ActionStatus action={action} />
 					</div>
-					<SandboxFrame src={src} title={title} height={600} />
+					{artifacts.stale || artifacts.loading ? (
+						<TableSkeleton rows={4} />
+					) : artifact === null ? (
+						<EmptyState
+							title="Artifact not found"
+							hint="This project has no artifact with that id any more. Open the list to pick another one."
+						/>
+					) : (
+						<SandboxFrame src={src} title={title} height={600} />
+					)}
 				</div>
 			</Card>
 		</div>
