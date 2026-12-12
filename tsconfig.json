@@ -50,6 +50,9 @@
 			"path": "./packages/omptype"
 		},
 		{
+			"path": "./packages/open-design"
+		},
+		{
 			"path": "./packages/snapcompact"
 		},
 		{

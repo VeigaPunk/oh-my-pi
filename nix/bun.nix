@@ -577,6 +577,7 @@
   "@oh-my-pi/collab-web" = copyPathToStore ../packages/collab-web;
   "@oh-my-pi/omp-stats" = copyPathToStore ../packages/stats;
   "@oh-my-pi/omptype" = copyPathToStore ../packages/omptype;
+  "@oh-my-pi/open-design" = copyPathToStore ../packages/open-design;
   "@oh-my-pi/pi-agent-core" = copyPathToStore ../packages/agent;
   "@oh-my-pi/pi-ai" = copyPathToStore ../packages/ai;
   "@oh-my-pi/pi-catalog" = copyPathToStore ../packages/catalog;
