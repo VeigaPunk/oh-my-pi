@@ -1,8 +1,9 @@
 /**
  * Server-side client for the local Open Design daemon.
  *
- * The client owns discovery (explicit option → `OD_DAEMON_URL` → loopback
- * default), the bearer token (`OD_API_TOKEN`), timeouts and typed errors. It
+ * The client owns no discovery: hosts resolve a trusted daemon URL and bearer
+ * token (operator settings, then a launch-environment variable) and pass them
+ * in explicitly — this client reads no environment variable itself. It
  * never logs or embeds the token: requests carry it in `Authorization` only,
  * and error messages are built from daemon payloads, never from headers.
  *
@@ -15,7 +16,8 @@
  * or protocol.
  *
  * Adapters: `filePreview` streams project bytes from the daemon's `/raw/` route
- * for HTML, images and media and asks `/files/:name/preview` for documents,
+ * for HTML, PDF, text, code, images and media and asks `/files/:name/preview`
+ * only for DOCX/PPTX/XLSX structured documents,
  * `previewUrl` rewrites the daemon's scoped bearer URL to its proxy equivalent
  * so the scope never reaches a browser, `exportProject` and `clip`/`extractBrand`
  * delegate to their modules, `critique` starts an ordinary run (the pinned
@@ -35,7 +37,7 @@ import {
 } from "./contract";
 import { handleExport } from "./exports";
 import { generationBody, mediaResponse, waitBody } from "./media";
-import { isProjectRelativePath, isRecord, JSON_BODY_LIMIT, redactPaths } from "./validation";
+import { isProjectRelativePath, isRecord, isSafeProjectId, JSON_BODY_LIMIT, redactPaths } from "./validation";
 import type { OpenDesignStatus, ProjectPreviewUrl } from "./workspace";
 
 /** Loopback daemon the pinned Open Design build serves on. */
@@ -44,8 +46,28 @@ export const DEFAULT_OPEN_DESIGN_DAEMON_URL = "http://127.0.0.1:7456";
 /** Per-request budget for non-streaming daemon calls. */
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+/** Budget for the daemon's slow non-idempotent writes, where 30 s can cut off a committed operation. */
+const SLOW_WRITE_TIMEOUT_MS = 600_000;
+
+/** The daemon long-polls media waits for up to 25 s; a shorter client budget would always lose. */
+const WAIT_MEDIA_BUDGET_MS = 26_000;
+
+/** Decoded response bodies are capped; streaming callers use `execute`/`send` instead. */
+const BODY_TEXT_LIMIT = 64 * 1024 * 1024;
+
+/** Daemon error bodies are bounded before parsing or sanitizing. */
+const DAEMON_ERROR_BODY_LIMIT = 64 * 1024;
+
 /** Upload ceiling the router also enforces; the daemon rejects larger ZIPs. */
 const CLAUDE_ZIP_LIMIT = 100 * 1024 * 1024;
+
+/** Slow writes that flow through the normal JSON action transport. */
+const SLOW_WRITE_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
+	deploy: true,
+	duplicateProject: true,
+	importDesignSystem: true,
+	importFolder: true,
+};
 
 /** Characters that never belong in a URL path or a header value. */
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
@@ -106,35 +128,17 @@ const DESIGN_SYSTEM_IMPORT_SOURCES: Partial<Record<string, string>> = {
 	shadcn: "/api/design-systems/import/shadcn",
 };
 
-/** Extensions the `<iframe>`/`<img>` form needs as a direct byte stream. */
-const PREVIEW_RAW_EXTENSIONS: Record<string, true> = {
-	aac: true,
-	avif: true,
-	bmp: true,
-	flac: true,
-	gif: true,
-	htm: true,
-	html: true,
-	ico: true,
-	jpeg: true,
-	jpg: true,
-	m4a: true,
-	m4v: true,
-	mov: true,
-	mp3: true,
-	mp4: true,
-	oga: true,
-	ogg: true,
-	ogv: true,
-	opus: true,
-	png: true,
-	svg: true,
-	tif: true,
-	tiff: true,
-	wav: true,
-	webm: true,
-	webp: true,
-	xhtml: true,
+/**
+ * Extensions the pinned daemon's document-preview route accepts as structured
+ * document/presentation/spreadsheet JSON (`apps/daemon/src/projects.ts#kindFor`).
+ * PDF is deliberately raw: its preview route returns extracted-text JSON, while
+ * the iframe consumer needs PDF bytes. Markdown, text and code are raw too; the
+ * document route rejects them with 415.
+ */
+const DOCUMENT_PREVIEW_EXTENSIONS: Record<string, true> = {
+	docx: true,
+	pptx: true,
+	xlsx: true,
 };
 
 /**
@@ -210,7 +214,7 @@ export interface OpenDesignClientOptions {
 	daemonUrl?: string;
 	/** Bearer token, from an operator-trusted source only. Never read from the environment here. */
 	token?: string;
-	/** Budget for one non-streaming call; `0` disables it. */
+	/** Budget for one non-streaming call; `0` disables it. Slow writes and media waits keep safe minimums. */
 	timeoutMs?: number;
 	/** Transport, injected for tests. */
 	fetch?: (input: string, init?: RequestInit) => Promise<Response>;
@@ -221,12 +225,20 @@ export class OpenDesignError extends Error {
 	readonly code: OpenDesignErrorCode;
 	/** HTTP status from the daemon or proxy; `0` when the request never got a response. */
 	readonly status: number;
+	/** A non-idempotent write may have committed before its response was lost; do not blindly retry it. */
+	readonly outcomeUnknown?: boolean;
 
-	constructor(code: OpenDesignErrorCode, message: string, status: number) {
+	constructor(
+		code: OpenDesignErrorCode,
+		message: string,
+		status: number,
+		options: { outcomeUnknown?: boolean } = {},
+	) {
 		super(message);
 		this.name = "OpenDesignError";
 		this.code = code;
 		this.status = status;
+		if (options.outcomeUnknown === true) this.outcomeUnknown = true;
 	}
 }
 
@@ -244,7 +256,9 @@ export class OpenDesignClient {
 		let configError = resolvedUrl.error;
 
 		const token = typeof options.token === "string" ? options.token.trim() : "";
-		if (token.length > 0 && CONTROL_CHARACTERS.test(token)) {
+		// Header values are Latin-1 (`obs-text`); CJK, emoji and controls would make every request's
+		// `headers.set` throw a raw TypeError, so reject them as configuration errors up front.
+		if (token.length > 0 && (CONTROL_CHARACTERS.test(token) || /[^\x20-\x7e\u0080-\u00ff]/.test(token))) {
 			this.#token = undefined;
 			configError ??= new OpenDesignError("BAD_REQUEST", "Open Design token is invalid", 400);
 		} else {
@@ -280,7 +294,11 @@ export class OpenDesignClient {
 			version: null,
 			auth: this.hasToken,
 		};
-		if (this.#configError !== undefined) return summary;
+		if (this.#configError !== undefined) {
+			summary.errorCode = this.#configError.code;
+			summary.detail = this.#configError.message;
+			return summary;
+		}
 
 		// Reachable means the daemon answered usable: a health check that is refused, times out or answers with an
 		// error status leaves the surface off, so callers never try to drive a daemon that cannot serve them.
@@ -288,7 +306,16 @@ export class OpenDesignClient {
 		try {
 			health = await this.#json("/api/health", { signal });
 		} catch (error) {
-			if (error instanceof OpenDesignError || isAbortError(error)) return summary;
+			if (error instanceof OpenDesignError) {
+				summary.errorCode = error.code;
+				summary.detail = error.message;
+				return summary;
+			}
+			if (isAbortError(error)) {
+				summary.errorCode = "TIMEOUT";
+				summary.detail = "Open Design health probe was aborted";
+				return summary;
+			}
 			throw error;
 		}
 		summary.reachable = true;
@@ -318,7 +345,7 @@ export class OpenDesignClient {
 		}
 		const response = await this.execute(action, options);
 		if (isRawResponse(action)) return response as OpenDesignResponses[K];
-		const text = await response.text();
+		const text = await readBodyText(response, options.signal);
 		if (text.trim() === "") {
 			throw new OpenDesignError("INVALID_RESPONSE", `Open Design ${action} returned an empty body`, response.status);
 		}
@@ -411,7 +438,14 @@ export class OpenDesignClient {
 			if (supplied !== undefined && typeof supplied !== "string") {
 				throw new OpenDesignError("BAD_REQUEST", "project id must be a string", 400);
 			}
-			const id = supplied === undefined || supplied === "" ? crypto.randomUUID() : requireId(supplied);
+			let id: string;
+			if (supplied === undefined || supplied === "") {
+				id = crypto.randomUUID();
+			} else if (!isSafeProjectId(supplied)) {
+				throw new OpenDesignError("BAD_REQUEST", "project id must match the daemon's project id grammar", 400);
+			} else {
+				id = supplied;
+			}
 			return this.#sendWithBody(path, action, { ...options, body: { ...body, id } });
 		}
 		return this.#sendWithBody(path, action, options);
@@ -425,16 +459,13 @@ export class OpenDesignClient {
 	async #filePreview(options: OpenDesignRequest): Promise<Response> {
 		const id = requireId(options.id);
 		const name = requireName(options.name);
-		const raw = PREVIEW_RAW_EXTENSIONS[extensionOf(name)] === true;
-		const encoded = raw
-			? name
-					.split("/")
-					.map(segment => encodeURIComponent(segment))
-					.join("/")
-			: encodeURIComponent(name);
-		const path = raw
-			? `/api/projects/${encodeURIComponent(id)}/raw/${encoded}`
-			: `/api/projects/${encodeURIComponent(id)}/files/${encoded}/preview`;
+		const documentPreview = DOCUMENT_PREVIEW_EXTENSIONS[extensionOf(name)] === true;
+		const encoded = documentPreview
+			? encodeURIComponent(name)
+			: name.replace(/[^/]+/g, encodeURIComponent);
+		const path = documentPreview
+			? `/api/projects/${encodeURIComponent(id)}/files/${encoded}/preview`
+			: `/api/projects/${encodeURIComponent(id)}/raw/${encoded}`;
 		// Query is never forwarded here: the raw route reads preview-bridge switches that would leak the
 		// daemon's own preview scope (and project id) into HTML handed to a browser.
 		return this.send(path, {
@@ -455,7 +486,10 @@ export class OpenDesignClient {
 		let payload: unknown;
 		try {
 			payload = await response.json();
-		} catch {
+		} catch (error) {
+			if (isAbortError(error) || options.signal?.aborted) {
+				throw new OpenDesignError("TIMEOUT", "Open Design preview-url response was aborted", 408);
+			}
 			throw new OpenDesignError("INVALID_RESPONSE", "Open Design preview-url returned invalid JSON", 502);
 		}
 		if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
@@ -486,9 +520,15 @@ export class OpenDesignClient {
 			}
 			fileName = requireName(candidate);
 		}
+		const clientRequestId = idempotencyRequestId(body.clientRequestId);
 		return this.#call("startRun", {
 			...options,
-			body: { projectId: id, message: critiqueMessage(body, fileName), ...optionalFields(body) },
+			body: {
+				projectId: id,
+				message: critiqueMessage(body, fileName),
+				...(clientRequestId === undefined ? {} : { clientRequestId }),
+				...optionalFields(body),
+			},
 		});
 	}
 
@@ -532,6 +572,19 @@ export class OpenDesignClient {
 	async #importClaudeDesign(options: OpenDesignRequest): Promise<Response> {
 		const body = options.body;
 		if (typeof FormData !== "undefined" && body instanceof FormData) {
+			// A caller-provided multipart body must not bypass the Blob branch's ZIP ceiling.
+			const files: Blob[] = [];
+			for (const entry of body.values()) {
+				const value: unknown = entry;
+				if (value instanceof Blob) files.push(value);
+			}
+			if (files.length !== 1) {
+				throw new OpenDesignError("BAD_REQUEST", "claude-design import requires exactly one ZIP file part", 400);
+			}
+			if (files[0]!.size === 0) throw new OpenDesignError("BAD_REQUEST", "claude-design ZIP is empty", 400);
+			if (files[0]!.size > CLAUDE_ZIP_LIMIT) {
+				throw new OpenDesignError("BAD_REQUEST", "claude-design ZIP exceeds 100 MiB", 413);
+			}
 			return this.send("/api/import/claude-design", {
 				method: "POST",
 				body,
@@ -567,7 +620,7 @@ export class OpenDesignClient {
 	}
 
 	async #sendWithBody(path: string, action: OpenDesignAction, options: OpenDesignRequest): Promise<Response> {
-		const timeoutMs = isRawResponse(action) ? 0 : this.#timeoutMs;
+		const timeoutMs = isRawResponse(action) ? 0 : actionBudget(action, this.#timeoutMs);
 		const method = OPEN_DESIGN_ROUTES[action].method;
 		const query = filteredQuery(action, options.query);
 		if (method === "GET") {
@@ -614,7 +667,7 @@ export class OpenDesignClient {
 				...(payload === undefined ? {} : { headers: { "content-type": "application/json" }, body: payload }),
 				...(options.signal ? { signal: options.signal } : {}),
 			},
-			transport.timeoutMs ?? this.#timeoutMs,
+			transport.timeoutMs ?? actionBudget(action, this.#timeoutMs),
 		);
 	}
 
@@ -626,7 +679,10 @@ export class OpenDesignClient {
 		);
 		try {
 			return await response.json();
-		} catch {
+		} catch (error) {
+			if (isAbortError(error) || options.signal?.aborted) {
+				throw new OpenDesignError("TIMEOUT", "Open Design daemon response was aborted", 408);
+			}
 			throw new OpenDesignError("INVALID_RESPONSE", "Open Design daemon returned invalid JSON", response.status);
 		}
 	}
@@ -645,33 +701,59 @@ export class OpenDesignClient {
 			// routes/media.ts reserves Bearer on wait for run-scoped tool grants. Use OD's
 			// API-token Basic scheme there, never retry or downgrade to an anonymous call.
 			const wait = url.startsWith(`${this.daemonUrl}/api/media/tasks/`) && url.endsWith("/wait");
-			headers.set(
-				"authorization",
-				wait ? `Basic ${Buffer.from(`open-design:${token}`).toString("base64")}` : `Bearer ${token}`,
-			);
-		}
-		let response: Response;
-		try {
-			response = await this.#fetch(url, {
-				...init,
-				headers,
-				redirect: "manual",
-				...(signal ? { signal } : {}),
-			});
-		} catch (error) {
-			// A caller abort is theirs to see; only the client's own deadline becomes a TIMEOUT.
-			if (init.signal?.aborted) throw error;
-			if (isAbortError(error)) {
-				throw new OpenDesignError("TIMEOUT", "Open Design daemon did not answer in time", 408);
+			try {
+				headers.set(
+					"authorization",
+					wait ? `Basic ${Buffer.from(`open-design:${token}`).toString("base64")}` : `Bearer ${token}`,
+				);
+			} catch {
+				throw new OpenDesignError("BAD_REQUEST", "Open Design token is invalid", 400);
 			}
-			throw new OpenDesignError("UNREACHABLE", "Open Design daemon is not reachable", 0);
 		}
-		if (response.status >= 300 && response.status < 400) {
-			response.body?.cancel().catch(() => {});
-			throw new OpenDesignError("DAEMON_ERROR", "Open Design daemon returned a redirect", 502);
+		const method = (init.method ?? "GET").toUpperCase();
+		let retried = false;
+		for (;;) {
+			let response: Response;
+			try {
+				response = await this.#fetch(url, {
+					...init,
+					headers,
+					redirect: "manual",
+					...(signal ? { signal } : {}),
+				});
+			} catch (error) {
+				if (isAbortError(error) || signal?.aborted) {
+					const outcomeUnknown = method !== "GET" && method !== "HEAD";
+					throw new OpenDesignError("TIMEOUT", "Open Design request was aborted", 408, { outcomeUnknown });
+				}
+				// One transient retry for reads: a daemon restart mid-poll must not fail a list call.
+				if (!retried && (method === "GET" || method === "HEAD") && !init.signal?.aborted) {
+					retried = true;
+					await retryDelay(init.signal ?? undefined);
+					continue;
+				}
+				throw new OpenDesignError("UNREACHABLE", "Open Design daemon is not reachable", 0);
+			}
+			if (response.status >= 300 && response.status < 400) {
+				response.body?.cancel().catch(() => {});
+				throw new OpenDesignError("DAEMON_ERROR", "Open Design daemon returned a redirect", 502);
+			}
+			if (!response.ok) {
+				if (
+					!retried &&
+					(method === "GET" || method === "HEAD") &&
+					(response.status === 502 || response.status === 503 || response.status === 504) &&
+					!init.signal?.aborted
+				) {
+					retried = true;
+					response.body?.cancel().catch(() => {});
+					await retryDelay(init.signal ?? undefined);
+					continue;
+				}
+				throw await daemonError(response, this.#token);
+			}
+			return response;
 		}
-		if (!response.ok) throw await daemonError(response, this.#token);
-		return response;
 	}
 
 	#ensureConfigured(): void {
@@ -787,33 +869,96 @@ function validateDaemonPath(path: string): void {
 	}
 }
 
-/** A daemon error response reduced to a safe, typed message. */
-async function daemonError(response: Response, token: string | undefined): Promise<OpenDesignError> {
+/**
+ * Deadline for one action. The default 30 s cutoff is unsafe for a slow non-idempotent write:
+ * the daemon may already have committed, and a retry would duplicate the deployment or import.
+ */
+function actionBudget(action: OpenDesignAction, configured: number): number {
+	if (configured === 0) return 0;
+	if (action === "waitMediaTask") return Math.max(configured, WAIT_MEDIA_BUDGET_MS);
+	if (SLOW_WRITE_ACTIONS[action] === true && configured === DEFAULT_TIMEOUT_MS) return SLOW_WRITE_TIMEOUT_MS;
+	return configured;
+}
+
+/** Read a body inside the typed-error contract and cancel it as soon as its cap is crossed. */
+async function readBodyText(
+	response: Response,
+	signal?: AbortSignal,
+	limit: number = BODY_TEXT_LIMIT,
+): Promise<string> {
+	const reader = response.body?.getReader();
+	if (reader === undefined) return "";
+	const decoder = new TextDecoder();
 	let text = "";
 	try {
-		text = await response.text();
-	} catch {
-		// The body may already be gone; the status alone still identifies the failure.
-	}
-	let code = statusCode(response.status);
-	let message = `Open Design daemon answered ${response.status}`;
-	if (text.trim().length > 0) {
-		try {
-			const payload = JSON.parse(text) as unknown;
-			if (payload !== null && typeof payload === "object") {
-				const error = (payload as Record<string, unknown>).error;
-				if (typeof error === "string" && error.length > 0) {
-					message = error;
-				} else if (error !== null && typeof error === "object") {
-					const fields = error as Record<string, unknown>;
-					if (typeof fields.message === "string" && fields.message.length > 0) message = fields.message;
-					if (typeof fields.code === "string" && fields.code.length > 0) {
-						code = namedErrorCode(fields.code, code);
-					}
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (value) {
+				text += decoder.decode(value, { stream: true });
+				if (text.length > limit) {
+					await reader.cancel().catch(() => {});
+					return text.slice(0, limit);
 				}
 			}
+			if (done) return text + decoder.decode();
+		}
+	} catch (error) {
+		await reader.cancel().catch(() => {});
+		if (isAbortError(error) || signal?.aborted) {
+			throw new OpenDesignError("TIMEOUT", "Open Design response body was aborted", 408);
+		}
+		throw new OpenDesignError("INVALID_RESPONSE", "Open Design response body could not be read", response.status);
+	}
+}
+
+/** Short backoff between read retries; cut short when the caller aborts. */
+async function retryDelay(signal: AbortSignal | undefined): Promise<void> {
+	const timer = AbortSignal.timeout(250);
+	const { promise, resolve } = Promise.withResolvers<void>();
+	timer.addEventListener("abort", () => resolve(), { once: true });
+	signal?.addEventListener("abort", () => resolve(), { once: true });
+	await promise;
+}
+
+/** A daemon error response reduced to a safe, typed message. */
+async function daemonError(response: Response, token: string | undefined): Promise<OpenDesignError> {
+	let code = statusCode(response.status);
+	const fallback = `Open Design daemon answered ${response.status}`;
+	let text = "";
+	try {
+		text = await readBodyText(response, undefined, DAEMON_ERROR_BODY_LIMIT);
+	} catch {
+		// The body may already be gone; the status alone still identifies the failure.
+		return new OpenDesignError(code, fallback, response.status);
+	}
+	let message = fallback;
+	if (text.trim().length > 0) {
+		let payload: unknown;
+		try {
+			payload = JSON.parse(text) as unknown;
 		} catch {
+			payload = undefined;
+		}
+		if (payload === undefined) {
 			message = text;
+		} else if (payload !== null && typeof payload === "object" && !Array.isArray(payload)) {
+			const fields = payload as Record<string, unknown>;
+			const error = fields.error;
+			if (typeof error === "string" && error.length > 0) {
+				// Flat `{ error: "CODE", message }` envelope: keep the detail and name the code.
+				message = typeof fields.message === "string" && fields.message.length > 0 ? fields.message : error;
+				code = namedErrorCode(error, code);
+			} else if (error !== null && typeof error === "object") {
+				const nested = error as Record<string, unknown>;
+				if (typeof nested.message === "string" && nested.message.length > 0) message = nested.message;
+				if (typeof nested.code === "string" && nested.code.length > 0) {
+					code = namedErrorCode(nested.code, code);
+				}
+			} else if (typeof fields.message === "string" && fields.message.length > 0) {
+				message = fields.message;
+			}
+		} else if (typeof payload === "string" && payload.length > 0) {
+			message = payload;
 		}
 	}
 	return new OpenDesignError(code, safeErrorMessage(message, token), response.status);
@@ -828,8 +973,6 @@ function namedErrorCode(named: string, fallback: OpenDesignErrorCode): OpenDesig
 		case "NOT_FOUND":
 		case "DAEMON_ERROR":
 		case "INVALID_RESPONSE":
-		case "UNREACHABLE":
-		case "TIMEOUT":
 			return named;
 		default:
 			return fallback;
@@ -849,11 +992,12 @@ function statusCode(status: number): OpenDesignErrorCode {
 function safeErrorMessage(message: string, token: string | undefined): string {
 	let text = message;
 	if (token !== undefined && token.length > 0) text = text.split(token).join("[redacted]");
-	text = text
+	// Bound regex work even for callers that did not use the bounded response reader.
+	text = redactPaths(text.slice(0, 4096))
 		.replace(/\b(Bearer|Basic)\s+[^\s,;]+/gi, "$1 [redacted]")
 		.replace(/\b(api[_-]?key|token|authorization|secret|password)["']?\s*[=:]\s*["']?[^\s"',;]+/gi, "$1=[redacted]")
 		.replace(/\bsk-[\w-]{8,}/gi, "[redacted]")
-		.replace(/https?:\/\/[^\s"']+[?][^\s"']+/gi, "[url]");
+		.replace(/https?:\/\/[^\s"']+/gi, url => (url.includes("?") ? "[url]" : url));
 	text = text
 		.replace(/[\u0000-\u001f\u007f]/g, " ")
 		.replace(/\s+/g, " ")
@@ -862,17 +1006,19 @@ function safeErrorMessage(message: string, token: string | undefined): string {
 }
 
 /** `send` is an adapter escape hatch: only representation headers survive; credentials are ours. */
+const FORWARDED_HEADERS: Record<string, true> = {
+	accept: true,
+	"content-type": true,
+	"last-event-id": true,
+};
+
 function requestHeaders(source: ConstructorParameters<typeof Headers>[0] | undefined): Headers {
-	const allowed: Record<string, true> = {
-		accept: true,
-		"content-type": true,
-		"last-event-id": true,
-	};
+	if (source === undefined) return new Headers();
+	const incoming = source instanceof Headers ? source : new Headers(source);
 	const headers = new Headers();
-	if (source === undefined) return headers;
-	new Headers(source).forEach((value, key) => {
+	incoming.forEach((value, key) => {
 		const name = key.toLowerCase();
-		if (allowed[name] === true) headers.set(name, value);
+		if (FORWARDED_HEADERS[name] === true) headers.set(name, value);
 	});
 	return headers;
 }
@@ -919,8 +1065,8 @@ const CRITIQUE_PASSTHROUGH = [
 	"agentId",
 	"conversationId",
 	"designSystemId",
-	"effort",
 	"model",
+	"reasoning",
 	"serviceTier",
 	"skillId",
 	"skillIds",
@@ -931,13 +1077,24 @@ function optionalFields(body: Record<string, unknown>): Record<string, unknown> 
 	for (const key of CRITIQUE_PASSTHROUGH) {
 		if (body[key] !== undefined) fields[key] = body[key];
 	}
+	// `effort` is not a pinned-daemon run field; the daemon reads `reasoning`.
+	if (fields.reasoning === undefined && typeof body.effort === "string") fields.reasoning = body.effort;
 	return fields;
+}
+
+/** Forward the caller's stable run idempotency key; never mint a new one on a retry. */
+function idempotencyRequestId(value: unknown): string | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (typeof value !== "string" || value.length === 0 || value.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(value)) {
+		throw new OpenDesignError("BAD_REQUEST", "critique clientRequestId is not a safe run idempotency key", 400);
+	}
+	return value;
 }
 
 /** The run message a critique request starts with, naming the caller's own brief or file when given. */
 function critiqueMessage(body: Record<string, unknown>, fileName: string | undefined): string {
-	const target = fileName === undefined ? "this project's current artifact" : `the artifact "${fileName}"`;
-	const brief = typeof body.message === "string" ? body.message.trim().slice(0, 2_000) : "";
+	const target = fileName === undefined ? "this project's current artifact" : `the artifact ${JSON.stringify(fileName)}`;
+	const brief = typeof body.message === "string" ? Array.from(body.message.trim()).slice(0, 2_000).join("") : "";
 	const focus = brief.length > 0 ? ` Focus: ${brief}` : "";
 	return `Run a 5-dimension design critique on ${target}: score philosophy, hierarchy, detail, functionality, and innovation; cite evidence and report Keep / Fix / Quick-wins.${focus}`;
 }

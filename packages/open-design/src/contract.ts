@@ -66,7 +66,8 @@ export function previewScopeUrlPrefix(scope: string): string {
  * `Origin` rule: a sandboxed iframe sends neither, and the scope itself is the capability.
  */
 export function isPreviewScopePath(pathname: string, prefix: string = OPEN_DESIGN_PREFIX): boolean {
-	return pathname.startsWith(`${prefix}/` + OPEN_DESIGN_PREVIEW_SEGMENT + "/");
+	const base = `${prefix.replace(/\/+$/, "")}/${OPEN_DESIGN_PREVIEW_SEGMENT}/`;
+	return pathname.startsWith(base);
 }
 
 export interface OpenDesignRoute {
@@ -137,13 +138,15 @@ export const OPEN_DESIGN_ROUTES = {
 
 export type OpenDesignAction = keyof typeof OPEN_DESIGN_ROUTES;
 
-/** The two media POSTs require an id; only generation requires a body. */
+/** Every media route requires an id; only generation requires a body. */
 export type OpenDesignCallArgs<K extends OpenDesignAction, Options> = {
 	[A in OpenDesignAction]: A extends "generateMedia"
 		? [options: Options & { id: string; body: GenerateMediaRequest }]
 		: A extends "waitMediaTask"
 			? [options: Options & { id: string; body?: WaitMediaTaskRequest }]
-			: [options?: Options];
+			: A extends "mediaTasks"
+				? [options: Options & { id: string }]
+				: [options?: Options];
 }[K];
 
 export const MEDIA_CONFIRMATION_REQUIRED =

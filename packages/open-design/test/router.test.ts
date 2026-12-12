@@ -245,7 +245,10 @@ describe("createOpenDesignRouter", () => {
 			}
 			if (request.method === "GET" && request.path === "/api/projects/p1/files") {
 				return Response.json({
-					files: [{ name: "clip.html", path: "clip.html", type: "file", size: 1, mtime: 1 }],
+					files: [
+						{ name: "index.html", path: "index.html", type: "file", size: 1, mtime: 1 },
+						{ name: "clip.html", path: "clip.html", type: "file", size: 1, mtime: 1 },
+					],
 				});
 			}
 			if (request.method === "POST" && request.path === "/api/projects/p1/files") {

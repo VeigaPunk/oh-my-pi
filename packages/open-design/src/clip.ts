@@ -31,13 +31,16 @@
 
 import type { ClipResponse, Project } from "./contract";
 import { OpenDesignError, type OpenDesignClient, type OpenDesignRequest } from "./client";
-import { isRecord } from "./validation";
+import { isRecord, isSafeProjectId } from "./validation";
 
 /** Ceiling for page/selection markup; the daemon's extract-from-html parser allows 32 MiB. */
 const MAX_HTML_BYTES = 16 * 1024 * 1024;
 
 /** Ceiling for the decoded screenshot; a base64 clip body must fit the proxy's JSON cap. */
 const MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024;
+
+/** Best-effort rollback budget: cleanup must survive a caller that already aborted. */
+const ROLLBACK_TIMEOUT_MS = 5_000;
 
 /** PNG file signature (the eight-byte magic checked before upload). */
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -101,11 +104,18 @@ async function extractBrand(client: OpenDesignClient, options: OpenDesignRequest
 	// background. Return its start response verbatim.
 	if (html === undefined) return created;
 
-	const brandId = requireResponseId(await readJsonRecord(created, "brand extraction"), "brand extraction");
-	return client.send(
-		`/api/brands/${encodeURIComponent(brandId)}/extract-from-html`,
-		jsonInit({ html, ...(url === undefined ? {} : { baseUrl: url }) }, options.signal),
-	);
+	let brandId: string | undefined;
+	try {
+		brandId = requireResponseId(await readJsonRecord(created, "brand extraction"), "brand extraction");
+		return await client.send(
+			`/api/brands/${encodeURIComponent(brandId)}/extract-from-html`,
+			jsonInit({ html, ...(url === undefined ? {} : { baseUrl: url }) }, options.signal),
+		);
+	} catch (error) {
+		if (brandId !== undefined) await deleteBrandQuietly(client, brandId);
+		else await created.body?.cancel().catch(() => {});
+		throw error;
+	}
 }
 
 /** `POST /clip` — capture into a project, or into a brand kit. */
@@ -134,15 +144,26 @@ async function clipAsBrand(
 ): Promise<Response> {
 	const description = input.target.newProjectName ?? input.title;
 	const created = await client.send("/api/brands", jsonInit({ url: input.url, description }, signal));
-	if (input.html === undefined) return Response.json({} satisfies ClipResponse);
+	if (input.html === undefined) {
+		await created.body?.cancel().catch(() => {});
+		return Response.json({} satisfies ClipResponse);
+	}
 
-	const brandId = requireResponseId(await readJsonRecord(created, "brand extraction"), "brand extraction");
-	const finalized = await client.send(
-		`/api/brands/${encodeURIComponent(brandId)}/extract-from-html`,
-		jsonInit({ html: input.html, baseUrl: input.url }, signal),
-	);
-	const payload = await readJsonRecord(finalized, "brand extraction");
-	return Response.json({ brand: requireBrand(payload.brand) } satisfies ClipResponse);
+	let brandId: string | undefined;
+	try {
+		brandId = requireResponseId(await readJsonRecord(created, "brand extraction"), "brand extraction");
+		const finalized = await client.send(
+			`/api/brands/${encodeURIComponent(brandId)}/extract-from-html`,
+			jsonInit({ html: input.html, baseUrl: input.url }, signal),
+		);
+		const payload = await readJsonRecord(finalized, "brand extraction");
+		return Response.json({ brand: requireBrand(payload.brand) } satisfies ClipResponse);
+	} catch (error) {
+		// A reserved brand this request cannot finish must not survive the failure.
+		if (brandId !== undefined) await deleteBrandQuietly(client, brandId);
+		else await created.body?.cancel().catch(() => {});
+		throw error;
+	}
 }
 
 /**
@@ -159,6 +180,7 @@ async function clipToProject(
 ): Promise<Response> {
 	const existingId = input.target.projectId;
 	const projectId = existingId ?? input.clientRequestId ?? crypto.randomUUID();
+	const uploaded: string[] = [];
 	let created = false;
 	let usedNames = new Set<string>();
 
@@ -180,35 +202,60 @@ async function clipToProject(
 			if (!created) usedNames = await listProjectFileNames(client, projectId, signal);
 		}
 
-		const pageName = nextFileName(usedNames, created ? "index" : "clip", ".html");
+		// Entry selection follows the inventory, not which attempt created the project: an adopted
+		// empty project still needs index.html, or the daemon's preview fallback names a missing file.
+		const fresh = created || !usedNames.has("index.html");
+		const pageName = nextFileName(usedNames, fresh ? "index" : "clip", ".html");
 		const pageContent =
 			input.html === undefined
 				? referencePage(input.title, input.url, input.selectionHtml)
-				: `${referenceComment(input.title, input.url)}${input.html}`;
-		await uploadProjectFile(client, projectId, pageName, pageContent, "text/html; charset=utf-8", signal);
+				: [referenceComment(input.title, input.url), input.html];
+		const selectionName =
+			input.selectionHtml === undefined
+				? undefined
+				: nextFileName(usedNames, fresh ? "selection" : "clip-selection", ".html");
+		const screenshotName =
+			input.screenshotPng === undefined
+				? undefined
+				: nextFileName(usedNames, fresh ? "screenshot" : "clip-screenshot", ".png");
 
-		if (input.selectionHtml !== undefined) {
-			const selectionName = nextFileName(usedNames, created ? "selection" : "clip-selection", ".html");
-			await uploadProjectFile(
-				client,
-				projectId,
-				selectionName,
-				`${referenceComment(input.title, input.url)}${input.selectionHtml}`,
-				"text/html; charset=utf-8",
-				signal,
+		// Names are reserved synchronously; the independent uploads share one daemon round trip.
+		const uploads = [
+			uploadProjectFile(client, projectId, pageName, pageContent, "text/html; charset=utf-8", signal).then(() => {
+				uploaded.push(pageName);
+			}),
+		];
+		if (selectionName !== undefined && input.selectionHtml !== undefined) {
+			uploads.push(
+				uploadProjectFile(
+					client,
+					projectId,
+					selectionName,
+					[referenceComment(input.title, input.url), input.selectionHtml],
+					"text/html; charset=utf-8",
+					signal,
+				).then(() => {
+					uploaded.push(selectionName);
+				}),
 			);
 		}
-
-		if (input.screenshotPng !== undefined) {
-			const screenshotName = nextFileName(usedNames, created ? "screenshot" : "clip-screenshot", ".png");
-			await uploadProjectFile(client, projectId, screenshotName, input.screenshotPng, "image/png", signal);
+		if (screenshotName !== undefined && input.screenshotPng !== undefined) {
+			uploads.push(
+				uploadProjectFile(client, projectId, screenshotName, input.screenshotPng, "image/png", signal).then(() => {
+					uploaded.push(screenshotName);
+				}),
+			);
+		}
+		// Wait for every upload to settle before rollback so none can land after cleanup.
+		for (const result of await Promise.allSettled(uploads)) {
+			if (result.status === "rejected") throw result.reason;
 		}
 
 		return Response.json({ project } satisfies ClipResponse);
 	} catch (error) {
-		// A project created by this request must not survive a failed upload;
-		// an existing project is left exactly as it was before the clip.
-		if (created) await deleteProjectQuietly(client, projectId, signal);
+		// Cleanup uses its own short signal: a caller abort must not strand a new project or partial files.
+		if (created) await deleteProjectQuietly(client, projectId);
+		else await Promise.all(uploaded.map(name => deleteProjectFileQuietly(client, projectId, name)));
 		throw error;
 	}
 }
@@ -230,7 +277,10 @@ async function createOrAdoptProject(
 	try {
 		return { project: await createProject(client, id, input, signal), created: true };
 	} catch (error) {
-		if (input.clientRequestId === undefined) throw error;
+		// A lost create response may still have persisted this request's fresh UUID. Probe before
+		// giving up; finding it means the project belongs to this request and must roll back on failure.
+		const lostResponse = error instanceof OpenDesignError && (error.code === "UNREACHABLE" || error.status >= 500);
+		if (!lostResponse && input.clientRequestId === undefined) throw error;
 		let adopted: Project;
 		try {
 			adopted = await fetchProject(client, id, signal);
@@ -238,7 +288,7 @@ async function createOrAdoptProject(
 			// The id names no project, so the create failed for its own reason.
 			throw error;
 		}
-		return { project: adopted, created: false };
+		return { project: adopted, created: input.clientRequestId === undefined };
 	}
 }
 
@@ -291,7 +341,7 @@ async function uploadProjectFile(
 	client: OpenDesignClient,
 	projectId: string,
 	name: string,
-	content: string | Uint8Array,
+	content: string | Uint8Array | Array<string | Uint8Array>,
 	type: string,
 	signal: AbortSignal | undefined,
 ): Promise<void> {
@@ -299,36 +349,64 @@ async function uploadProjectFile(
 	// to the route's parser (same order the OD web uploader uses).
 	const form = new FormData();
 	form.append("name", name);
-	form.append("file", new Blob([content], { type }), name);
-	await client.send(
+	form.append("file", new Blob(Array.isArray(content) ? content : [content], { type }), name);
+	const response = await client.send(
 		`/api/projects/${encodeURIComponent(projectId)}/files`,
 		withSignal({ method: "POST", body: form }, signal),
 	);
+	await response.body?.cancel().catch(() => {});
 }
 
-/** Best-effort rollback of a project this request created. */
-async function deleteProjectQuietly(
-	client: OpenDesignClient,
-	projectId: string,
-	signal: AbortSignal | undefined,
-): Promise<void> {
+/** Best-effort rollback of a project this request created, independent of the caller's abort. */
+async function deleteProjectQuietly(client: OpenDesignClient, projectId: string): Promise<void> {
 	try {
-		await client.send(`/api/projects/${encodeURIComponent(projectId)}`, withSignal({ method: "DELETE" }, signal));
+		const response = await client.send(
+			`/api/projects/${encodeURIComponent(projectId)}`,
+			withSignal({ method: "DELETE" }, AbortSignal.timeout(ROLLBACK_TIMEOUT_MS)),
+		);
+		await response.body?.cancel().catch(() => {});
 	} catch {
 		// The upload error is the meaningful one; leave the daemon to clean up.
+	}
+}
+
+/** Best-effort removal of one file this request uploaded into an existing project. */
+async function deleteProjectFileQuietly(client: OpenDesignClient, projectId: string, name: string): Promise<void> {
+	try {
+		const response = await client.send(
+			`/api/projects/${encodeURIComponent(projectId)}/files/${encodeURIComponent(name)}`,
+			withSignal({ method: "DELETE" }, AbortSignal.timeout(ROLLBACK_TIMEOUT_MS)),
+		);
+		await response.body?.cancel().catch(() => {});
+	} catch {
+		// Rollback is best-effort; the original failure is what the caller sees.
+	}
+}
+
+/** Best-effort rollback of a brand this request reserved. */
+async function deleteBrandQuietly(client: OpenDesignClient, brandId: string): Promise<void> {
+	try {
+		const response = await client.send(
+			`/api/brands/${encodeURIComponent(brandId)}`,
+			withSignal({ method: "DELETE" }, AbortSignal.timeout(ROLLBACK_TIMEOUT_MS)),
+		);
+		await response.body?.cancel().catch(() => {});
+	} catch {
+		// Rollback is best-effort; the original failure is what the caller sees.
 	}
 }
 
 /** Parse and validate the clip body without forwarding unknown fields. */
 function parseClip(body: unknown): ParsedClip {
 	const record = requireRecord(body, "clip body");
+	const target = parseTarget(record.target);
 	const url = requireHttpUrl(record.url, "url");
 	const title = clipTitle(record.title, url);
 	const html = optionalHtml(record.html, "html");
-	const selectionHtml = optionalHtml(record.selectionHtml, "selectionHtml");
-	const screenshotPng = optionalPng(record.screenshotPng);
+	// Brand routes read html/url only: do not decode a screenshot or selection they never forward.
+	const selectionHtml = target.asBrand ? undefined : optionalHtml(record.selectionHtml, "selectionHtml");
+	const screenshotPng = target.asBrand ? undefined : optionalPng(record.screenshotPng);
 	const clientRequestId = optionalClientRequestId(record.clientRequestId);
-	const target = parseTarget(record.target);
 	return {
 		url,
 		title,
@@ -390,9 +468,7 @@ function parseTarget(value: unknown): ParsedClipTarget {
 /** Constrain an id to the daemon's safe project id grammar (no traversal). */
 function requireProjectId(value: string, field = "target.projectId"): string {
 	const id = value.trim();
-	if (id.length === 0 || id.length > 128 || /^\.+$/.test(id) || !/^[A-Za-z0-9._-]+$/.test(id)) {
-		throw badRequest(`${field} is not a safe Open Design project id`);
-	}
+	if (!isSafeProjectId(id)) throw badRequest(`${field} is not a safe Open Design project id`);
 	return id;
 }
 
@@ -435,6 +511,7 @@ function optionalHttpUrl(value: unknown, field: string): string | undefined {
 	if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
 		throw badRequest(`${field} must be an absolute http(s) URL`);
 	}
+	if (parsed.username || parsed.password) throw badRequest(`${field} must not contain credentials`);
 	return parsed.href;
 }
 
@@ -477,6 +554,9 @@ function optionalPng(value: unknown): Buffer | undefined {
 	}
 	payload = payload.replace(/\s+/g, "");
 	if (payload.length === 0) throw badRequest("screenshotPng is empty");
+	if (payload.length > Math.ceil(MAX_SCREENSHOT_BYTES / 3) * 4) {
+		throw badRequest(`screenshotPng exceeds ${MAX_SCREENSHOT_BYTES / (1024 * 1024)} MiB`);
+	}
 	if (payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) {
 		throw badRequest("screenshotPng is not valid base64");
 	}
@@ -553,7 +633,11 @@ async function readJsonRecord(response: Response, what: string): Promise<Record<
 	let payload: unknown;
 	try {
 		payload = await response.json();
-	} catch {
+	} catch (error) {
+		if (typeof error === "object" && error !== null && "name" in error &&
+			(error.name === "AbortError" || error.name === "TimeoutError")) {
+			throw new OpenDesignError("TIMEOUT", `${what} response was aborted`, 408);
+		}
 		throw new OpenDesignError("INVALID_RESPONSE", `${what} response is not valid JSON`, 502);
 	}
 	if (!isRecord(payload)) {

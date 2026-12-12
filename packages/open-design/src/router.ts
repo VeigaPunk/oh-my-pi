@@ -34,10 +34,16 @@ import {
 } from "./contract";
 import { OpenDesignClient, OpenDesignError, type OpenDesignRequest } from "./client";
 import { isSafePreviewPath, PREVIEW_SCOPE_PATTERN, PreviewScopeStore } from "./preview-scope";
-import { JSON_BODY_LIMIT, redactPaths } from "./validation";
+import { isSafeProjectId, JSON_BODY_LIMIT, redactPaths } from "./validation";
 
 /** Claude Design ZIP uploads are capped at 100 MiB. */
 const ZIP_BODY_LIMIT = 100 * 1024 * 1024;
+
+/** A stuck daemon preview fetch must not hold the handler and its iframe forever. */
+const PREVIEW_FILE_TIMEOUT_MS = 120_000;
+
+/** Wall-clock gap allowed between request-body chunks; a stalled upload cannot hold a slot forever. */
+const BODY_IDLE_TIMEOUT_MS = 30_000;
 
 /** Actions that may return executable markup; they always get the sandbox CSP. */
 const PREVIEW_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
@@ -118,6 +124,8 @@ export interface OpenDesignRouterOptions {
 	 * owner with {@link PreviewScopeStore.revokeOwner} drops its scopes.
 	 */
 	scopeOwner?: (request: Request) => string | undefined;
+	/** Diagnostic hook for swallowed router-internal and host-gate failures. */
+	onError?: (error: unknown, request: Request) => void;
 }
 
 /** Returns a response for requests under the Open Design prefix, `null` otherwise. */
@@ -165,6 +173,7 @@ export function createOpenDesignRouter(options: OpenDesignRouterOptions = {}): O
 			const requestOptions = await buildRequestOptions(request, url, route, params);
 			return finalizeResponse(await client.execute(route.action, requestOptions), route.action);
 		} catch (error) {
+			options.onError?.(error, request);
 			return errorResponseFrom(error);
 		}
 	};
@@ -184,7 +193,8 @@ async function authorizeWrite(
 	let decision: OpenDesignWriteDecision;
 	try {
 		decision = await options.authorizeWrite(request);
-	} catch {
+	} catch (error) {
+		options.onError?.(error, request);
 		return { authorized: false };
 	}
 	if (decision === true) return { authorized: true };
@@ -192,10 +202,29 @@ async function authorizeWrite(
 		return { authorized: false };
 	}
 	if (decision.headers === undefined) return { authorized: false };
+	const headers = safeExtraHeaders(decision.headers);
+	return Object.keys(headers).length === 0 ? { authorized: false } : { authorized: false, headers };
+}
+
+/**
+ * Host-supplied response headers are allowlisted: framing (`content-length`,
+ * `transfer-encoding`, `connection`) and credential headers (`set-cookie`) are
+ * dropped, so a reflected refusal cannot desync a proxy or cache in front of the host.
+ */
+const EXTRA_HEADER_ALLOWED: Record<string, true> = {
+	allow: true,
+	"retry-after": true,
+	"www-authenticate": true,
+};
+
+function safeExtraHeaders(source: Readonly<Record<string, string>> | undefined): Record<string, string> {
+	if (source === undefined) return {};
 	const validated = new Headers();
-	for (const [name, value] of Object.entries(decision.headers)) {
+	for (const [name, value] of Object.entries(source)) {
+		const lower = name.toLowerCase();
+		if (EXTRA_HEADER_ALLOWED[lower] !== true && !lower.startsWith("x-")) continue;
 		try {
-			validated.set(name, value);
+			validated.set(lower, value);
 		} catch {
 			// A malformed host header must not turn its refusal into a router failure.
 		}
@@ -204,7 +233,7 @@ async function authorizeWrite(
 	validated.forEach((value, name) => {
 		headers[name] = value;
 	});
-	return Object.keys(headers).length === 0 ? { authorized: false } : { authorized: false, headers };
+	return headers;
 }
 
 /**
@@ -243,7 +272,7 @@ async function handlePreviewCapability(
 	} catch {
 		return errorResponse(400, "BAD_REQUEST", "Invalid project id");
 	}
-	if (projectId.length === 0 || projectId.length > 200 || /[\\/\0]/.test(projectId) || /^\.+$/.test(projectId)) {
+	if (!isSafeProjectId(projectId)) {
 		return errorResponse(400, "BAD_REQUEST", "Invalid project id");
 	}
 	const authorization = await authorizeWrite(options, request);
@@ -280,7 +309,7 @@ function previewEntry(body: unknown): string {
 	}
 	const entry = (body as Record<string, unknown>).entry;
 	if (entry === undefined) return DEFAULT_PREVIEW_ENTRY;
-	if (typeof entry !== "string" || !isSafePreviewPath(entry) || /%[0-9a-f]{2}/i.test(entry)) {
+	if (typeof entry !== "string" || !isSafePreviewPath(entry)) {
 		throw new OpenDesignError("BAD_REQUEST", "entry must be a project-relative file path", 400);
 	}
 	return entry;
@@ -306,20 +335,20 @@ async function serveScopedPreview(
 	} catch {
 		return notFound();
 	}
-	if (!isSafePreviewPath(path) || /%[0-9a-f]{2}/i.test(path)) return notFound();
+	if (!isSafePreviewPath(path)) return notFound();
 
-	const encoded = path
-		.split("/")
-		.map(segment => encodeURIComponent(segment))
-		.join("/");
+	const encoded = path.replace(/[^/]+/g, encodeURIComponent);
 	let response: Response;
 	try {
 		response = await client.send(`/api/projects/${encodeURIComponent(bound.projectId)}/raw/${encoded}`, {
 			method: "GET",
-			signal,
+			signal: AbortSignal.any([signal, AbortSignal.timeout(PREVIEW_FILE_TIMEOUT_MS)]),
 		});
 	} catch (error) {
 		if (error instanceof OpenDesignError && (error.status === 404 || error.status === 400)) return notFound();
+		if (error instanceof OpenDesignError && error.code === "TIMEOUT" && !signal.aborted) {
+			return errorResponse(504, "TIMEOUT", "Open Design preview file timed out");
+		}
 		throw error;
 	}
 	return withPreviewFileHeaders(response);
@@ -342,10 +371,7 @@ function withPreviewFileHeaders(response: Response): Response {
 
 /** Percent-encode each segment of a project-relative path, keeping `/` as the separator. */
 function encodePrefixedPath(path: string): string {
-	return path
-		.split("/")
-		.map(segment => encodeURIComponent(segment))
-		.join("/");
+	return path.replace(/[^/]+/g, encodeURIComponent);
 }
 
 /** Markup a browser executes or renders as a document: the types that need the sandbox CSP. */
@@ -454,7 +480,12 @@ async function buildRequestOptions(
 	route: CompiledRoute,
 	params: Readonly<Record<string, string>>,
 ): Promise<OpenDesignRequest> {
-	const options: OpenDesignRequest = { signal: request.signal };
+	// Raw preview actions otherwise have no client cutoff. SSE and export streams keep only the caller's signal.
+	const signal =
+		PREVIEW_ACTIONS[route.action] === true
+			? AbortSignal.any([request.signal, AbortSignal.timeout(PREVIEW_FILE_TIMEOUT_MS)])
+			: request.signal;
+	const options: OpenDesignRequest = { signal };
 	const id = params.id;
 	if (id !== undefined) options.id = id;
 	const name = params.name;
@@ -479,8 +510,8 @@ async function buildRequestOptions(
 }
 
 async function readJsonBody(request: Request): Promise<unknown> {
-	const bytes = await readBody(request, JSON_BODY_LIMIT);
-	if (bytes.byteLength === 0) return undefined;
+	const { bytes, chunks, total } = await readBody(request, JSON_BODY_LIMIT);
+	if (total === 0) return undefined;
 
 	const contentType = (request.headers.get("content-type") ?? "").toLowerCase().split(";", 1)[0]?.trim() ?? "";
 	if (contentType !== "" && JSON_CONTENT_TYPES[contentType] !== true && !contentType.endsWith("+json")) {
@@ -489,7 +520,14 @@ async function readJsonBody(request: Request): Promise<unknown> {
 
 	let text: string;
 	try {
-		text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		if (bytes !== undefined) {
+			text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		} else {
+			const decoder = new TextDecoder("utf-8", { fatal: true });
+			text = "";
+			for (const chunk of chunks) text += decoder.decode(chunk, { stream: true });
+			text += decoder.decode();
+		}
 	} catch {
 		throw new OpenDesignError("BAD_REQUEST", "Request body is not valid UTF-8", 400);
 	}
@@ -505,44 +543,88 @@ async function readZipBody(request: Request): Promise<Blob> {
 	if (contentType !== "" && ZIP_CONTENT_TYPES[contentType] !== true) {
 		throw new OpenDesignError("BAD_REQUEST", "Expected a ZIP request body", 415);
 	}
-	const bytes = await readBody(request, ZIP_BODY_LIMIT);
-	if (bytes.byteLength === 0) {
+	const { bytes, chunks, total } = await readBody(request, ZIP_BODY_LIMIT);
+	if (total === 0) {
 		throw new OpenDesignError("BAD_REQUEST", "Claude Design ZIP file required", 400);
 	}
-	return new File([bytes], "claude-design.zip", { type: "application/zip" });
+	// One File over the received chunks: no contiguous copy of a 100 MiB upload.
+	return new File(bytes === undefined ? chunks : [bytes], "claude-design.zip", { type: "application/zip" });
 }
 
-/** Reads a request body with a hard byte cap; `Content-Length` is checked first. */
-async function readBody(request: Request, limit: number): Promise<Uint8Array> {
+interface ReadBodyResult {
+	/** Fully filled pre-allocation when Content-Length was accurate; undefined otherwise. */
+	bytes: Uint8Array | undefined;
+	/** Every received chunk in order; the ZIP path consumes these without a contiguous copy. */
+	chunks: Uint8Array[];
+	total: number;
+}
+
+/** Reads a request body with a hard byte cap and an idle deadline; Content-Length is checked first. */
+async function readBody(request: Request, limit: number): Promise<ReadBodyResult> {
 	const declared = request.headers.get("content-length");
 	const declaredLength = declared === null ? Number.NaN : Number(declared);
 	if (Number.isFinite(declaredLength) && declaredLength > limit) {
 		throw new OpenDesignError("BAD_REQUEST", `Request body exceeds ${Math.round(limit / 1024 / 1024)} MiB`, 413);
 	}
 
+	const reader = request.body?.getReader();
 	const chunks: Uint8Array[] = [];
+	let bytes = Number.isFinite(declaredLength) && declaredLength > 0 ? new Uint8Array(declaredLength) : undefined;
 	let total = 0;
-	if (request.body) {
-		for await (const chunk of request.body) {
-			total += chunk.byteLength;
-			if (total > limit) {
-				throw new OpenDesignError(
-					"BAD_REQUEST",
-					`Request body exceeds ${Math.round(limit / 1024 / 1024)} MiB`,
-					413,
+	if (reader !== undefined) {
+		try {
+			for (;;) {
+				const { promise: timeout, reject } = Promise.withResolvers<never>();
+				const idle = setTimeout(
+					() => reject(new OpenDesignError("TIMEOUT", "Request body read timed out", 408)),
+					BODY_IDLE_TIMEOUT_MS,
 				);
+				try {
+					const read = reader.read();
+					// A post-timeout stream rejection still has a handler after the race has settled.
+					read.catch(() => {});
+					const chunk = await Promise.race([read, timeout]);
+					if (chunk.done) break;
+					const value = chunk.value;
+					const start = total;
+					total += value.byteLength;
+					if (total > limit) {
+						throw new OpenDesignError(
+							"BAD_REQUEST",
+							`Request body exceeds ${Math.round(limit / 1024 / 1024)} MiB`,
+							413,
+						);
+					}
+					if (bytes !== undefined) {
+						if (total <= bytes.byteLength) {
+							bytes.set(value, start);
+						} else {
+							// Content-Length lied downward: retain the filled prefix and collect the remainder.
+							chunks.push(bytes.subarray(0, start));
+							bytes = undefined;
+							chunks.push(value);
+						}
+					} else {
+						chunks.push(value);
+					}
+				} finally {
+					clearTimeout(idle);
+				}
 			}
-			chunks.push(chunk);
+		} catch (error) {
+			await reader.cancel().catch(() => {});
+			if (request.signal.aborted) {
+				throw new OpenDesignError("TIMEOUT", "Request body read was aborted", 408);
+			}
+			throw error;
 		}
 	}
 
-	const bytes = new Uint8Array(total);
-	let offset = 0;
-	for (const chunk of chunks) {
-		bytes.set(chunk, offset);
-		offset += chunk.byteLength;
+	if (bytes !== undefined) {
+		if (total === bytes.byteLength) return { bytes, chunks: [], total };
+		return { bytes: undefined, chunks: [bytes.subarray(0, total)], total };
 	}
-	return bytes;
+	return { bytes: undefined, chunks, total };
 }
 
 /**
@@ -592,9 +674,7 @@ function errorResponse(
 		"content-type": "application/json; charset=utf-8",
 		"x-content-type-options": "nosniff",
 	});
-	if (extraHeaders) {
-		for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, value);
-	}
+	for (const [name, value] of Object.entries(safeExtraHeaders(extraHeaders))) headers.set(name, value);
 	return new Response(JSON.stringify({ error: { code, message: sanitizeMessage(message) } }), { status, headers });
 }
 

@@ -246,8 +246,14 @@ describe("OpenDesignClient", () => {
 					headers: { "content-type": "image/png" },
 				});
 			}
-			if (request.path === "/api/projects/p1/files/notes.md/preview") {
-				return Response.json({ kind: "markdown", content: "# notes" });
+			if (request.path === "/api/projects/p1/raw/notes.md") {
+				return new Response("# notes", { headers: { "content-type": "text/markdown; charset=utf-8" } });
+			}
+			if (request.path === "/api/projects/p1/raw/document.pdf") {
+				return new Response("%PDF-1.4", { headers: { "content-type": "application/pdf" } });
+			}
+			if (request.path === "/api/projects/p1/files/report.docx/preview") {
+				return Response.json({ kind: "document", title: "report.docx", sections: [] });
 			}
 			if (request.path === "/api/projects/p1/files") return Response.json({ files: [] });
 			return new Response(`unexpected ${request.path}`, { status: 500 });
@@ -262,13 +268,21 @@ describe("OpenDesignClient", () => {
 		expect(image.headers.get("content-type")).toBe("image/png");
 		expect(daemon.requests[1]?.path).toBe("/api/projects/p1/raw/folder/hero.png");
 
-		const document = await client.request("filePreview", { id: "p1", name: "notes.md" });
+		const markdown = await client.request("filePreview", { id: "p1", name: "notes.md" });
+		expect(await markdown.text()).toBe("# notes");
+		expect(daemon.requests[2]?.path).toBe("/api/projects/p1/raw/notes.md");
+
+		const pdf = await client.request("filePreview", { id: "p1", name: "document.pdf" });
+		expect(pdf.headers.get("content-type")).toBe("application/pdf");
+		expect(daemon.requests[3]?.path).toBe("/api/projects/p1/raw/document.pdf");
+
+		const document = await client.request("filePreview", { id: "p1", name: "report.docx" });
 		expect(document.headers.get("content-type")).toContain("application/json");
-		expect(daemon.requests[2]?.path).toBe("/api/projects/p1/files/notes.md/preview");
+		expect(daemon.requests[4]?.path).toBe("/api/projects/p1/files/report.docx/preview");
 
 		await client.request("files", { id: "p1", query: { since: "5" } });
-		expect(daemon.requests[3]?.path).toBe("/api/projects/p1/files");
-		expect(daemon.requests[3]?.search).toBe("?since=5");
+		expect(daemon.requests[5]?.path).toBe("/api/projects/p1/files");
+		expect(daemon.requests[5]?.search).toBe("?since=5");
 	});
 
 	it("accepts the daemon's colon-bearing catalog ids and still refuses unsafe ids", async () => {

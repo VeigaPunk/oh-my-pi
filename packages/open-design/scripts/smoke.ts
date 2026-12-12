@@ -3,8 +3,8 @@
  *
  * Usage: `bun packages/open-design/scripts/smoke.ts`
  *
- * Discovery and auth come from the client defaults (`OD_DAEMON_URL`,
- * `OD_API_TOKEN`); this script never prints a token. It creates one project
+ * The script itself reads `OD_DAEMON_URL`/`OD_API_TOKEN` (the client library
+ * never does); this script never prints a token. It creates one project
  * with a UUID it owns, clips a sample page into it, exercises files, preview,
  * HTML and ZIP exports, then mounts the router behind a loopback server and
  * repeats a read-only pass through the browser client. Only the project this
@@ -28,7 +28,10 @@ function check(condition: unknown, message: string): asserts condition {
 }
 
 async function main(): Promise<void> {
-	const client = new OpenDesignClient();
+	const client = new OpenDesignClient({
+		daemonUrl: process.env.OD_DAEMON_URL,
+		token: process.env.OD_API_TOKEN,
+	});
 	const projectId = crypto.randomUUID();
 	let projectCreated = false;
 	let proxy: Bun.Server<undefined> | undefined;

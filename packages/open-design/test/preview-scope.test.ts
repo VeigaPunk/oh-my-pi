@@ -256,7 +256,11 @@ describe("preview scopes", () => {
 		const client = createOpenDesignBrowserClient({
 			fetch: async (input, init) => {
 				calls.push({ input, init });
-				return Response.json({ scope, url: "/unused", expiresAt: 7 });
+				return Response.json({
+					scope,
+					url: `${OPEN_DESIGN_PREFIX}/preview/${scope}/assets/hero%20image.html`,
+					expiresAt: 7,
+				});
 			},
 		});
 
