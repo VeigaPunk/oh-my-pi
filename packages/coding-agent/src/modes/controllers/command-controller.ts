@@ -22,6 +22,7 @@ import { staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
 import { renderBlock } from "@oh-my-pi/pi-tui/term/render";
 import { visibleWidth } from "@oh-my-pi/pi-tui/text/width";
 import { formatDuration, logger, Snowflake, sanitizeText } from "@oh-my-pi/pi-utils";
+import { getDotenvProjectDir } from "@oh-my-pi/pi-utils/dotenv-pin";
 import type { TspText } from "@oh-my-pi/pi-wire";
 import { getActiveProfile, getConfigDirName } from "@oh-my-pi/pi-utils/dirs";
 import { shouldEnableAppendOnlyContext } from "../../config/append-only-context-mode";
@@ -92,6 +93,7 @@ import { formatProviderName } from "../view-model/chrome/format";
 import { formatCompactQuota } from "../../advisor/advisor-config-types";
 import { resolveTernPane, type TernPane } from "../../tools/browser/tern/kind";
 import { TernError, type TernErrorKind, type TernForked, TernSocketClient } from "../../tools/browser/tern/wire";
+import { resolveOpenDesignConnection } from "../../tools/open-design-config";
 import { outputMeta } from "../../tools/output-meta";
 import { resolveToCwd, stripOuterDoubleQuotes } from "../../tools/path-utils";
 import { replaceTabs, truncateToWidth, wrapTextWithAnsi } from "../../utils/text-width";
@@ -458,7 +460,11 @@ export class CommandController {
 			// Lazy: the stats dashboard (server + sqlite) loads on demand only,
 			// matching src/cli/stats-cli.ts, to keep CLI startup fast.
 			const { formatStatsDashboardUrl, startServer } = await import("@oh-my-pi/omp-stats");
-			const { hostname, port } = await startServer();
+			const openDesign = resolveOpenDesignConnection(this.ctx.settings, { cwd: getDotenvProjectDir() });
+			const { hostname, port } = await startServer(undefined, undefined, {
+				openDesignDaemonUrl: openDesign.daemonUrl,
+				openDesignToken: openDesign.token,
+			});
 			const url = `${formatStatsDashboardUrl(hostname, port)}/#/traces?s=${encodeURIComponent(sessionFile)}`;
 			this.openInBrowser(url);
 			this.ctx.showStatus(`Trace: ${url}`);

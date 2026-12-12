@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import { clearSubmittedText } from "./helpers/draft";
 import { APP_NAME, errorMessage, formatAge } from "@oh-my-pi/pi-utils";
+import { getDotenvProjectDir } from "@oh-my-pi/pi-utils/dotenv-pin";
 import { formatKeyHint } from "../ui/keys/hints";
 import { CollabGuestLink } from "../collab/guest";
 import type { CollabHost } from "../collab/host";
@@ -14,6 +15,7 @@ import type { AgentSession } from "../session/agent-session";
 import { sanitizeDisplayLine } from "../extensibility/inventory/display-text";
 import { extractLastCodeBlock, extractLastCommand, extractLastLink } from "../modes/view-model/overlays/copy-targets";
 import { applyBrowserModeChange } from "../tools/browser";
+import { resolveOpenDesignConnection } from "../tools/open-design-config";
 import { sanitizeDisplayWarnings, shortenPath, TRUNCATE_LENGTHS } from "../utils/render-utils";
 import { truncateToWidth } from "../utils/text-width";
 import { openPath } from "../utils/open";
@@ -236,7 +238,11 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 				// Lazy: the stats dashboard (server + sqlite) loads on demand only,
 				// matching src/cli/stats-cli.ts, to keep CLI startup fast.
 				const { formatStatsDashboardUrl, startServer } = await import("@oh-my-pi/omp-stats");
-				const { hostname, port } = await startServer();
+				const openDesign = resolveOpenDesignConnection(runtime.settings, { cwd: getDotenvProjectDir() });
+				const { hostname, port } = await startServer(undefined, undefined, {
+					openDesignDaemonUrl: openDesign.daemonUrl,
+					openDesignToken: openDesign.token,
+				});
 				await runtime.output(
 					`${formatStatsDashboardUrl(hostname, port)}/#/traces?s=${encodeURIComponent(sessionFile)}`,
 				);

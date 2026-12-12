@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -170,7 +171,7 @@ const ensureClientBuild = async () => {
  * preflight, which this server never approves, so a hostile page cannot
  * trigger a paid judge run through a cross-site form or `fetch`.
  */
-const STATS_ACTION_HEADER = "X-Omp-Stats-Action";
+export const STATS_ACTION_HEADER = "X-Omp-Stats-Action";
 
 /** What the page's Close calls; unset, the page offers none. */
 let closeHandler: (() => void) | undefined;
@@ -510,21 +511,28 @@ function readAllowedHosts(bindHostname: string): AllowedHosts {
 }
 
 /** Header a same-origin dashboard page must echo on Open Design writes; minted per serving process. */
-const OPEN_DESIGN_TOKEN_HEADER = "X-Omp-OpenDesign-Token";
+export const OPEN_DESIGN_TOKEN_HEADER = "X-Omp-OpenDesign-Token";
 
 /** Refusal signal for a write whose origin and action header are fine but whose write token is missing or stale. */
-const OPEN_DESIGN_TOKEN_STALE_HEADER = "X-Omp-OpenDesign-Token-Stale";
+export const OPEN_DESIGN_TOKEN_STALE_HEADER = "X-Omp-OpenDesign-Token-Stale";
+
+/** Default upper bound for scoped and file-preview daemon fetches. */
+const DEFAULT_OPEN_DESIGN_PREVIEW_TIMEOUT_MS = 30_000;
+const FILE_PREVIEW_PATH = /^\/api\/open-design\/projects\/[^/]+\/files\/[^/]+\/preview$/;
+const PROXY_HEADERS: Record<string, true> = {
+	forwarded: true,
+	"x-real-ip": true,
+	"cf-connecting-ip": true,
+	"true-client-ip": true,
+	"x-client-ip": true,
+	"x-original-forwarded-for": true,
+};
 
 /** Header names that prove a request came through a proxy; Open Design refuses those outright. */
 function hasProxyHeaders(req: Request): boolean {
 	for (const name of req.headers.keys()) {
 		const lower = name.toLowerCase();
-		if (
-			lower === "forwarded" ||
-			lower === "x-real-ip" ||
-			lower.startsWith("x-forwarded-") ||
-			lower.startsWith("tailscale-")
-		) {
+		if (PROXY_HEADERS[lower] === true || lower.startsWith("x-forwarded-") || lower.startsWith("tailscale-")) {
 			return true;
 		}
 	}
@@ -534,19 +542,33 @@ function hasProxyHeaders(req: Request): boolean {
 /** The literal hosts a local dashboard answers on: nothing else may reach the Open Design proxy. */
 const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
-function isLoopbackHostname(url: URL, port: number): boolean {
+export function isLoopbackHostname(url: URL, port: number): boolean {
 	if (!LOOPBACK_HOSTNAMES.has(url.hostname.toLowerCase())) return false;
-	return url.port === "" || url.port === String(port);
+	const effectivePort = url.port === "" ? (url.protocol === "https:" ? "443" : "80") : url.port;
+	return effectivePort === String(port);
 }
 
 /** Loopback IPv4 peer, as Bun reports it (dual-stack sockets add the `::ffff:` prefix). */
-const IPV4_LOOPBACK = /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+const IPV4_LOOPBACK = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
-function isLoopbackAddress(address: string): boolean {
+export function isLoopbackAddress(address: string): boolean {
 	const normalized = address.trim().toLowerCase();
-	if (normalized === "::1") return true;
+	if (normalized === "::1" || normalized === "[::1]") return true;
 	const ipv4 = normalized.startsWith("::ffff:") ? normalized.slice("::ffff:".length) : normalized;
-	return IPV4_LOOPBACK.test(ipv4);
+	const match = IPV4_LOOPBACK.exec(ipv4);
+	return match !== null && Number(match[1]) <= 255 && Number(match[2]) <= 255 && Number(match[3]) <= 255;
+}
+
+function sessionTokenEquals(presented: string, expected: string): boolean {
+	const left = Buffer.from(presented);
+	const right = Buffer.from(expected);
+	return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function previewTimeoutMs(value: number | undefined): number {
+	return typeof value === "number" && Number.isFinite(value) && value > 0
+		? value
+		: DEFAULT_OPEN_DESIGN_PREVIEW_TIMEOUT_MS;
 }
 
 /**
@@ -570,7 +592,7 @@ function denyOpenDesign(req: Request, url: URL, server: Server<undefined>, port:
 	}
 	// A preview file under a live scope is a sandboxed iframe navigation: it carries no Origin and no
 	// header of any kind, so the unguessable scope is what authorizes it. Loopback still applies.
-	if ((req.method === "GET" || req.method === "HEAD") && isPreviewScopePath(url.pathname)) return null;
+	if (req.method === "GET" && isPreviewScopePath(url.pathname)) return null;
 	if (req.headers.get("sec-fetch-site")?.trim().toLowerCase() === "cross-site") {
 		return new Response("Cross-site Open Design requests are not allowed", { status: 403 });
 	}
@@ -593,7 +615,9 @@ function createDashboardServer(
 	hostname: string,
 	openDesignDaemonUrl?: string,
 	openDesignToken?: string,
+	openDesignPreviewTimeoutMs?: number,
 ): Server<undefined> {
+	const previewDeadlineMs = previewTimeoutMs(openDesignPreviewTimeoutMs);
 	const allowedHosts = readAllowedHosts(hostname);
 	// Minted per server process and handed only to a page that reached this dashboard over loopback with a
 	// loopback Host. A form post, a cross-site fetch, or a proxied remote client cannot learn it.
@@ -615,7 +639,8 @@ function createDashboardServer(
 			const originOk = req.headers.get("origin") === new URL(req.url).origin;
 			const actionOk = req.headers.get(STATS_ACTION_HEADER) === "1";
 			if (!originOk || !actionOk) return false;
-			return req.headers.get(OPEN_DESIGN_TOKEN_HEADER) === openDesignSession
+			const presented = req.headers.get(OPEN_DESIGN_TOKEN_HEADER);
+			return presented !== null && sessionTokenEquals(presented, openDesignSession)
 				? true
 				: { authorized: false, headers: { [OPEN_DESIGN_TOKEN_STALE_HEADER]: "1" } };
 		},
@@ -649,9 +674,14 @@ function createDashboardServer(
 				// The page fetches its write token from here: same Host/peer/Origin rules as the proxy itself, so a
 				// proxied or rebound caller is refused before it learns anything.
 				if (path === `${OPEN_DESIGN_PREFIX}/session`) {
-					if (req.method !== "GET")
-						return new Response("Method not allowed", { status: 405, headers: { Allow: "GET" } });
-					return Response.json({ token: openDesignSession }, { headers: { "cache-control": "no-store" } });
+					const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
+					if (req.method !== "GET") {
+						return withDashboardHeaders(
+							new Response("Method not allowed", { status: 405, headers: { ...headers, Allow: "GET" } }),
+							dashboardHeaders,
+						);
+					}
+					return withDashboardHeaders(Response.json({ token: openDesignSession }, { headers }), dashboardHeaders);
 				}
 				// Every proxy route is a daemon round trip; runs and exports stream, and builds can outlast the idle
 				// timeout, which otherwise counts a pending handler as idle.
@@ -674,7 +704,14 @@ function createDashboardServer(
 				let response: Response;
 
 				if (openDesignPath) {
-					response = (await openDesign(req)) ?? new Response("Not Found", { status: 404 });
+					const boundedPreview =
+						req.method === "GET" && (isPreviewScopePath(path) || FILE_PREVIEW_PATH.test(path));
+					const proxyRequest = boundedPreview
+						? new Request(req, {
+								signal: AbortSignal.any([req.signal, AbortSignal.timeout(previewDeadlineMs)]),
+							})
+						: req;
+					response = (await openDesign(proxyRequest)) ?? new Response("Not Found", { status: 404 });
 				} else if (path.startsWith("/api/")) {
 					response = await handleApi(req);
 				} else {
@@ -771,6 +808,8 @@ export interface StartServerOptions {
 	openDesignDaemonUrl?: string;
 	/** Operator-trusted Open Design bearer token; unset means no `Authorization` header. */
 	openDesignToken?: string;
+	/** Upper bound for preview daemon fetches; defaults to 30 seconds. */
+	openDesignPreviewTimeoutMs?: number;
 }
 
 /**
@@ -819,17 +858,37 @@ export async function startServer(
 
 	let claim = await prepareStatsPort(port, hostname);
 	if (claim === "bind") {
-		const server = bindDashboardServer(port, hostname, options.openDesignDaemonUrl, options.openDesignToken);
+		const server = bindDashboardServer(
+			port,
+			hostname,
+			options.openDesignDaemonUrl,
+			options.openDesignToken,
+			options.openDesignPreviewTimeoutMs,
+		);
 		if (server) return register(server);
 		claim = await recoverStatsPort(port, hostname);
 	}
 	if (claim === "reuse") return { hostname, port, reused: true, stop: () => {} };
 	if (claim === "bind") {
-		const server = bindDashboardServer(port, hostname, options.openDesignDaemonUrl, options.openDesignToken);
+		const server = bindDashboardServer(
+			port,
+			hostname,
+			options.openDesignDaemonUrl,
+			options.openDesignToken,
+			options.openDesignPreviewTimeoutMs,
+		);
 		if (server) return register(server);
 	}
 	logger.warn("Stats dashboard port is held by another process; serving on an ephemeral port", { hostname, port });
-	return register(createDashboardServer(0, hostname, options.openDesignDaemonUrl, options.openDesignToken));
+	return register(
+		createDashboardServer(
+			0,
+			hostname,
+			options.openDesignDaemonUrl,
+			options.openDesignToken,
+			options.openDesignPreviewTimeoutMs,
+		),
+	);
 }
 
 /** {@link createDashboardServer}, or null when the port is already in use. */
@@ -838,9 +897,10 @@ function bindDashboardServer(
 	hostname: string,
 	openDesignDaemonUrl?: string,
 	openDesignToken?: string,
+	openDesignPreviewTimeoutMs?: number,
 ): Server<undefined> | null {
 	try {
-		return createDashboardServer(port, hostname, openDesignDaemonUrl, openDesignToken);
+		return createDashboardServer(port, hostname, openDesignDaemonUrl, openDesignToken, openDesignPreviewTimeoutMs);
 	} catch (error) {
 		if (error instanceof Error && "code" in error && error.code === "EADDRINUSE") return null;
 		throw error;
