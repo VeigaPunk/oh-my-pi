@@ -67,6 +67,10 @@ export function redactPaths(message: string): string {
 		)
 		.replace(/\b[A-Za-z]:\\[^\s"']+/g, "[path]")
 		.replace(/\\\\[^\s"'`\\]+(?:\\[^\s"'`\\]+)+/g, "[path]")
+		.replace(
+			/\/(?:etc|tmp|root|home|Users|var|usr|opt|mnt|media|srv|private|System|Volumes|fast|scratch)\b[^\s"'`]*/g,
+			"[path]",
+		)
 		.replace(/~\/[^\s"'`]+/g, "[path]");
 	return text.replace(/\/(?:[^\s"'`]+\/)+[^\s"'`]*/g, token =>
 		token === "/api" || token.startsWith("/api/") || token.startsWith("/preview/") ? token : "[path]",

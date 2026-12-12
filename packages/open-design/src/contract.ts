@@ -65,9 +65,12 @@ export function previewScopeUrlPrefix(scope: string): string {
  * {@link OPEN_DESIGN_PREFIX}). Hosts use this to admit those requests without their own bearer or
  * `Origin` rule: a sandboxed iframe sends neither, and the scope itself is the capability.
  */
+const DEFAULT_PREVIEW_SCOPE_PREFIX = `${OPEN_DESIGN_PREFIX}/${OPEN_DESIGN_PREVIEW_SEGMENT}/`;
+
 export function isPreviewScopePath(pathname: string, prefix: string = OPEN_DESIGN_PREFIX): boolean {
-	const base = `${prefix.replace(/\/+$/, "")}/${OPEN_DESIGN_PREVIEW_SEGMENT}/`;
-	return pathname.startsWith(base);
+	const base = prefix.replace(/\/+$/, "");
+	if (base === OPEN_DESIGN_PREFIX) return pathname.startsWith(DEFAULT_PREVIEW_SCOPE_PREFIX);
+	return pathname.startsWith(`${base}/${OPEN_DESIGN_PREVIEW_SEGMENT}/`);
 }
 
 export interface OpenDesignRoute {

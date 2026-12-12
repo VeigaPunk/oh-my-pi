@@ -346,3 +346,47 @@ describe("Open Design security boundaries", () => {
 		expect(daemon.requests).toHaveLength(daemonCalls + 1);
 	});
 });
+
+describe("browser-facing error sanitization", () => {
+	it("redacts paths with spaces and single roots while preserving proxy URLs", async () => {
+		const daemon = startDaemon(() =>
+			Response.json(
+				{
+					error: {
+						code: "NOT_FOUND",
+						message:
+							"ENOENT open '/home/u/My Projects/landing page/index.html'; fallback /etc; GET /api/health failed",
+					},
+				},
+				{ status: 404 },
+			),
+		);
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+		const router = createOpenDesignRouter({ client });
+		const response = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/projects/p1`)));
+		const body = (await response.json()) as { error: { code: string; message: string } };
+		expect(body.error.code).toBe("NOT_FOUND");
+		expect(body.error.message).toContain("[path]");
+		expect(body.error.message).not.toContain("/home");
+		expect(body.error.message).not.toContain("My Projects");
+		expect(body.error.message).not.toContain("/etc");
+		expect(body.error.message).toContain("/api/health");
+	});
+
+	it("truncates long daemon text to the documented 200-character ceiling", async () => {
+		const daemon = startDaemon(() =>
+			Response.json(
+				{ error: { message: `ENOENT open '/home/u/secret/x' ${"a".repeat(500)}` } },
+				{ status: 500 },
+			),
+		);
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+		const router = createOpenDesignRouter({ client });
+		const response = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/projects/p1`)));
+		const body = (await response.json()) as { error: { message: string } };
+		expect(body.error.message).toHaveLength(200);
+		expect(body.error.message.endsWith("...")).toBe(true);
+		expect(body.error.message).not.toContain("/home");
+		expect(body.error.message).not.toContain("secret");
+	});
+});

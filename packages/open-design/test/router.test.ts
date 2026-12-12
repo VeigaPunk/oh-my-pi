@@ -524,16 +524,18 @@ describe("createOpenDesignRouter", () => {
 			"BAD_REQUEST",
 		);
 
-		const wrongType = await mustRespond(
-			router(
-				proxyRequest(`${OPEN_DESIGN_PREFIX}/projects`, {
-					method: "POST",
-					headers: { "content-type": "text/csv" },
-					body: "a,b",
-				}),
-			),
-		);
-		await proxyError(wrongType, 415, "BAD_REQUEST");
+		for (const contentType of ["text/csv", "text/plain"]) {
+			const wrongType = await mustRespond(
+				router(
+					proxyRequest(`${OPEN_DESIGN_PREFIX}/projects`, {
+						method: "POST",
+						headers: { "content-type": contentType },
+						body: '{"name":"Demo"}',
+					}),
+				),
+			);
+			await proxyError(wrongType, 415, "BAD_REQUEST");
+		}
 
 		const invalidJson = await mustRespond(
 			router(

@@ -390,7 +390,11 @@ function normalizeBaseUrl(baseUrl: string): string {
 		});
 	}
 	const normalized = trimmed.replace(/\/+$/, "");
-	if (normalized.length === 0 || (!normalized.startsWith("/") && !/^https?:\/\//.test(normalized))) {
+	if (
+		normalized.length === 0 ||
+		normalized.startsWith("//") ||
+		(!normalized.startsWith("/") && !/^https?:\/\//.test(normalized))
+	) {
 		throw new OpenDesignBrowserError("Open Design base URL must be root-relative or absolute http(s)", {
 			code: "BAD_REQUEST",
 		});
@@ -550,11 +554,13 @@ function isAbortError(error: unknown): boolean {
 function isPreviewScopePayload(value: unknown, baseUrl: string): value is OpenDesignPreviewScope {
 	if (value === null || typeof value !== "object") return false;
 	const record: Record<string, unknown> = value as Record<string, unknown>;
+	const relativePrefix = `${OPEN_DESIGN_PREFIX}/${OPEN_DESIGN_PREVIEW_SEGMENT}/${record.scope}/`;
+	const proxyPrefix = `${baseUrl}/${OPEN_DESIGN_PREVIEW_SEGMENT}/${record.scope}/`;
 	return (
 		typeof record.scope === "string" &&
 		PREVIEW_SCOPE_PATTERN.test(record.scope) &&
 		typeof record.url === "string" &&
-		record.url.startsWith(`${baseUrl}/${OPEN_DESIGN_PREVIEW_SEGMENT}/${record.scope}/`) &&
+		(record.url.startsWith(relativePrefix) || record.url.startsWith(proxyPrefix)) &&
 		typeof record.expiresAt === "number" &&
 		Number.isFinite(record.expiresAt)
 	);

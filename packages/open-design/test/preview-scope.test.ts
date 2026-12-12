@@ -362,6 +362,23 @@ describe("preview scopes", () => {
 		expect(store.size).toBe(3);
 	});
 
+	it("accepts the server's relative preview URL under an absolute base URL", async () => {
+		const scope = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+		const client = createOpenDesignBrowserClient({
+			baseUrl: "http://surface.local/api/open-design",
+			fetch: async () =>
+				Response.json({
+					scope,
+					url: `${OPEN_DESIGN_PREFIX}/preview/${scope}/index.html`,
+					expiresAt: 7,
+				}),
+		});
+		const minted = await client.createPreviewScope("p1");
+		expect(minted.scope).toBe(scope);
+		expect(() => createOpenDesignBrowserClient({ baseUrl: "//evil.example" })).toThrow(OpenDesignBrowserError);
+		expect(() => createOpenDesignBrowserClient({ baseUrl: "/" })).toThrow(OpenDesignBrowserError);
+	});
+
 	it("refuses a minted payload that points outside this proxy's preview prefix", async () => {
 		const evil = createOpenDesignBrowserClient({
 			fetch: async () =>

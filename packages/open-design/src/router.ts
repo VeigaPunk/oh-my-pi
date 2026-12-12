@@ -64,10 +64,11 @@ const RESERVED_PARAM_VALUES: Record<string, true> = {
 	"run:active-count": true,
 };
 
+// `text/plain` is the one browser-safelisted request type: accepting it would
+// turn every write into a CSRF-simple request, so only declared JSON is read.
 const JSON_CONTENT_TYPES: Record<string, true> = {
 	"application/json": true,
 	"text/json": true,
-	"text/plain": true,
 };
 
 const ZIP_CONTENT_TYPES: Record<string, true> = {
