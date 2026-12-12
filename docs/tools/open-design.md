@@ -46,7 +46,7 @@
 ## Actions
 
 - **Status and catalog**: `status`, `agents`, `designSystems`, `designSystem`, `designSystemPreview`, `designSystemShowcase`, `skills`, `skill`, `skillExample`, `plugins`, `plugin`, `templates`, `designTemplates`, `promptTemplates`, `brands`, `brand`, `mediaModels`, `routines`, `conformance`.
-- **Projects and files**: `projects`, `createProject`, `project`, `deleteProject`, `files`, `filePreview`, `conversations`, `previewUrl`, `duplicateProject`, `mediaTasks`, `refreshLiveArtifact`, `liveArtifacts`, `liveArtifactPreview`.
+- **Projects and files**: `projects`, `createProject`, `project`, `deleteProject`, `files`, `filePreview`, `conversations`, `previewUrl`, `duplicateProject`, `mediaTasks`, `refreshLiveArtifact`, `liveArtifacts`, `liveArtifactPreview`. `filePreview` streams raw daemon bytes for HTML, PDF, Markdown, text, code, images, audio, and video; only DOCX/PPTX/XLSX use the structured document preview.
 - **Runs**: `runs`, `startRun`, `run`, `cancelRun`, `waitRun` (polls `run` until a terminal status or the deadline, returning the run summary; it does not include progress or recent event lines, and the raw `runEvents` stream is not exposed to the model).
 - **Media**: `generate_media` (project `id`, `body: { confirm: true, surface, model, prompt?, output? }`) and `wait_media_task` (task `id`, optional `body: { since, timeoutMs }`). See [media generation](../open-design.md#media-generation) for reference paths, model options, and the provider approval rule.
 - **Export and deploy**: `exportManifest`, `exportProject` (`html` | `pdf` | `pptx` | `image` | `zip` | `mp4`), `deployPreflight`, `deploy`, `deployments`. `html`/`zip` work on any daemon, `mp4` delivers an existing rendered video, and `pdf`/`pptx`/`image` need the daemon's desktop runtime (they answer `501` on a headless daemon).
@@ -73,6 +73,11 @@ use `kind: "error"`. Never retry generation automatically.
 - Daemon versions: routes and DTOs follow `nexu-io/open-design@5898d2fe` (v0.27.4). A newer daemon may add
   fields; unknown fields are ignored, and an action the daemon no longer serves surfaces as `kind: "error"`.
 - `mp4` export delivers an already-rendered `.mp4` from the project; rendering video is the daemon's job.
+- The slow non-idempotent writes `deploy`, `duplicateProject`, `importDesignSystem`, and `importFolder` use a
+  600-second default budget instead of 30 seconds. A timed-out non-idempotent write sets
+  `outcomeUnknown: true`; writes are never retried automatically, so inspect the daemon before retrying.
+- `critique` accepts a stable `clientRequestId` (1–128 characters from `[A-Za-z0-9._:-]`) and maps an
+  `effort` value to the daemon's `reasoning` field; an explicit `reasoning` wins.
 - Errors are typed: `UNREACHABLE`, `TIMEOUT`, `BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`,
   `DAEMON_ERROR`, `INVALID_RESPONSE`. A `403` from the daemon usually means a foreign `Origin` reached it
   directly, or the daemon denied the operation. The agent tool and the CLI call the daemon server-side

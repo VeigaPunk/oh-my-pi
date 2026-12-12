@@ -167,9 +167,10 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   responses keep the file's content type, add the sandbox CSP on **every** file served (not just HTML/SVG),
   `nosniff`, `no-store` and `Referrer-Policy: no-referrer`, and answer a bare `404` for an unknown, expired
   or malformed scope and for any path traversal. The stats mount still requires a loopback peer for these
-  URLs. A leaked scope URL is a short-lived read of one local project: treat it like a signed link. The stats
-  dashboard bounds each scoped or file-preview upstream daemon fetch to 30 seconds by default (configurable
-  through its `openDesignPreviewTimeoutMs` server option).
+  URLs. A leaked scope URL is a short-lived read of one local project: treat it like a signed link. The
+  router bounds raw and scoped preview daemon fetches at 120 seconds by default (`previewTimeoutMs` injectable;
+  SSE and export streams are exempt). The stats dashboard adds an outer 30-second cap by default
+  (`openDesignPreviewTimeoutMs`).
 - **Thumbnails are isolated.** When a result carries `thumbnailDataUrl`, its **complete data URL** is at most
   64 KiB and its type is one of `image/png`, `image/jpeg`, `image/webp` or `image/gif` — the formats the
   collab card renders after checking that the decoded raster signature matches the declared type. HTML/SVG
@@ -177,9 +178,13 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   network requests blocked, and a temporary profile; an AVIF/HEIC preview is transcoded to JPEG first and
   is never emitted as its own format. A missing browser, missing `ffmpeg`, timeout, or failure simply omits
   the thumbnail; it never fails the Open Design call and never downloads a browser.
-- **Upload limits.** The web proxy caps JSON request bodies at 16 MiB; the agent tool and CLI enforce the
-  100 MiB Claude Design ZIP limit and the per-field clip limits (page/selection HTML 16 MiB, screenshots
-  10 MiB, PNG signature checked).
+- **Request and response bounds.** The web proxy accepts JSON bodies only with `application/json`,
+  `text/json`, or a `+json` type; `text/plain` and form content types are rejected with `415` before any
+  daemon call, so a simple cross-site request cannot act as JSON. Request JSON is capped at 16 MiB and
+  Claude Design ZIPs at 100 MiB, with a 30-second default idle gap between body chunks
+  (`bodyIdleTimeoutMs` injectable). Non-streaming success JSON is decoded up to 64 MiB; daemon error bodies
+  are read up to 64 KiB before typing and redaction. Clip page/selection HTML is capped at 16 MiB and
+  screenshots at 10 MiB (PNG signature checked).
 - **Clip captures can contain sensitive pages.** Clipping stores page HTML, selection HTML, and/or a
   screenshot in the local daemon's project/brand store. Do not clip authenticated or confidential pages
   unless that local store is an acceptable destination.
@@ -212,7 +217,7 @@ Typed errors use these codes:
 | Code               | Meaning                                                                       | Typical fix                                                     |
 | ------------------ | ----------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | `UNREACHABLE`      | No daemon at the configured URL.                                              | Start OD; use the port `tools-dev` printed; fix `daemonUrl`.    |
-| `TIMEOUT`          | A request or `waitRun` deadline expired.                                      | Retry with a larger `timeoutMs`; the daemon run keeps going.    |
+| `TIMEOUT`          | A request, body-read, response-body, or `waitRun` deadline expired.           | Reads may be retried; a write may have committed. Check state before any manual retry. |
 | `BAD_REQUEST`      | Invalid id/body/query, missing required field, or a body over the size limit. | Check the action's required input; `--json` shows the payload.  |
 | `UNAUTHORIZED`     | Missing or wrong `OD_API_TOKEN`.                                              | Set the token from `deploy/.env`; restart omp.                  |
 | `FORBIDDEN`        | Host write authorization failed, a foreign origin was used, or OD denied it.  | Use the paired or same-origin surface, or an authorized daemon. |
@@ -222,6 +227,11 @@ Typed errors use these codes:
 
 The tool reports failures as `details.kind === "error"` with `code` and a bounded `message`; the CLI prints
 `open-design: <CODE> (HTTP <status>): <message>` to stderr and exits non-zero.
+
+Ordinary non-streaming calls default to 30 seconds. The slow, non-idempotent `deploy`, `duplicateProject`,
+`importDesignSystem`, and `importFolder` writes default to 600 seconds. Writes are never replayed
+automatically (reads retry once on a transient transport failure); a non-idempotent write that loses its
+response exposes `outcomeUnknown: true`, so inspect the daemon before retrying manually.
 
 ## Surfaces
 
@@ -260,6 +270,8 @@ Behavior worth knowing:
   `export`, `designSystem`, `designSystemList`, `skillList`, `pluginList`, `deploy`, or `error`. Raw HTML,
   base64, and full result bodies stay in `details`, never in agent text.
 - `previewUrl` (when present) is relative to the proxy prefix. `thumbnailDataUrl` is optional and offline.
+- `filePreview` streams raw daemon bytes for HTML, PDF, Markdown, text, code, images, audio, video, and other
+  renderable/downloadable files. Only DOCX, PPTX, and XLSX use the daemon's structured document preview.
 - `waitRun` polls a run every 250 ms until `succeeded`, `failed`, or `canceled`, returning the terminal run
   summary. It does not deliver run progress snapshots or recent event lines; use the stats Runs view or
   the CLI `run-events` stream for those. A timeout returns `TIMEOUT`; the run is not canceled by the wait.
@@ -471,7 +483,7 @@ data. Imports happen inside the daemon's filesystem, not inside omp.
 | `generate-media`        | `generate_media`      | Project `id`; `body: { confirm: true, surface, model, prompt?, output? }` (exec). See [media generation](#media-generation). |
 | `wait-media-task`       | `wait_media_task`     | Media task `id`; optional `body: { since, timeoutMs }` (one poll, 25 seconds maximum).                                      |
 | `media-tasks`           | `mediaTasks`          | `id` project; optional `query: { includeDone }` (`1`/`true` includes terminal tasks).                                       |
-| `critique`              | `critique`            | `id` project; `body` must be a JSON object, e.g. `{ "message": "focus" }` or `{}` (exec). See below.                        |
+| `critique`              | `critique`            | `id` project; `body` must be a JSON object, e.g. `{ "message": "focus" }` or `{}` (exec). Optional stable `clientRequestId`, `reasoning`, and `effort` alias. See below. |
 | `conformance`           | `conformance`         | None.                                                                                                                       |
 | `routines`              | `routines`            | None.                                                                                                                       |
 | `run-routine`           | `runRoutine`          | `id` routine (exec).                                                                                                        |
@@ -483,7 +495,9 @@ the native critique panel actually runs is decided daemon-side by the skill's `o
 project's `critiqueTheaterEnabled` metadata, and `OD_CRITIQUE_ENABLED` (subject to the daemon's rollout).
 The tool and CLI cannot force native critique: the proxy always starts an ordinary run, and `body.message`
 becomes the focus appended to its standard critique instruction. `conformance` reads the daemon's critique
-conformance history when available.
+conformance history when available. `clientRequestId` is a stable 1–128 character `[A-Za-z0-9._:-]` idempotency
+key forwarded unchanged, so a retry does not start a second critique run. `effort` is not a daemon run field:
+the proxy maps it to `reasoning` unless an explicit `reasoning` value is present.
 
 `clip` composes ordinary daemon calls rather than a single upstream route:
 
@@ -585,7 +599,7 @@ omp open-design deployments --id prj_123
 | `BAD_REQUEST` on live artifacts                 | `query.projectId` is required for `live-artifacts`, `live-artifact-preview`, and `refresh-live-artifact`.                                                      |
 | Export fails with `NOT_FOUND` for `mp4`         | `mp4` delivers an existing rendered video; it does not render one. Render the video in OD, or pass an existing `.mp4` `fileName`.                              |
 | Export says there is no entry file              | The project has no usable entry; pass `body.fileName` or inspect `export-manifest`.                                                                            |
-| `TIMEOUT` on an ordinary action                 | The client's default budget is 30 s for non-streaming calls. Retry only reads, `waitRun`, waits, or exports to a fresh path; for `deploy`, imports, duplicate/create, or clip check whether the first attempt committed before retrying, because those requests are not idempotent. |
+| `TIMEOUT` on an ordinary action                 | The default budget is 30 s, or 600 s for slow `deploy`/duplicate/design-system/folder imports. Reads may be retried; writes are never replayed automatically and a timed-out non-idempotent write sets `outcomeUnknown`. Check the daemon state before any manual retry. |
 | `waitRun` returns `TIMEOUT`                     | The run is still working. Call again with a larger `timeoutMs` or follow `get-run`; cancel explicitly if needed.                                               |
 | Result has no `thumbnailDataUrl`                | Optional by design: Chromium is absent, launch/sandbox failed, the content type is unsupported, or the content exceeded the budget. The call itself succeeded. |
 | Tool does not appear                            | `openDesign.enabled` is false, or only a project settings layer sets it. Enable it in operator settings; the running session reconciles immediately. |

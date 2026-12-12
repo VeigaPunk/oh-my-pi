@@ -44,7 +44,7 @@ A clip into a new project carries a per-capture idempotency key, so retrying a c
 ## Development
 
 - `bun run build` (after `bun install --frozen-lockfile` at the repository root) bundles the extension into `dist/extension/`, zips it for GitHub releases, and regenerates the CLI's embedded copy, `packages/coding-agent/src/tools/browser/relay/extension.generated.json`.
-- For an unpacked development build outside the checkout, run `bun scripts/build-extension.ts --out-dir /path/to/scratch/extension`. This clears that output directory and writes no release ZIP or embedded copy.
+- For an unpacked development build outside the checkout, run `bun scripts/build-extension.ts --out-dir /path/to/scratch/extension`. It accepts a missing directory, an empty directory, or a non-empty directory previously produced by this command (marked `.omp-relay-build`); it refuses any other existing directory. The build is assembled in a staging directory and renamed into place, so a failed build preserves the previous output. It writes no release ZIP or embedded copy.
 - That copy is generated, not committed. `bun install` (root `prepare`) writes it for source checkouts; run `bun run gen:relay-extension` after changing the extension, and the next `omp` launch rewrites registered extension folders. Binary and npm builds embed a fresh build themselves. A checkout without it still starts; only `omp browser-relay install`/`sync` fail, naming the command.
 - `bun scripts/smoke.ts [relay-url] [target-substring]` — end-to-end smoke replicating omp's supervisor + tab-worker double-connection pattern against a live relay.
 
