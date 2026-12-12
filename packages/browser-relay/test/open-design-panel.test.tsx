@@ -839,6 +839,8 @@ describe("Open Design panel plugins", () => {
 		harness.runFetches[0]?.resolve({ id: "run-1", projectId: "p1", status: "succeeded" });
 		await settle();
 		await harness.panel.click("Start run");
+		expect(harness.inputs).toHaveLength(2);
+		expect(harness.streams).toHaveLength(2);
 		expect(harness.inputs[1]?.pluginId).toBeUndefined();
 	});
 });
