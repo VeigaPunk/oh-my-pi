@@ -8,8 +8,11 @@ import { readOpenDesignEvents } from "@oh-my-pi/open-design/browser";
 import type { OpenDesignAction } from "@oh-my-pi/open-design/contract";
 import { odClient, type OdRequestOptions } from "./client";
 import type {
+	GenerateMediaRequest,
+	GenerateMediaResponse,
 	OdAgent,
 	OdBrand,
+	OdCloudMediaModels,
 	OdConformance,
 	OdConversation,
 	OdDeployment,
@@ -32,6 +35,9 @@ import type {
 	OdStartRunResponse,
 	OdStatus,
 	OdTemplate,
+	OpenDesignPreviewScope,
+	WaitMediaTaskRequest,
+	WaitMediaTaskResponse,
 } from "./types";
 
 function call<T>(action: OpenDesignAction, options?: OdRequestOptions): Promise<T> {
@@ -91,12 +97,18 @@ export const getOdPreviewUrl = (id: string, signal?: AbortSignal) =>
 /** Sandboxed-iframe source for one non-HTML project file (image, video, PDF). */
 export const odFilePreviewUrl = (id: string, name: string) => odUrl("filePreview", { id, name });
 /**
- * Mint a project-bound preview scope (30 min) and return its iframe URL. Unlike
- * `filePreview`, the scope also serves the entry page's sibling assets
- * (stylesheets, scripts, images), so multi-file HTML renders faithfully.
+ * Mint a project-bound preview scope (30 min). Unlike `filePreview`, the scope
+ * also serves the entry page's sibling assets (stylesheets, scripts, images),
+ * so multi-file HTML renders faithfully; the returned `url` feeds an iframe.
  */
+export const createOdPreviewScope = (
+	projectId: string,
+	entry: string,
+	signal?: AbortSignal,
+): Promise<OpenDesignPreviewScope> => odClient.createPreviewScope(projectId, entry, signal);
+/** Mint a preview scope and return just its iframe URL. */
 export const createOdPreviewUrl = async (projectId: string, entry: string, signal?: AbortSignal) =>
-	(await odClient.createPreviewScope(projectId, entry, signal)).url;
+	(await createOdPreviewScope(projectId, entry, signal)).url;
 export const getOdMediaTasks = (id: string, signal?: AbortSignal) =>
 	list<OdMediaTask>("mediaTasks", "tasks", { id, query: { includeDone: "1" }, signal });
 export const critiqueOdProject = (id: string, body: { fileName?: string } = {}) =>
@@ -240,6 +252,15 @@ export const refreshOdLiveArtifact = (id: string, projectId: string) =>
 	call<unknown>("refreshLiveArtifact", { id, query: { projectId } });
 
 export const getOdMediaModels = (signal?: AbortSignal) => call<OdMediaModels>("mediaModels", { signal });
+/** Per-workspace Vela catalogue (`?cloud=true`), bound to one project's workspace. */
+export const getOdCloudMediaModels = (projectId: string, signal?: AbortSignal) =>
+	call<OdCloudMediaModels>("mediaModels", { query: { cloud: "true", projectId }, signal });
+/** Submit a confirmed media generation; the receipt's `taskId` feeds {@link waitOdMediaTask}. */
+export const generateOdMedia = (projectId: string, body: GenerateMediaRequest) =>
+	call<GenerateMediaResponse>("generateMedia", { id: projectId, body });
+/** Long-poll one media task for delta progress since `body.since`. */
+export const waitOdMediaTask = (taskId: string, body: WaitMediaTaskRequest = {}, signal?: AbortSignal) =>
+	call<WaitMediaTaskResponse>("waitMediaTask", { id: taskId, body, signal });
 
 export const getOdRoutines = (signal?: AbortSignal) => list<OdRoutine>("routines", "routines", { signal });
 export const runOdRoutine = (id: string) => call<unknown>("runRoutine", { id });

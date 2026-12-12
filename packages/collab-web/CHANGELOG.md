@@ -5,6 +5,7 @@
 ### Added
 
 - Shared sessions and static HTML exports now render read-only Open Design project/run/artifact/export/catalog/deploy/status/error cards with offline thumbnails and sandboxed inline previews.
+- Open Design media generation receipts and wait snapshots render offline: pending progress, completed file metadata, explicit stub/placeholder labels, and failure guidance from the classified `nextStep`.
 
 ## [19.5.1] - 2026-12-11
 

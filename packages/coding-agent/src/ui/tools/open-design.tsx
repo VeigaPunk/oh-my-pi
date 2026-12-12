@@ -22,7 +22,7 @@ import { registerToolPresenter } from "./registry";
 
 /** Args the `open_design` tool accepts. */
 export interface OpenDesignArgs {
-	readonly action?: OpenDesignAction | "waitRun";
+	readonly action?: OpenDesignAction | "waitRun" | "generate_media" | "wait_media_task";
 	readonly id?: string;
 	readonly name?: string;
 	readonly query?: Readonly<Record<string, string>>;
@@ -74,6 +74,8 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
 	previewUrl: "preview URL",
 	importClaudeDesign: "import Claude design",
 	exportProject: "export",
+	generate_media: "generate media",
+	wait_media_task: "wait media task",
 };
 
 /** The action as people read it (`createProject` → `create project`). */
@@ -228,6 +230,35 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 				rows,
 				note,
 				empty: facts.length === 0 && rows.length === 0 ? "no run data" : undefined,
+			};
+		}
+		case "mediaTask": {
+			const { task } = details;
+			const rows: OpenDesignTermRow[] = [];
+			const facts: string[] = [task.status];
+			const failed = task.status === "failed" || task.status === "interrupted";
+			if ("nextSince" in task) {
+				if (task.error?.nextStep) facts.push(task.error.nextStep);
+				if (task.file) {
+					if (task.file.intentionalStub || task.file.usedStubFallback) facts.push("placeholder");
+					rows.push({
+						label: oneLine(task.file.name, TRUNCATE_LENGTHS.CONTENT) ?? "project file",
+						value: fileValue({ kind: task.file.mime ?? task.file.kind, bytes: task.file.size }),
+					});
+				}
+				for (const event of task.progress.slice(-3)) {
+					const label = oneLine(event);
+					if (label) rows.push({ label, tone: "muted" });
+				}
+			} else {
+				facts.push("accepted");
+			}
+			return {
+				subject: oneLine(task.taskId, TRUNCATE_LENGTHS.LINE),
+				facts,
+				rows,
+				note: rows.length === 0 ? note : undefined,
+				...(failed ? { tone: "error", error: oneLine(task.error?.message) ?? summary } : {}),
 			};
 		}
 		case "artifact": {

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "bun:test";
+import { MEDIA_FAILURE_NEXT_STEPS } from "@oh-my-pi/open-design/contract";
 import {
 	MAX_IMAGE_DATA_URL_BYTES,
 	formatByteSize,
+	isMediaTaskSnapshot,
+	mediaNextStep,
+	mediaProgressLines,
+	mediaStubLabels,
+	mediaTaskState,
 	safeExternalUrl,
 	safeImageDataUrl,
 	sandboxedPreviewDocument,
@@ -277,6 +283,76 @@ describe("sandboxedPreviewDocument", () => {
 		expect(preview(input)).toBe(
 			`<meta http-equiv="Content-Security-Policy" content="${cspOf(preview(input))}">${input}`,
 		);
+	});
+});
+
+describe("mediaTaskState", () => {
+	it("keeps receipts and wait snapshots pending until the daemon reports an outcome", () => {
+		expect(mediaTaskState("queued")).toBe("pending");
+		expect(mediaTaskState("running")).toBe("pending");
+		expect(mediaTaskState("RUNNING")).toBe("pending");
+		expect(mediaTaskState(undefined)).toBe("pending");
+		expect(mediaTaskState("done")).toBe("done");
+		expect(mediaTaskState("failed")).toBe("failed");
+		expect(mediaTaskState("interrupted")).toBe("interrupted");
+	});
+
+	it("treats isError results as failures but preserves an explicit interruption", () => {
+		expect(mediaTaskState("running", true)).toBe("failed");
+		expect(mediaTaskState("done", true)).toBe("failed");
+		expect(mediaTaskState("interrupted", true)).toBe("interrupted");
+	});
+});
+
+describe("isMediaTaskSnapshot", () => {
+	it("distinguishes a submission receipt from a wait snapshot", () => {
+		expect(isMediaTaskSnapshot({ taskId: "task-1", status: "queued", startedAt: 1 })).toBe(false);
+		expect(isMediaTaskSnapshot({ taskId: "task-1", status: "running", progress: [], nextSince: 0 })).toBe(true);
+		expect(isMediaTaskSnapshot({ taskId: "task-1", nextSince: 3 })).toBe(true);
+		expect(isMediaTaskSnapshot(null)).toBe(false);
+		expect(isMediaTaskSnapshot("task-1")).toBe(false);
+	});
+});
+
+describe("mediaProgressLines", () => {
+	it("keeps trimmed, non-empty string lines in order", () => {
+		expect(mediaProgressLines([" queued ", "", 3, "rendering\n", null])).toEqual(["queued", "rendering"]);
+		expect(mediaProgressLines("queued")).toEqual([]);
+		expect(mediaProgressLines(undefined)).toEqual([]);
+	});
+});
+
+describe("mediaStubLabels", () => {
+	it("labels intentional stubs and stub fallbacks as placeholders", () => {
+		expect(mediaStubLabels({ intentionalStub: true })).toEqual(["intentional placeholder"]);
+		expect(mediaStubLabels({ usedStubFallback: true })).toEqual(["stub fallback"]);
+		expect(mediaStubLabels({ intentionalStub: true, usedStubFallback: true })).toEqual([
+			"intentional placeholder",
+			"stub fallback",
+		]);
+		expect(mediaStubLabels({ intentionalStub: false, usedStubFallback: false })).toEqual([]);
+		expect(mediaStubLabels(null)).toEqual([]);
+	});
+});
+
+describe("mediaNextStep", () => {
+	it("classifies every contract nextStep with a label and guidance", () => {
+		for (const step of MEDIA_FAILURE_NEXT_STEPS) {
+			const view = mediaNextStep(step);
+			expect(view).not.toBeNull();
+			if (view === null) continue;
+			expect(view.id).toBe(step);
+			expect(view.label.length).toBeGreaterThan(0);
+			expect(view.guidance.length).toBeGreaterThan(0);
+		}
+	});
+
+	it("classifies a paid resubmission as a manual confirmation and rejects unknown codes", () => {
+		const view = mediaNextStep("confirm-paid-resubmission");
+		expect(view?.label).toBe("Confirm paid resubmission");
+		expect(view?.guidance).toContain("charges");
+		expect(mediaNextStep("auto-retry")).toBeNull();
+		expect(mediaNextStep(null)).toBeNull();
 	});
 });
 

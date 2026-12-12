@@ -5,10 +5,13 @@
  */
 
 import {
+	hasMediaConfirmation,
+	MEDIA_CONFIRMATION_REQUIRED,
 	OPEN_DESIGN_PREFIX,
 	OPEN_DESIGN_PREVIEW_SEGMENT,
 	OPEN_DESIGN_ROUTES,
 	type OpenDesignAction,
+	type OpenDesignCallArgs,
 	type OpenDesignErrorCode,
 	type OpenDesignPreviewScope,
 	type OpenDesignResponses,
@@ -74,7 +77,10 @@ export class OpenDesignBrowserError extends Error {
 
 export interface OpenDesignBrowserClientCore {
 	/** Typed proxy call; preview/export/stream actions resolve to a raw `Response`. */
-	request<K extends OpenDesignAction>(action: K, options?: OpenDesignRequestOptions): Promise<OpenDesignResponses[K]>;
+	request<K extends OpenDesignAction>(
+		action: K,
+		...args: OpenDesignCallArgs<K, OpenDesignRequestOptions>
+	): Promise<OpenDesignResponses[K]>;
 	/** Build the URL a call would use, without fetching it. */
 	url(action: OpenDesignAction, options?: OpenDesignRequestOptions): string;
 	/** Consume `GET /runs/:id/events` as decoded server-sent events. */
@@ -90,7 +96,9 @@ export interface OpenDesignBrowserClientCore {
 
 /** Generic transport plus one method per route action. */
 export type OpenDesignBrowserClient = OpenDesignBrowserClientCore & {
-	[K in OpenDesignAction]: (options?: OpenDesignRequestOptions) => Promise<OpenDesignResponses[K]>;
+	[K in OpenDesignAction]: (
+		...args: OpenDesignCallArgs<K, OpenDesignRequestOptions>
+	) => Promise<OpenDesignResponses[K]>;
 };
 
 /** Actions whose response is a raw `Response` rather than JSON. */
@@ -132,6 +140,9 @@ export function createOpenDesignBrowserClient(options: OpenDesignBrowserClientOp
 		// buildUrl rejects unknown actions and missing/invalid path parameters.
 		const target = buildUrl(baseUrl, action, requestOptions);
 		const route = OPEN_DESIGN_ROUTES[action];
+		if (action === "generateMedia" && !hasMediaConfirmation(requestOptions.body)) {
+			throw new OpenDesignBrowserError(MEDIA_CONFIRMATION_REQUIRED, { code: "BAD_REQUEST", status: 400, action });
+		}
 		const serialized = serializeBody(requestOptions.body);
 		const headers: Record<string, string> = {};
 		if (STREAM_ACTIONS[action] === true) headers.Accept = "text/event-stream";

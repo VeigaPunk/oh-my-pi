@@ -5,6 +5,8 @@
  * network, no Node builtins. The URL parsers and `atob` are web-standard
  * globals available in both browsers and Bun.
  */
+import type { MediaFailureNextStep } from "@oh-my-pi/open-design/contract";
+import { isRecord } from "../util";
 
 /** Maximum decoded payload of an inline image preview: 64 KiB. */
 export const MAX_IMAGE_DATA_URL_BYTES = 64 * 1024;
@@ -363,4 +365,91 @@ export function stringList(value: unknown, limit: number = DEFAULT_STRING_LIST_L
 		if (items.length === max) break;
 	}
 	return items;
+}
+
+/** Lifecycle state of a `mediaTask` details payload, independent of the raw status variants. */
+export type MediaTaskState = "pending" | "done" | "failed" | "interrupted";
+
+/**
+ * Classify a media task by its daemon status. Queued, running and unknown statuses
+ * are pending; an `isError` result that is not an interruption is a failure.
+ */
+export function mediaTaskState(status: unknown, isError = false): MediaTaskState {
+	const value = typeof status === "string" ? status.trim().toLowerCase() : "";
+	if (value === "interrupted") return "interrupted";
+	if (value === "failed" || isError) return "failed";
+	return value === "done" ? "done" : "pending";
+}
+
+/**
+ * True when `task` is a wait snapshot instead of a generateMedia submission receipt.
+ * Receipts only carry `taskId`, `status` and `startedAt`; snapshots add progress
+ * and `nextSince`.
+ */
+export function isMediaTaskSnapshot(task: unknown): boolean {
+	return isRecord(task) && (Array.isArray(task.progress) || typeof task.nextSince === "number");
+}
+
+/** Trimmed, non-empty progress lines from a media task receipt or snapshot, in order. */
+export function mediaProgressLines(value: unknown): string[] {
+	if (!Array.isArray(value)) return [];
+	const lines: string[] = [];
+	for (const entry of value) {
+		if (typeof entry !== "string") continue;
+		const line = entry.trim();
+		if (line.length > 0) lines.push(line);
+	}
+	return lines;
+}
+
+/**
+ * Labels for the daemon's placeholder flags. A stub is a stand-in output and must
+ * never be described as a generated deliverable.
+ */
+export function mediaStubLabels(file: unknown): string[] {
+	if (!isRecord(file)) return [];
+	const labels: string[] = [];
+	if (file.intentionalStub === true) labels.push("intentional placeholder");
+	if (file.usedStubFallback === true) labels.push("stub fallback");
+	return labels;
+}
+
+export interface MediaNextStepView {
+	id: MediaFailureNextStep;
+	label: string;
+	guidance: string;
+}
+
+/**
+ * Display classification for every contract `nextStep`. Keyed by the full union so
+ * a new contract step fails the type check until it has guidance here.
+ */
+const MEDIA_NEXT_STEP_VIEWS: Record<MediaFailureNextStep, { label: string; guidance: string }> = {
+	"revise-request": {
+		label: "Revise request",
+		guidance: "Adjust the prompt or references, then submit a new generation.",
+	},
+	"switch-model": { label: "Switch model", guidance: "Choose a different model for this request." },
+	"open-settings": {
+		label: "Open settings",
+		guidance: "Review the media provider settings in Open Design.",
+	},
+	"sign-in": { label: "Sign in", guidance: "Sign in to the media provider, then try again." },
+	"add-credit": { label: "Add credit", guidance: "Add provider credit before trying again." },
+	"confirm-paid-resubmission": {
+		label: "Confirm paid resubmission",
+		guidance: "Resubmitting may incur provider charges; confirm before retrying.",
+	},
+	"retry-later": { label: "Retry later", guidance: "The provider is temporarily unavailable; retry later." },
+	"update-app": { label: "Update app", guidance: "Update Open Design to a version that supports this request." },
+	unsupported: { label: "Unsupported", guidance: "This request is not supported by the selected model." },
+	"contact-support": { label: "Contact support", guidance: "Contact Open Design support with the task details." },
+};
+
+/** Classify a failure's `error.nextStep` code into display text; unknown codes → null. */
+export function mediaNextStep(value: unknown): MediaNextStepView | null {
+	if (typeof value !== "string" || !Object.hasOwn(MEDIA_NEXT_STEP_VIEWS, value)) return null;
+	const id = value as MediaFailureNextStep;
+	const view = MEDIA_NEXT_STEP_VIEWS[id];
+	return { id, label: view.label, guidance: view.guidance };
 }
