@@ -4,6 +4,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import { extractOdBrand, getOdBrand, getOdBrands } from "../api";
 import { formatRelativeTime, formatTimestamp } from "../../data/formatters";
 import { useQuery } from "../../data/query";
+import { useMemo } from "react";
 import { useOdGeneration } from "../invalidate";
 import { safeCssColor, toMillis } from "../model";
 import { ActionStatus, Field, type OdViewProps, useAction } from "../shared";
@@ -60,7 +61,7 @@ function brandSwatches(colors: unknown): string[] {
 		if (isRecord(value)) {
 			for (const key of ["hex", "oklch", "color", "value"]) {
 				const candidate = value[key];
-				if (typeof candidate === "string" && candidate.trim()) return add(candidate);
+				if (typeof candidate === "string" && candidate.trim() && add(candidate)) return true;
 			}
 			return Object.values(value).some(item => walk(item, depth + 1));
 		}
@@ -186,7 +187,8 @@ function BrandsList({ active, navigate }: { active: boolean; navigate: OdViewPro
 		// "extracting" on screen until a reload.
 		pollMs: extracting ? BRAND_POLL_MS : undefined,
 	});
-	const anyExtracting = (brands.data ?? []).some(item => brandView(item)?.status === "extracting");
+	const tiles = useMemo(() => (brands.data ?? []).flatMap(item => brandView(item) ?? []), [brands.data]);
+	const anyExtracting = tiles.some(item => item.status === "extracting");
 	useEffect(() => setExtracting(anyExtracting), [anyExtracting]);
 	const action = useAction();
 	const [url, setUrl] = useState("");
@@ -227,9 +229,12 @@ function BrandsList({ active, navigate }: { active: boolean; navigate: OdViewPro
 			return;
 		}
 		setFormError(null);
-		void action.run(async () => {
+		void action.run(async ({ isMounted }) => {
 			const response = await extractOdBrand({ url: parsed.href, name: trimmedName });
-			setResult(response);
+			if (isMounted()) {
+				setResult(response);
+				navigate({ tab: "brands", id: response.id });
+			}
 			return "Extraction started";
 		});
 	};
@@ -284,41 +289,36 @@ function BrandsList({ active, navigate }: { active: boolean; navigate: OdViewPro
 				index={1}
 				title="Brands"
 				description="Extracted brand kits, ready to apply to a design system."
-				actions={brands.data ? <span className="micro dim">{brands.data.length}</span> : undefined}
+				actions={brands.data ? <span className="micro dim">{tiles.length}</span> : undefined}
 			>
 				<QueryView
 					query={brands}
 					skeleton={<TableSkeleton rows={4} />}
-					isEmpty={list => list.length === 0}
+					isEmpty={() => tiles.length === 0}
 					empty={<EmptyState title="No brands yet." hint="Extract one from a website above." />}
 				>
-					{list => (
+					{() => (
 						<div className="od-tile-grid">
-							{list
-								.map(brand => brandView(brand))
-								.filter((brand): brand is BrandView => brand !== null)
-								.map(brand => {
-									const swatches = brandSwatches(brand.colors);
-									const updated = brand.updatedAt === null ? null : toMillis(brand.updatedAt);
-									return (
-										<button
-											key={brand.id}
-											type="button"
-											className="od-tile"
-											onClick={() => navigate({ tab: "brands", id: brand.id })}
-										>
-											<span className="od-tile-title">{brand.name}</span>
-											{brand.url !== null && <span className="od-tile-body mono truncate">{brand.url}</span>}
-											<span className="od-brand-meta">
-												<Badge tone={brandStatusTone(brand.status)}>{brand.status ?? "unknown"}</Badge>
-												{updated !== null && (
-													<span className="micro dim">{formatRelativeTime(updated)}</span>
-												)}
-											</span>
-											{swatches.length > 0 && <Swatches colors={swatches} />}
-										</button>
-									);
-								})}
+							{tiles.map(brand => {
+								const swatches = brandSwatches(brand.colors);
+								const updated = brand.updatedAt === null ? null : toMillis(brand.updatedAt);
+								return (
+									<button
+										key={brand.id}
+										type="button"
+										className="od-tile"
+										onClick={() => navigate({ tab: "brands", id: brand.id })}
+									>
+										<span className="od-tile-title">{brand.name}</span>
+										{brand.url !== null && <span className="od-tile-body mono truncate">{brand.url}</span>}
+										<span className="od-brand-meta">
+											<Badge tone={brandStatusTone(brand.status)}>{brand.status ?? "unknown"}</Badge>
+											{updated !== null && <span className="micro dim">{formatRelativeTime(updated)}</span>}
+										</span>
+										{swatches.length > 0 && <Swatches colors={swatches} />}
+									</button>
+								);
+							})}
 						</div>
 					)}
 				</QueryView>

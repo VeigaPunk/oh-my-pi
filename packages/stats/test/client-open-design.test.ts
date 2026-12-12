@@ -3,6 +3,7 @@ import {
 	filenameFromDisposition,
 	getOdBrand,
 	getOdCloudMediaModels,
+	getOdRuns,
 	installOdPlugin,
 	unwrapItem,
 	unwrapList,
@@ -131,7 +132,7 @@ describe("plugin install stream", () => {
 
 	it("resolves with the success payload", async () => {
 		const restore = installFetch(
-			'event: progress\ndata: {"message":"cloning"}\n\nevent: success\ndata: {"id":"p1"}\n\n',
+			'event: progress\ndata: {"message":"cloning"}\n\nevent: success\ndata: {"kind":"success","plugin":{"id":"p1"}}\n\n',
 		);
 		try {
 			expect(await installOdPlugin("github:o/r")).toEqual({ id: "p1" });
@@ -145,7 +146,8 @@ describe("daemon envelopes", () => {
 	it("unwraps list and item envelopes and tolerates bare bodies", () => {
 		expect(unwrapList<number>({ projects: [1, 2] }, "projects")).toEqual([1, 2]);
 		expect(unwrapList<number>([3], "projects")).toEqual([3]);
-		expect(unwrapList<number>({ error: { code: "X" } }, "projects")).toEqual([]);
+		expect(() => unwrapList<number>({ error: { code: "X" } }, "projects")).toThrow("did not contain projects");
+		expect(() => unwrapItem<{ id: string }>({ project: null }, "project")).toThrow("invalid project item");
 		expect(unwrapItem<{ id: string }>({ project: { id: "a" } }, "project")).toEqual({ id: "a" });
 		expect(unwrapItem<{ id: string }>({ id: "b" }, "project")).toEqual({ id: "b" });
 	});
@@ -262,9 +264,13 @@ describe("export format gating", () => {
 		expect(exportFormatAvailability("mp4", video).reason).toBe("Export clip.mp4 as MP4");
 	});
 
-	it("keeps ZIP available for any file and explains a missing selection", () => {
+	it("keeps ZIP available without a file and explains a missing file for other formats", () => {
 		expect(exportFormatAvailability("zip", image).enabled).toBe(true);
-		expect(exportFormatAvailability("zip", null)).toEqual({ enabled: false, reason: "Pick a file to export" });
+		expect(exportFormatAvailability("zip", null)).toEqual({
+			enabled: true,
+			reason: "Export the whole project as ZIP",
+		});
+		expect(exportFormatAvailability("html", null)).toEqual({ enabled: false, reason: "Pick a file to export" });
 	});
 });
 
@@ -340,6 +346,21 @@ describe("media generation body", () => {
 		expect(buildMediaGenerationBody({ ...draft, output: "image/out.png" }, true).body?.output).toBe("image/out.png");
 	});
 
+	it("rejects non-finite, negative and fractional lengths instead of silently billing defaults", () => {
+		expect(buildMediaGenerationBody({ ...draft, surface: "video", duration: "-2" }, true).error).toContain(
+			"non-negative integer",
+		);
+		expect(buildMediaGenerationBody({ ...draft, surface: "video", duration: "1.5" }, true).error).toContain(
+			"non-negative integer",
+		);
+		expect(buildMediaGenerationBody({ ...draft, duration: "Infinity" }, true).error).toContain(
+			"non-negative integer",
+		);
+		expect(
+			buildMediaGenerationBody({ surface: "audio", model: "vela/music", promptInfluence: "-0.1" }, true).error,
+		).toContain("non-negative number");
+	});
+
 	it("adds audio-only fields and ignores empty optional inputs", () => {
 		const built = buildMediaGenerationBody(
 			{
@@ -387,6 +408,25 @@ describe("media model choices", () => {
 });
 
 describe("cloud media catalogue query", () => {
+	it("reads awaiting-input ids per conversation as well as per project", async () => {
+		const original = globalThis.fetch;
+		globalThis.fetch = (async () =>
+			Response.json({
+				runs: [],
+				awaitingInputProjectIds: ["p1"],
+				awaitingInputConversationIds: ["c1"],
+			})) as typeof fetch;
+		try {
+			expect(await getOdRuns()).toEqual({
+				runs: [],
+				awaitingInputProjectIds: ["p1"],
+				awaitingInputConversationIds: ["c1"],
+			});
+		} finally {
+			globalThis.fetch = original;
+		}
+	});
+
 	it("asks the proxy for the project's workspace catalogue", async () => {
 		const original = globalThis.fetch;
 		let requested: string | null = null;

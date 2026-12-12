@@ -33,15 +33,41 @@ function OpenProjectButton({ navigate, projectId }: { navigate: OdViewProps["nav
 	);
 }
 
+function isZipFile(file: File): boolean {
+	return file.type === "application/zip" || /\.zip$/i.test(file.name);
+}
+
+/** POSIX absolute path whose normalized form is not the filesystem root. */
+function safeFolderPath(value: string): string | null {
+	if (!value.startsWith("/")) return null;
+	const segments: string[] = [];
+	for (const segment of value.split("/")) {
+		if (!segment || segment === ".") continue;
+		if (segment === "..") {
+			if (segments.length === 0) return null;
+			segments.pop();
+		} else segments.push(segment);
+	}
+	return segments.length === 0 ? null : `/${segments.join("/")}`;
+}
+
 function ClaudeDesignImport({ navigate }: { navigate: OdViewProps["navigate"] }) {
 	const inputId = useId();
 	const action = useAction();
 	const [file, setFile] = useState<File | null>(null);
 	const [result, setResult] = useState<unknown>(null);
+	const [fileError, setFileError] = useState<string | null>(null);
 	const projectId = importedProjectId(result);
 
 	const pickFile = (next: File | null) => {
+		action.reset();
 		setResult(null);
+		setFileError(null);
+		if (next !== null && !isZipFile(next)) {
+			setFile(null);
+			setFileError("Only .zip archives can be imported.");
+			return;
+		}
 		setFile(next);
 	};
 	const onDrop = (event: DragEvent<HTMLLabelElement>) => {
@@ -51,9 +77,12 @@ function ClaudeDesignImport({ navigate }: { navigate: OdViewProps["navigate"] })
 	const importFile = () => {
 		if (file === null) return;
 		setResult(null);
-		void action.run(async () => {
+		void action.run(async ({ isMounted }) => {
 			const response = await importOdClaudeDesign(file);
-			setResult(response);
+			if (isMounted()) {
+				setResult(response);
+				setFile(null);
+			}
 			return "Import complete";
 		});
 	};
@@ -70,7 +99,10 @@ function ClaudeDesignImport({ navigate }: { navigate: OdViewProps["navigate"] })
 					type="file"
 					accept=".zip,application/zip"
 					className="sr-only"
-					onChange={event => pickFile(event.currentTarget.files?.[0] ?? null)}
+					onChange={event => {
+						pickFile(event.currentTarget.files?.[0] ?? null);
+						event.currentTarget.value = "";
+					}}
 				/>
 				<label
 					className="od-dropzone"
@@ -82,6 +114,11 @@ function ClaudeDesignImport({ navigate }: { navigate: OdViewProps["navigate"] })
 					<span>Drop a Claude Design .zip here, or choose a file.</span>
 					<span className="od-dropzone-hint">Only .zip archives are imported.</span>
 				</label>
+				{fileError !== null && (
+					<div className="tone-bad micro" role="alert">
+						{fileError}
+					</div>
+				)}
 				{file !== null && (
 					<div className="od-picked">
 						<span className="truncate">{file.name}</span>
@@ -118,20 +155,20 @@ function FolderImport({ navigate }: { navigate: OdViewProps["navigate"] }) {
 
 	const onSubmit = (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
-		const trimmedPath = path.trim();
-		if (!trimmedPath) {
-			setFormError("Enter the absolute path of the folder to import.");
-			return;
-		}
-		if (!trimmedPath.startsWith("/")) {
-			setFormError("Enter an absolute path, starting with /.");
+		const trimmedPath = safeFolderPath(path.trim());
+		if (trimmedPath === null) {
+			setFormError("Enter an absolute folder path below the filesystem root.");
 			return;
 		}
 		setFormError(null);
 		setResult(null);
-		void action.run(async () => {
+		void action.run(async ({ isMounted }) => {
 			const response = await importOdFolder(trimmedPath, name.trim() || undefined);
-			setResult(response);
+			if (isMounted()) {
+				setResult(response);
+				setPath("");
+				setName("");
+			}
 			return "Folder imported";
 		});
 	};

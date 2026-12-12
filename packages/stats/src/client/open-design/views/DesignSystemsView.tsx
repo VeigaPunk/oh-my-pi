@@ -1,5 +1,5 @@
 import { ArrowLeft, Plus } from "lucide-react";
-import { type FormEvent, useDeferredValue, useMemo, useState } from "react";
+import { type FormEvent, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { formatInteger } from "../../data/formatters";
 import { useQuery } from "../../data/query";
 import {
@@ -91,6 +91,10 @@ function GalleryGrid({ items, navigate }: { items: readonly OdDesignSystem[]; na
 			),
 		[items, category, surface, query],
 	);
+	useEffect(() => {
+		if (category && !categories.includes(category)) setCategory("");
+		if (surface && !surfaces.includes(surface)) setSurface("");
+	}, [categories, category, surface, surfaces]);
 	const visible = filtered.slice(0, limit);
 
 	const updateSearch = (value: string) => {
@@ -193,12 +197,12 @@ function DesignSystemDetail({ active, id, navigate }: Pick<OdViewProps, "active"
 	const create = useAction();
 
 	const startProject = (designSystem: OdDesignSystem) => {
-		void create.run(async () => {
+		void create.run(async ({ isMounted }) => {
 			const project = await createOdProject({
 				name: `${designSystem.title} study`,
 				designSystemId: designSystem.id,
 			});
-			navigate({ tab: "projects", id: project.id });
+			if (isMounted()) navigate({ tab: "projects", id: project.id });
 			return "Project created";
 		});
 	};
@@ -259,25 +263,23 @@ function DesignSystemDetail({ active, id, navigate }: Pick<OdViewProps, "active"
 								/>
 							}
 						>
-							{mode === "showcase" && (
+							<div hidden={mode !== "showcase"}>
 								<SandboxFrame
 									src={odDesignSystemShowcaseUrl(designSystem.id)}
 									title={`${designSystem.title} showcase`}
 									height={640}
 								/>
-							)}
-							{mode === "preview" && (
+							</div>
+							<div hidden={mode !== "preview"}>
 								<SandboxFrame
 									src={odDesignSystemPreviewUrl(designSystem.id)}
 									title={`${designSystem.title} preview`}
 									height={640}
 								/>
-							)}
-							{mode === "design" && (
-								<pre className="code-block">
-									{designSystem.body?.trim() || "No DESIGN.md body is available for this design system."}
-								</pre>
-							)}
+							</div>
+							<pre className="code-block" hidden={mode !== "design"}>
+								{designSystem.body?.trim() || "No DESIGN.md body is available for this design system."}
+							</pre>
 						</Card>
 					</>
 				)}
@@ -308,6 +310,7 @@ function ImportCard() {
 }
 
 function ImportForm({ onClose }: { onClose: () => void }) {
+	const [formError, setFormError] = useState<string | null>(null);
 	const [source, setSource] = useState<ImportSource>("github");
 	const [url, setUrl] = useState("");
 	const [ref, setRef] = useState("");
@@ -316,7 +319,10 @@ function ImportForm({ onClose }: { onClose: () => void }) {
 	const action = useAction();
 
 	const changeSource = (next: ImportSource) => {
+		if (action.pending) return;
 		setSource(next);
+		setResult(null);
+		setFormError(null);
 		action.reset();
 	};
 
@@ -326,20 +332,31 @@ function ImportForm({ onClose }: { onClose: () => void }) {
 		const trimmedPath = path.trim();
 		let body: OdDesignSystemImport;
 		if (source === "github") {
-			if (!trimmedUrl) return;
+			if (!trimmedUrl) {
+				setFormError("Enter a GitHub repository URL.");
+				return;
+			}
 			const trimmedRef = ref.trim();
 			body = trimmedRef
 				? { source: "github", url: trimmedUrl, ref: trimmedRef }
 				: { source: "github", url: trimmedUrl };
 		} else if (source === "local") {
-			if (!trimmedPath) return;
+			if (!trimmedPath) {
+				setFormError("Enter the local package path.");
+				return;
+			}
 			body = { source: "local", path: trimmedPath };
 		} else {
-			if (!trimmedUrl) return;
+			if (!trimmedUrl) {
+				setFormError("Enter a shadcn registry URL.");
+				return;
+			}
 			body = { source: "shadcn", url: trimmedUrl };
 		}
-		void action.run(async () => {
-			setResult(await importOdDesignSystem(body));
+		setFormError(null);
+		void action.run(async ({ isMounted }) => {
+			const response = await importOdDesignSystem(body);
+			if (isMounted()) setResult(response);
 			return "Imported";
 		});
 	};
@@ -349,7 +366,14 @@ function ImportForm({ onClose }: { onClose: () => void }) {
 			title="Import design system"
 			description="Pull a design system from GitHub, a local package path, or a shadcn registry."
 			actions={
-				<button type="button" className="btn" data-variant="ghost" data-size="sm" onClick={onClose}>
+				<button
+					type="button"
+					className="btn"
+					data-variant="ghost"
+					data-size="sm"
+					disabled={action.pending}
+					onClick={onClose}
+				>
 					Hide
 				</button>
 			}
@@ -410,6 +434,11 @@ function ImportForm({ onClose }: { onClose: () => void }) {
 						/>
 					</Field>
 				)}
+				{formError && (
+					<div className="tone-bad micro" role="alert">
+						{formError}
+					</div>
+				)}
 				<div className="od-actions">
 					<button type="submit" className="btn" data-variant="primary" data-size="sm" disabled={action.pending}>
 						Import
@@ -423,10 +452,12 @@ function ImportForm({ onClose }: { onClose: () => void }) {
 }
 
 function Swatches({ colors, large = false }: { colors?: readonly string[]; large?: boolean }) {
-	const safe = (colors ?? []).flatMap(color => {
-		const value = safeCssColor(color);
-		return value === null ? [] : [value];
-	});
+	const safe = (colors ?? [])
+		.flatMap(color => {
+			const value = safeCssColor(color);
+			return value === null || (!value.startsWith("#") && !value.includes("(")) ? [] : [value];
+		})
+		.slice(0, 8);
 	if (safe.length === 0) return null;
 	// Daemon swatch lists may repeat a color; number the repeats so keys stay unique.
 	const occurrences = new Map<string, number>();

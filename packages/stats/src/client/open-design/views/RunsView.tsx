@@ -87,7 +87,7 @@ function StartRunForm({ active, prefillProjectId, navigate }: RunsPaneProps & { 
 	const [newProjectName, setNewProjectName] = useState("");
 
 	useEffect(() => {
-		if (prefillProjectId) setProjectId(prefillProjectId);
+		setProjectId(prefillProjectId ?? "");
 	}, [prefillProjectId]);
 
 	const availableAgents = useMemo(() => (agents.data ?? []).filter(agent => agent.available === true), [agents.data]);
@@ -103,13 +103,14 @@ function StartRunForm({ active, prefillProjectId, navigate }: RunsPaneProps & { 
 		designSystems.refetch();
 	};
 
-	const canStart = projectId.length > 0 && prompt.trim().length > 0 && !action.pending;
+	const projectKnown = projects.data?.some(project => project.id === projectId) === true;
+	const canStart = projectKnown && prompt.trim().length > 0 && !action.pending;
 
 	const handleStart = (event: FormEvent<HTMLFormElement>) => {
 		event.preventDefault();
 		if (!canStart) return;
 		const message = prompt.trim();
-		void action.run(async () => {
+		void action.run(async ({ isMounted }) => {
 			const started = await startOdRun({
 				projectId,
 				message,
@@ -118,7 +119,7 @@ function StartRunForm({ active, prefillProjectId, navigate }: RunsPaneProps & { 
 				...(skillId ? { skillId } : {}),
 				...(designSystemId ? { designSystemId } : {}),
 			});
-			navigate({ tab: "runs", id: started.runId });
+			if (isMounted()) navigate({ tab: "runs", id: started.runId });
 		});
 	};
 
@@ -128,10 +129,11 @@ function StartRunForm({ active, prefillProjectId, navigate }: RunsPaneProps & { 
 		event.preventDefault();
 		if (!canCreate) return;
 		const name = newProjectName.trim();
-		void create.run(async () => {
+		void create.run(async ({ isMounted }) => {
 			const project = await createOdProject({ name });
+			if (!isMounted()) return `Created ${project.name}`;
 			setProjectId(project.id);
-			setNewProjectName("");
+			setNewProjectName(previous => (previous.trim() === name ? "" : previous));
 			return `Created ${project.name}`;
 		});
 	};
@@ -148,9 +150,11 @@ function StartRunForm({ active, prefillProjectId, navigate }: RunsPaneProps & { 
 							<Field
 								label="Project"
 								hint={
-									projects.data && projects.data.length === 0
-										? "No projects yet — create one below."
-										: undefined
+									projectId && !projectKnown && projects.data
+										? "The selected project is not in the current project list; choose a listed project before starting."
+										: projects.data && projects.data.length === 0
+											? "No projects yet — create one below."
+											: undefined
 								}
 							>
 								<select
@@ -159,6 +163,7 @@ function StartRunForm({ active, prefillProjectId, navigate }: RunsPaneProps & { 
 									onChange={event => setProjectId(event.target.value)}
 								>
 									<option value="">Select a project…</option>
+									{projectId && !projectKnown && <option value={projectId}>{projectId} (unavailable)</option>}
 									{(projects.data ?? []).map(project => (
 										<option key={project.id} value={project.id}>
 											{project.name}
@@ -169,14 +174,19 @@ function StartRunForm({ active, prefillProjectId, navigate }: RunsPaneProps & { 
 							<Field
 								label="Agent"
 								hint={
-									availableAgents.length === 0
-										? "No installed agents detected; the daemon default is used."
-										: "Only installed agents are listed."
+									agents.loading
+										? "Loading agents…"
+										: agents.error
+											? "Agents could not be listed; the daemon default is used."
+											: availableAgents.length === 0
+												? "No installed agents detected; the daemon default is used."
+												: "Only installed agents are listed."
 								}
 							>
 								<select
 									className="input"
 									value={agentId}
+									disabled={agents.loading}
 									onChange={event => {
 										setAgentId(event.target.value);
 										setModel("");
@@ -281,7 +291,7 @@ function RunsList({ active, navigate }: RunsPaneProps) {
 	});
 	const [filter, setFilter] = useState<RunFilter>("all");
 
-	const awaiting = useMemo(() => new Set(runs.data?.awaitingInputProjectIds ?? []), [runs.data]);
+	const awaiting = useMemo(() => new Set(runs.data?.awaitingInputConversationIds ?? []), [runs.data]);
 
 	const columns = useMemo<Column<OdRun>[]>(
 		() => [
@@ -293,7 +303,7 @@ function RunsList({ active, navigate }: RunsPaneProps) {
 						<Badge tone={runStatusTone(run.status)}>
 							{run.status.charAt(0).toUpperCase() + run.status.slice(1)}
 						</Badge>
-						{run.projectId && awaiting.has(run.projectId) && <Badge tone="warn">needs reply</Badge>}
+						{run.conversationId && awaiting.has(run.conversationId) && <Badge tone="warn">needs reply</Badge>}
 					</span>
 				),
 				sort: run => run.status,
@@ -333,8 +343,11 @@ function RunsList({ active, navigate }: RunsPaneProps) {
 			{
 				key: "created",
 				header: "Created",
-				render: run => <span className="dim">{formatRelativeTime(toMillis(run.createdAt) ?? run.createdAt)}</span>,
-				sort: run => toMillis(run.createdAt) ?? run.createdAt,
+				render: run => {
+					const created = toMillis(run.createdAt);
+					return <span className="dim">{created === null ? "—" : formatRelativeTime(created)}</span>;
+				},
+				sort: run => toMillis(run.createdAt) ?? Number.NEGATIVE_INFINITY,
 			},
 			{
 				key: "duration",

@@ -74,6 +74,7 @@ function LiveArtifactsList({
 		{ enabled: active && projectId !== null },
 	);
 	const selected = projects.data?.find(project => project.id === projectId) ?? null;
+	const held = artifacts.data?.some(artifact => artifact.projectId === projectId) === true;
 	const pickProject = (value: string) => navigate({ tab: "artifacts", id: value || null });
 	const openArtifact = (artifactId: string) => {
 		if (projectId !== null) navigate({ tab: "artifacts", id: `${projectId}/${artifactId}` });
@@ -112,7 +113,9 @@ function LiveArtifactsList({
 			>
 				{projectId === null ? (
 					<EmptyState title="Pick a project to see its live artifacts." />
-				) : artifacts.stale ? (
+				) : artifacts.error && !held ? (
+					<ErrorState error={artifacts.error} onRetry={artifacts.refetch} />
+				) : artifacts.stale && !held ? (
 					// The held list still belongs to the previous project; a tile here would
 					// address the other project's artifact under this one.
 					<TableSkeleton rows={4} />
@@ -128,17 +131,17 @@ function LiveArtifactsList({
 						{list => (
 							<div className="od-tile-grid">
 								{list.map(artifact => {
-									const updated = relativeTime(artifact.refreshedAt ?? artifact.updatedAt);
+									const updated = relativeTime(artifact.lastRefreshedAt ?? artifact.updatedAt);
 									const scope = artifact.projectId ?? projectId;
 									return (
 										<div key={artifact.id} className="od-live-card">
 											<button type="button" className="od-tile" onClick={() => openArtifact(artifact.id)}>
-												<span className="od-tile-title">
-													{artifact.title || artifact.name || artifact.id}
-												</span>
+												<span className="od-tile-title">{artifact.title || artifact.id}</span>
 												<span className="micro dim mono truncate">{artifact.id}</span>
 												<span className="od-brand-meta">
-													<Badge tone={artifactTone(artifact.status)}>{artifact.status ?? "active"}</Badge>
+													<Badge tone={artifactTone(artifact.status)}>
+														{artifact.status ?? "unknown"}
+													</Badge>
 													{updated !== null && <span className="micro dim">{updated}</span>}
 												</span>
 											</button>
@@ -186,10 +189,10 @@ function LiveArtifactDetail({
 		{ enabled: active },
 	);
 	const artifact = artifacts.data?.find(item => item.id === artifactId) ?? null;
-	const title = artifact?.title || artifact?.name || artifactId;
+	const title = artifact?.title || artifactId;
 	const base = odLiveArtifactPreviewUrl(artifactId, projectId);
 	const src = nonce === 0 ? base : `${base}${base.includes("?") ? "&" : "?"}v=${nonce}`;
-	const updated = relativeTime(artifact?.refreshedAt ?? artifact?.updatedAt);
+	const updated = relativeTime(artifact?.lastRefreshedAt ?? artifact?.updatedAt);
 	const refresh = () => {
 		void action.run(async () => {
 			await refreshOdLiveArtifact(artifactId, projectId);
@@ -229,9 +232,15 @@ function LiveArtifactDetail({
 							className="btn"
 							data-size="sm"
 							data-variant="primary"
-							onClick={refresh}
-							disabled={artifact === null || action.pending}
-							title={artifact === null ? "The artifact is not part of this project" : "Refresh the artifact"}
+							onClick={artifact === null ? artifacts.refetch : refresh}
+							disabled={action.pending || (artifact === null && artifacts.error === null)}
+							title={
+								artifact === null
+									? artifacts.error
+										? "Retry loading this project's artifacts"
+										: "The artifact is not part of this project"
+									: "Refresh the artifact"
+							}
 						>
 							<RefreshCw size={13} className={action.pending ? "spin" : undefined} /> Refresh
 						</button>
@@ -240,11 +249,13 @@ function LiveArtifactDetail({
 			>
 				<div className="stack">
 					<div className="od-brand-meta">
-						<Badge tone={artifactTone(artifact?.status)}>{artifact?.status ?? "active"}</Badge>
+						<Badge tone={artifactTone(artifact?.status)}>{artifact?.status ?? "unknown"}</Badge>
 						{updated !== null && <span className="micro dim">updated {updated}</span>}
 						<ActionStatus action={action} />
 					</div>
-					{artifacts.stale || artifacts.loading ? (
+					{artifact === null && artifacts.error ? (
+						<ErrorState error={artifacts.error} onRetry={artifacts.refetch} />
+					) : (artifacts.stale || artifacts.loading) && artifact === null ? (
 						<TableSkeleton rows={4} />
 					) : artifact === null ? (
 						<EmptyState

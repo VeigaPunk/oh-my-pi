@@ -6,6 +6,13 @@
 
 import { readOpenDesignEvents } from "@oh-my-pi/open-design/browser";
 import type { OpenDesignAction } from "@oh-my-pi/open-design/contract";
+import type {
+	CritiqueResponse,
+	DeployPreflightResponse,
+	DocumentPreview,
+	ExtractBrandResponse,
+	ProjectExportManifestResponse,
+} from "@oh-my-pi/open-design/contract";
 import { odClient, type OdRequestOptions } from "./client";
 import type {
 	GenerateMediaRequest,
@@ -50,11 +57,12 @@ function call<T>(action: OpenDesignAction, options?: OdRequestOptions): Promise<
 /** Daemon list envelopes (`{ projects: [...] }`); tolerates a bare array too. */
 export function unwrapList<T>(body: unknown, key: string): T[] {
 	if (Array.isArray(body)) return body as T[];
-	if (body && typeof body === "object") {
+	if (body && typeof body === "object" && key in body) {
 		const value = (body as Record<string, unknown>)[key];
 		if (Array.isArray(value)) return value as T[];
+		throw new Error(`Open Design returned an invalid ${key} list`);
 	}
-	return [];
+	throw new Error(`Open Design response did not contain ${key}`);
 }
 
 /** Daemon item envelopes (`{ project: {...} }`); tolerates the bare item too. */
@@ -62,8 +70,10 @@ export function unwrapItem<T>(body: unknown, key: string): T {
 	if (body && typeof body === "object" && key in body) {
 		const value = (body as Record<string, unknown>)[key];
 		if (value && typeof value === "object" && !Array.isArray(value)) return value as T;
+		throw new Error(`Open Design returned an invalid ${key} item`);
 	}
-	return body as T;
+	if (body && typeof body === "object" && !Array.isArray(body)) return body as T;
+	throw new Error(`Open Design response did not contain ${key}`);
 }
 
 async function list<T>(action: OpenDesignAction, key: string, options?: OdRequestOptions): Promise<T[]> {
@@ -92,6 +102,8 @@ export const createOdProject = (body: {
 	designSystemId?: string;
 	/** Pin an installed plugin; the daemon persists an applied-plugin snapshot for the new project. */
 	pluginId?: string;
+	/** Initial prompt consumed by the project's first run. */
+	pendingPrompt?: string;
 	/** Daemon-owned project metadata; `kind: "template"` + `templateId` seeds a saved template's files. */
 	metadata?: Record<string, unknown>;
 }) => item<OdProject>("createProject", "project", { body });
@@ -102,10 +114,31 @@ export const getOdProjectFiles = (id: string, signal?: AbortSignal) =>
 	list<OdProjectFile>("files", "files", { id, signal });
 export const getOdConversations = (id: string, signal?: AbortSignal) =>
 	list<OdConversation>("conversations", "conversations", { id, signal });
-export const getOdPreviewUrl = (id: string, signal?: AbortSignal) =>
-	call<{ url?: string; previewUrl?: string; fileName?: string }>("previewUrl", { id, signal });
-/** Sandboxed-iframe source for one non-HTML project file (image, video, PDF). */
+/** Sandboxed-iframe source for one non-document project file (image, audio or video). */
 export const odFilePreviewUrl = (id: string, name: string) => odUrl("filePreview", { id, name });
+
+export type OdFilePreview = { kind: "document"; preview: DocumentPreview } | { kind: "raw"; url: string };
+
+/** Read a structured document preview; newer proxies may stream PDF bytes instead. */
+export async function getOdFilePreview(id: string, name: string, signal?: AbortSignal): Promise<OdFilePreview> {
+	const response = await odClient.request("filePreview", { id, name, signal });
+	if (!response.headers.get("content-type")?.includes("json")) {
+		return { kind: "raw", url: odFilePreviewUrl(id, name) };
+	}
+	const body: unknown = await response.json();
+	if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid document preview");
+	const candidate = body as Partial<DocumentPreview>;
+	if (
+		(candidate.kind !== "pdf" &&
+			candidate.kind !== "document" &&
+			candidate.kind !== "presentation" &&
+			candidate.kind !== "spreadsheet") ||
+		typeof candidate.title !== "string" ||
+		!Array.isArray(candidate.sections)
+	)
+		throw new Error("Invalid document preview");
+	return { kind: "document", preview: candidate as DocumentPreview };
+}
 /**
  * Mint a project-bound preview scope (30 min). Unlike `filePreview`, the scope
  * also serves the entry page's sibling assets (stylesheets, scripts, images),
@@ -122,12 +155,12 @@ export const createOdPreviewUrl = async (projectId: string, entry: string, signa
 export const getOdMediaTasks = (id: string, signal?: AbortSignal) =>
 	list<OdMediaTask>("mediaTasks", "tasks", { id, query: { includeDone: "1" }, signal });
 export const critiqueOdProject = (id: string, body: { fileName?: string } = {}) =>
-	call<unknown>("critique", { id, body });
+	call<CritiqueResponse>("critique", { id, body });
 export const getOdConformance = (signal?: AbortSignal) => call<OdConformance>("conformance", { signal });
 
 // ── export & deploy ─────────────────────────────────────────────────────────
 export const getOdExportManifest = (id: string, signal?: AbortSignal) =>
-	call<unknown>("exportManifest", { id, signal });
+	call<ProjectExportManifestResponse>("exportManifest", { id, signal });
 
 /**
  * Run an export and hand the file to the browser as a download. The proxy
@@ -136,21 +169,32 @@ export const getOdExportManifest = (id: string, signal?: AbortSignal) =>
  * delivers an already-rendered video the daemon finds in the export manifest —
  * naming a non-`.mp4` file there only makes the daemon refuse.
  */
-export async function downloadOdExport(id: string, format: OdExportFormat, fileName?: string): Promise<string> {
+export async function downloadOdExport(
+	id: string,
+	format: OdExportFormat,
+	fileName?: string,
+	signal?: AbortSignal,
+): Promise<string> {
 	const named = format === "mp4" && !/\.mp4$/i.test(fileName ?? "") ? undefined : fileName;
 	const body = named === undefined ? { format } : { format, fileName: named };
-	const res = await odClient.request("exportProject", { id, body });
+	const res = await odClient.request("exportProject", { id, body, signal });
 	const name = filenameFromDisposition(res.headers.get("Content-Disposition")) ?? `${id}.${exportExtension(format)}`;
 	const blob = await res.blob();
 	const href = URL.createObjectURL(blob);
-	const a = document.createElement("a");
-	a.href = href;
-	a.download = name;
-	a.rel = "noopener";
-	document.body.append(a);
-	a.click();
-	a.remove();
-	setTimeout(() => URL.revokeObjectURL(href), 30_000);
+	let clicked = false;
+	try {
+		const a = document.createElement("a");
+		a.href = href;
+		a.download = name;
+		a.rel = "noopener";
+		document.body.append(a);
+		a.click();
+		a.remove();
+		clicked = true;
+	} finally {
+		if (clicked) setTimeout(() => URL.revokeObjectURL(href), 30_000);
+		else URL.revokeObjectURL(href);
+	}
 	return name;
 }
 
@@ -189,7 +233,10 @@ export function filenameFromDisposition(header: string | null): string | null {
  * UI chose.
  */
 export const odDeployPreflight = (id: string, fileName: string, providerId?: OdDeployProviderId) =>
-	call<unknown>("deployPreflight", { id, body: providerId === undefined ? { fileName } : { fileName, providerId } });
+	call<DeployPreflightResponse>("deployPreflight", {
+		id,
+		body: providerId === undefined ? { fileName } : { fileName, providerId },
+	});
 export const odDeploy = (
 	id: string,
 	body: { fileName: string; target?: "preview" | "production"; providerId?: OdDeployProviderId },
@@ -201,14 +248,14 @@ export const getOdDeployments = (id: string, signal?: AbortSignal) =>
 export async function getOdRuns(signal?: AbortSignal): Promise<OdRunList> {
 	const body = await call<unknown>("runs", { signal });
 	const runs = unwrapList<OdRun>(body, "runs");
-	const awaiting =
-		body &&
-		typeof body === "object" &&
-		"awaitingInputProjectIds" in body &&
-		Array.isArray(body.awaitingInputProjectIds)
-			? body.awaitingInputProjectIds.filter((v): v is string => typeof v === "string")
-			: undefined;
-	return { runs, awaitingInputProjectIds: awaiting };
+	const record = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+	const strings = (key: "awaitingInputProjectIds" | "awaitingInputConversationIds") =>
+		Array.isArray(record[key]) ? record[key].filter((v): v is string => typeof v === "string") : undefined;
+	return {
+		runs,
+		awaitingInputProjectIds: strings("awaitingInputProjectIds"),
+		awaitingInputConversationIds: strings("awaitingInputConversationIds"),
+	};
 }
 export const getOdRun = (id: string, signal?: AbortSignal) => item<OdRun>("run", "run", { id, signal });
 export const startOdRun = (body: OdStartRunRequest) => call<OdStartRunResponse>("startRun", { body });
@@ -237,9 +284,12 @@ export const getOdPlugin = (id: string, signal?: AbortSignal) => item<OdPlugin>(
  * Install a plugin. The daemon answers with an event stream (`progress` …,
  * then `success` or `error`); `onProgress` receives each progress message.
  */
-export async function installOdPlugin(source: string, onProgress?: (message: string) => void): Promise<unknown> {
-	const res = await odClient.request("installPlugin", { body: { source } });
-	let result: unknown = null;
+export async function installOdPlugin(
+	source: string,
+	onProgress?: (message: string) => void,
+	signal?: AbortSignal,
+): Promise<OdPlugin> {
+	const res = await odClient.request("installPlugin", { body: { source }, signal });
 	for await (const ev of readOpenDesignEvents(res)) {
 		let data: unknown = ev.data;
 		try {
@@ -247,17 +297,20 @@ export async function installOdPlugin(source: string, onProgress?: (message: str
 		} catch {
 			// Plain-text frame.
 		}
-		const message =
-			data && typeof data === "object" && "message" in data && typeof data.message === "string"
-				? data.message
-				: null;
-		if (ev.event === "error") throw new Error(message ?? "Plugin install failed");
-		if (ev.event === "success") result = data;
-		else if (message) onProgress?.(message);
+		const record = data && typeof data === "object" && !Array.isArray(data) ? data : null;
+		const kind = record && "kind" in record && typeof record.kind === "string" ? record.kind : ev.event;
+		const message = record && "message" in record && typeof record.message === "string" ? record.message : null;
+		if (kind === "error") throw new Error(message ?? "Plugin install failed");
+		if (kind === "success") {
+			const plugin = record && "plugin" in record ? record.plugin : null;
+			if (plugin && typeof plugin === "object" && "id" in plugin && typeof plugin.id === "string") {
+				return plugin as OdPlugin;
+			}
+			throw new Error("Plugin install success event carried no plugin");
+		}
+		if (message) onProgress?.(message);
 	}
-	// A stream that ends without `success` or `error` never finished installing.
-	if (result === null) throw new Error("Plugin install stream ended before completion");
-	return result;
+	throw new Error("Plugin install stream ended before completion");
 }
 /**
  * Render a plugin's brief and project patch. Applying persists nothing: the
@@ -277,7 +330,8 @@ export const getOdPromptTemplates = (signal?: AbortSignal) =>
 export const getOdBrands = (signal?: AbortSignal) => list<OdBrandSummary>("brands", "brands", { signal });
 /** The daemon answers `{ meta, brand, guide }`; status and the guide live outside `brand`. */
 export const getOdBrand = (id: string, signal?: AbortSignal) => call<OdBrandDetail>("brand", { id, signal });
-export const extractOdBrand = (body: { url: string; name: string }) => call<unknown>("extractBrand", { body });
+export const extractOdBrand = (body: { url: string; name: string }) =>
+	call<ExtractBrandResponse>("extractBrand", { body });
 
 /** Live artifacts are scoped to a project on the daemon. */
 export const getOdLiveArtifacts = (projectId: string, signal?: AbortSignal) =>

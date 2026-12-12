@@ -29,6 +29,7 @@ import {
 	buildMediaGenerationBody,
 	isPlaceholderMediaFile,
 	MEDIA_NEXT_STEP_HINTS,
+	MEDIA_NEXT_STEP_LABELS,
 	matchesQuery,
 	mediaModelChoices,
 	mediaTaskRows,
@@ -112,7 +113,14 @@ export function MediaView(props: OdViewProps) {
 	const projects = useQuery(["od", "projects", generation], ({ signal }) => getOdProjects(signal), {
 		enabled: props.active,
 	});
-	const projectId = props.id ?? projects.data?.[0]?.id ?? null;
+	const [defaultProjectId, setDefaultProjectId] = useState<string | null>(null);
+	useEffect(() => {
+		if (props.id === null && defaultProjectId === null && projects.data?.[0]) {
+			setDefaultProjectId(projects.data[0].id);
+		}
+	}, [defaultProjectId, projects.data, props.id]);
+	// Once chosen, the implicit project stays fixed even if updated-at ordering changes.
+	const projectId = props.id ?? defaultProjectId ?? projects.data?.[0]?.id ?? null;
 	const catalog = useQuery(["od", "media-models", generation], ({ signal }) => getOdMediaModels(signal), {
 		enabled: props.active,
 	});
@@ -126,7 +134,10 @@ export function MediaView(props: OdViewProps) {
 		({ signal }) => getOdMediaTasks(projectId ?? "", signal),
 		{ enabled: props.active && projectId !== null },
 	);
+	const taskRows = useMemo(() => mediaTaskRows(tasks.data ?? []), [tasks.data]);
 	const project = projects.data?.find(entry => entry.id === projectId) ?? null;
+	const currentTasks = tasks.stale ? { ...tasks, data: null } : tasks;
+	const currentCloud = cloud.stale ? { ...cloud, data: null } : cloud;
 
 	return (
 		<div className="stack" style={{ gap: 12 }}>
@@ -200,10 +211,13 @@ export function MediaView(props: OdViewProps) {
 				) : (
 					<MediaGenerationForm
 						key={projectId}
+						active={props.active}
 						projectId={projectId}
 						projectName={project?.name ?? projectId}
 						staticCatalog={catalog.data}
-						cloudCatalog={cloud.data}
+						cloudCatalog={cloud.stale ? null : cloud.data}
+						catalogPending={catalog.loading || cloud.loading || cloud.stale}
+						catalogFailed={catalog.error !== null || cloud.error !== null}
 					/>
 				)}
 			</Card>
@@ -230,12 +244,13 @@ export function MediaView(props: OdViewProps) {
 					) : undefined
 				}
 				flush
+				stale={tasks.stale}
 			>
 				{projectId === null ? (
 					<EmptyState title="No project selected" hint="Select a project above to load its media tasks." />
 				) : (
 					<QueryView
-						query={tasks}
+						query={currentTasks}
 						skeleton={<TableSkeleton rows={3} />}
 						isEmpty={data => data.length === 0}
 						empty={
@@ -243,13 +258,7 @@ export function MediaView(props: OdViewProps) {
 						}
 					>
 						{data => (
-							<Table
-								columns={OD_MEDIA_TASK_COLUMNS}
-								rows={mediaTaskRows(data)}
-								rowKey={row => row.key}
-								limit={50}
-								dense
-							/>
+							<Table columns={OD_MEDIA_TASK_COLUMNS} rows={taskRows} rowKey={row => row.key} limit={50} dense />
 						)}
 					</QueryView>
 				)}
@@ -260,12 +269,13 @@ export function MediaView(props: OdViewProps) {
 				title="Workspace Cloud catalog"
 				description="Media models available to this project's workspace account. These rows come from the workspace catalogue, not the static list."
 				flush
+				stale={cloud.stale}
 			>
 				{projectId === null ? (
 					<EmptyState title="No project selected" hint="The workspace catalogue is read through a project." />
 				) : (
 					<QueryView
-						query={cloud}
+						query={currentCloud}
 						skeleton={<TableSkeleton rows={4} />}
 						isEmpty={data => (data.image?.length ?? 0) === 0 && data.video.length === 0}
 						empty={
@@ -305,10 +315,13 @@ export function MediaView(props: OdViewProps) {
 }
 
 interface MediaGenerationFormProps {
+	active?: boolean;
 	projectId: string;
 	projectName: string;
 	staticCatalog: OdMediaModels | null;
 	cloudCatalog: OdCloudMediaModels | null;
+	catalogPending?: boolean;
+	catalogFailed?: boolean;
 }
 
 interface MediaWatchView extends MediaWatchState {
@@ -320,7 +333,15 @@ interface MediaWatchView extends MediaWatchState {
  * box is never pre-checked, no body is built until it is checked, and a failed
  * submission or poll is shown, never resent.
  */
-export function MediaGenerationForm({ projectId, projectName, staticCatalog, cloudCatalog }: MediaGenerationFormProps) {
+export function MediaGenerationForm({
+	active = true,
+	projectId,
+	projectName,
+	staticCatalog,
+	cloudCatalog,
+	catalogPending = false,
+	catalogFailed = false,
+}: MediaGenerationFormProps) {
 	const generation = useAction();
 	const [surface, setSurface] = useState<Surface>("image");
 	const [audioKind, setAudioKind] = useState<AudioKind>("music");
@@ -338,8 +359,8 @@ export function MediaGenerationForm({ projectId, projectName, staticCatalog, clo
 	const [output, setOutput] = useState("");
 	const [confirmed, setConfirmed] = useState(false);
 	const [formError, setFormError] = useState<string | null>(null);
-	const [watch, setWatch] = useState<MediaWatchView | null>(null);
-	const watchController = useRef<AbortController | null>(null);
+	const [watchTaskId, setWatchTaskId] = useState<string | null>(null);
+	const mounted = useRef(true);
 
 	const choices = useMemo(
 		() => mediaModelChoices(staticCatalog, cloudCatalog, surface, audioKind),
@@ -349,75 +370,21 @@ export function MediaGenerationForm({ projectId, projectName, staticCatalog, clo
 	const staticChoices = choices.filter(choice => choice.source === "static");
 	const referencesCheck = parseMediaReferencePaths(references);
 
-	// A surface or catalogue change can drop the chosen model; pick the first one instead.
+	// A surface or catalogue change can drop the chosen model; honor the provider default first.
 	useEffect(() => {
-		setModelId(previous => (choices.some(choice => choice.id === previous) ? previous : (choices[0]?.id ?? "")));
+		setModelId(previous =>
+			choices.some(choice => choice.id === previous)
+				? previous
+				: ((choices.find(choice => choice.default) ?? choices[0])?.id ?? ""),
+		);
 	}, [choices]);
 
-	useEffect(() => () => watchController.current?.abort(), []);
-
-	const stopWatching = () => {
-		const controller = watchController.current;
-		watchController.current = null;
-		controller?.abort();
-		setWatch(previous =>
-			previous
-				? {
-						...previous,
-						watching: false,
-						notice:
-							"Stopped watching. Provider work continues: stopping polling does not cancel this generation.",
-					}
-				: previous,
-		);
-	};
-
-	const startWatch = (taskId: string) => {
-		watchController.current?.abort();
-		const controller = new AbortController();
-		watchController.current = controller;
-		setWatch({
-			taskId,
-			status: "queued",
-			progress: [],
-			nextSince: 0,
-			file: null,
-			error: null,
-			watching: true,
-			notice: null,
-		});
-		void runMediaWatch({
-			taskId,
-			signal: controller.signal,
-			wait: (id, body, signal) => waitOdMediaTask(id, body, signal),
-			onSnapshot: snapshot => {
-				if (watchController.current !== controller) return;
-				setWatch(previous =>
-					previous && previous.taskId === taskId ? applyMediaSnapshot(previous, snapshot) : previous,
-				);
-			},
-		})
-			.then(snapshot => {
-				if (watchController.current !== controller) return;
-				watchController.current = null;
-				if (snapshot === null) return;
-				invalidateOdQueries();
-			})
-			.catch(error => {
-				if (watchController.current !== controller) return;
-				watchController.current = null;
-				if (controller.signal.aborted) return;
-				setWatch(previous =>
-					previous && previous.taskId === taskId
-						? {
-								...previous,
-								watching: false,
-								notice: `Watching stopped: ${toError(error).message}. The provider may still be working.`,
-							}
-						: previous,
-				);
-			});
-	};
+	useEffect(
+		() => () => {
+			mounted.current = false;
+		},
+		[],
+	);
 
 	const submit = () => {
 		if (generation.pending) return;
@@ -451,7 +418,7 @@ export function MediaGenerationForm({ projectId, projectName, staticCatalog, clo
 		setConfirmed(false);
 		void generation.run(async () => {
 			const receipt = await generateOdMedia(projectId, body);
-			startWatch(receipt.taskId);
+			if (mounted.current) setWatchTaskId(receipt.taskId);
 			return `Submitted ${receipt.taskId} (${receipt.status})`;
 		});
 	};
@@ -459,9 +426,11 @@ export function MediaGenerationForm({ projectId, projectName, staticCatalog, clo
 	const noModels = choices.length === 0;
 	const submitTitle = !confirmed
 		? "Confirm provider usage and possible charges first"
-		: noModels
-			? "No model is available for this surface"
-			: `Submit a confirmed ${surface} generation`;
+		: catalogPending
+			? "Media models are still loading"
+			: noModels
+				? "No model is available for this surface"
+				: `Submit a confirmed ${surface} generation`;
 
 	return (
 		<div className="od-form">
@@ -483,9 +452,13 @@ export function MediaGenerationForm({ projectId, projectName, staticCatalog, clo
 				<Field
 					label="Model"
 					hint={
-						cloudCatalog
-							? "Workspace Cloud rows come from this project's workspace catalogue. Static rows are the daemon's fixed list and do not imply workspace availability."
-							: "Workspace Cloud models were not loaded for this project; only static catalogue rows are shown."
+						catalogPending
+							? "Loading this project's media catalogues…"
+							: catalogFailed
+								? "A media catalogue could not be loaded. Retry below before submitting."
+								: cloudCatalog
+									? "Workspace Cloud rows come from this project's workspace catalogue. Static rows are the daemon's fixed list and do not imply workspace availability."
+									: "Workspace Cloud models were not loaded for this project; only static catalogue rows are shown."
 					}
 				>
 					<select
@@ -679,7 +652,9 @@ export function MediaGenerationForm({ projectId, projectName, staticCatalog, clo
 					className="btn"
 					data-variant="primary"
 					data-size="sm"
-					disabled={!confirmed || noModels || generation.pending || referencesCheck.error !== undefined}
+					disabled={
+						!confirmed || noModels || catalogPending || generation.pending || referencesCheck.error !== undefined
+					}
 					title={submitTitle}
 					onClick={submit}
 				>
@@ -693,15 +668,101 @@ export function MediaGenerationForm({ projectId, projectName, staticCatalog, clo
 				</span>
 			)}
 
-			{watch && <MediaWatchPanel watch={watch} onStop={stopWatching} />}
+			{watchTaskId && <MediaWatchPanel key={watchTaskId} taskId={watchTaskId} active={active} />}
 		</div>
 	);
 }
 
-function MediaWatchPanel({ watch, onStop }: { watch: MediaWatchView; onStop: () => void }) {
+function MediaWatchPanel({ taskId, active }: { taskId: string; active: boolean }) {
+	const [watch, setWatch] = useState<MediaWatchView | null>(null);
+	const controllerRef = useRef<AbortController | null>(null);
+	const progressRef = useRef<HTMLPreElement>(null);
+
+	useEffect(() => {
+		let disposed = false;
+		if (!active) {
+			controllerRef.current?.abort();
+			controllerRef.current = null;
+			setWatch(previous =>
+				previous
+					? { ...previous, watching: false, notice: "Watching paused while this page is hidden." }
+					: previous,
+			);
+			return;
+		}
+		const controller = new AbortController();
+		controllerRef.current = controller;
+		setWatch({
+			taskId,
+			status: "queued",
+			progress: [],
+			nextSince: 0,
+			file: null,
+			error: null,
+			watching: true,
+			notice: null,
+		});
+		void runMediaWatch({
+			taskId,
+			signal: controller.signal,
+			wait: (id, body, signal) => waitOdMediaTask(id, body, signal),
+			onSnapshot: snapshot => {
+				if (disposed || controllerRef.current !== controller) return;
+				setWatch(previous =>
+					previous && previous.taskId === taskId ? applyMediaSnapshot(previous, snapshot) : previous,
+				);
+			},
+		})
+			.then(snapshot => {
+				if (disposed || controllerRef.current !== controller) return;
+				controllerRef.current = null;
+				if (snapshot !== null) invalidateOdQueries();
+			})
+			.catch(error => {
+				if (disposed || controllerRef.current !== controller) return;
+				controllerRef.current = null;
+				if (controller.signal.aborted) return;
+				setWatch(previous =>
+					previous && previous.taskId === taskId
+						? {
+								...previous,
+								watching: false,
+								notice: `Watching stopped: ${toError(error).message}. The provider may still be working.`,
+							}
+						: previous,
+				);
+			});
+		return () => {
+			disposed = true;
+			if (controllerRef.current === controller) controllerRef.current = null;
+			controller.abort();
+		};
+	}, [active, taskId]);
+
+	useEffect(() => {
+		const element = progressRef.current;
+		if (element) element.scrollTop = element.scrollHeight;
+	}, [watch?.progress]);
+
+	if (!watch) return null;
 	const file = watch.file;
 	const placeholder = isPlaceholderMediaFile(file);
 	const failed = watch.status === "failed" || watch.status === "interrupted";
+	const progress = watch.progress.join("\n");
+	const stopWatching = () => {
+		controllerRef.current?.abort();
+		controllerRef.current = null;
+		setWatch(previous =>
+			previous
+				? {
+						...previous,
+						watching: false,
+						notice:
+							"Stopped watching. Provider work continues: stopping polling does not cancel this generation.",
+					}
+				: previous,
+		);
+	};
 	return (
 		<div className="od-media-watch">
 			<div className="od-actions">
@@ -711,12 +772,12 @@ function MediaWatchPanel({ watch, onStop }: { watch: MediaWatchView; onStop: () 
 				{watch.watching ? (
 					<>
 						<span className="micro muted">Watching for progress…</span>
-						<button type="button" className="btn" data-size="sm" data-variant="ghost" onClick={onStop}>
+						<button type="button" className="btn" data-size="sm" data-variant="ghost" onClick={stopWatching}>
 							<Square size={12} /> Stop watching
 						</button>
 					</>
 				) : (
-					<span className="micro dim">Not polling.</span>
+					<span className="micro muted">Not polling.</span>
 				)}
 			</div>
 			{watch.watching ? (
@@ -728,8 +789,15 @@ function MediaWatchPanel({ watch, onStop }: { watch: MediaWatchView; onStop: () 
 					{watch.notice}
 				</p>
 			) : null}
-			<pre className="od-media-progress">
-				{watch.progress.length > 0 ? watch.progress.join("\n") : "Waiting for progress…"}
+			<pre
+				ref={progressRef}
+				className="od-media-progress"
+				tabIndex={0}
+				role="region"
+				aria-label="Media generation progress"
+			>
+				{progress ||
+					(failed || watch.status === "done" ? "No progress events were reported." : "Waiting for progress…")}
 			</pre>
 			{file && watch.status === "done" && (
 				<div className="od-media-result">
@@ -758,7 +826,7 @@ function MediaWatchPanel({ watch, onStop }: { watch: MediaWatchView; onStop: () 
 						before publishing it externally.
 					</div>
 					{placeholder && (
-						<div className="od-readonly" role="alert">
+						<div className="od-error" role="alert">
 							<strong>Placeholder output — not a deliverable.</strong>{" "}
 							{file.intentionalStub
 								? "This task intentionally produced a stub file."
@@ -769,15 +837,16 @@ function MediaWatchPanel({ watch, onStop }: { watch: MediaWatchView; onStop: () 
 				</div>
 			)}
 			{failed && (
-				<div className="od-readonly" role="alert">
+				<div className="od-error" role="alert">
 					<strong>{watch.status === "interrupted" ? "Generation interrupted." : "Generation failed."}</strong>{" "}
 					{watch.error?.message ?? "The provider reported no details."}
 					{watch.error?.nextStep && (
 						<div className="micro">
-							<strong>{watch.error.nextStep}:</strong> {MEDIA_NEXT_STEP_HINTS[watch.error.nextStep]}
+							<strong>{MEDIA_NEXT_STEP_LABELS[watch.error.nextStep]}:</strong>{" "}
+							{MEDIA_NEXT_STEP_HINTS[watch.error.nextStep]}
 						</div>
 					)}
-					<div className="micro dim">This dashboard never retries a generation automatically.</div>
+					<div className="micro muted">This dashboard never retries a generation automatically.</div>
 				</div>
 			)}
 		</div>
@@ -814,13 +883,17 @@ function CloudCatalog({ catalog }: { catalog: OdCloudMediaModels }) {
 function MediaCatalog({ catalog }: { catalog: OdMediaModels }) {
 	const [search, setSearch] = useState("");
 	const query = search.trim();
-	const matches = (model: OdMediaModel) => matchesQuery(query, model.label, model.id, model.provider);
-
-	const image = (catalog.image ?? []).filter(matches);
-	const video = (catalog.video ?? []).filter(matches);
-	const audio = Object.entries(catalog.audio ?? {})
-		.map(([kind, models]) => ({ kind, models: models.filter(matches) }))
-		.filter(group => query === "" || group.models.length > 0);
+	const filtered = useMemo(() => {
+		const normalized = query.toLowerCase();
+		const matches = (model: OdMediaModel) => matchesQuery(normalized, model.label, model.id, model.provider);
+		const image = (catalog.image ?? []).filter(matches);
+		const video = (catalog.video ?? []).filter(matches);
+		const audio = Object.entries(catalog.audio ?? {})
+			.map(([kind, models]) => ({ kind, models: models.filter(matches) }))
+			.filter(group => group.models.length > 0);
+		return { image, video, audio };
+	}, [catalog, query]);
+	const { image, video, audio } = filtered;
 	const total = totalModels(catalog);
 	const shown = image.length + video.length + audio.reduce((sum, group) => sum + group.models.length, 0);
 	const emptyModels = (kind: string) => (

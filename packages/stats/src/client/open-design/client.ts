@@ -16,14 +16,15 @@ type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 export interface OdSessionStore {
 	/** This page's write token, fetched once per dashboard server process. */
 	token(): Promise<string>;
-	/** Drop the cached token so the next write fetches a fresh one. */
-	clear(): void;
+	/** Drop the cached token; an expected token avoids clearing a newer concurrent mint. */
+	clear(expected?: string): void;
 }
 
 /** Write-token cache. The token is minted per stats-server process, so a
  * restart invalidates it; {@link OdSessionStore.clear} makes it re-fetchable. */
 export function createOdSessionStore(fetchImpl: Fetch, sessionUrl = SESSION_ENDPOINT): OdSessionStore {
 	let cached: Promise<string> | null = null;
+	let cachedValue: string | null = null;
 	return {
 		token() {
 			// A rejected fetch is never cached: the dashboard may have been
@@ -32,8 +33,10 @@ export function createOdSessionStore(fetchImpl: Fetch, sessionUrl = SESSION_ENDP
 			if (cached) return cached;
 			const pending = fetchImpl(sessionUrl, { cache: "no-store" }).then(async res => {
 				const body: unknown = res.ok ? await res.json() : null;
-				if (body && typeof body === "object" && "token" in body && typeof body.token === "string")
+				if (body && typeof body === "object" && "token" in body && typeof body.token === "string") {
+					cachedValue = body.token;
 					return body.token;
+				}
 				throw new Error(
 					"Open Design changes are only available when the dashboard is opened on this machine (localhost).",
 				);
@@ -44,8 +47,10 @@ export function createOdSessionStore(fetchImpl: Fetch, sessionUrl = SESSION_ENDP
 			cached = pending;
 			return pending;
 		},
-		clear() {
+		clear(expected) {
+			if (expected !== undefined && cachedValue !== null && cachedValue !== expected) return;
 			cached = null;
+			cachedValue = null;
 		},
 	};
 }
@@ -80,35 +85,66 @@ export function createOdTokenFetch(
 		if (method === "GET" || method === "HEAD") return fetchImpl(input, init);
 		const headers = new Headers(init?.headers);
 		headers.set("X-Omp-Stats-Action", "1");
-		const attempt = async () => {
+		const waitForToken = async (known?: string) => {
+			if (known !== undefined) return known;
+			const pending = session.token();
+			const signal = init?.signal;
+			if (!signal) return pending;
+			if (signal.aborted) throw signal.reason;
+			const { promise, reject } = Promise.withResolvers<never>();
+			const abort = () => reject(signal.reason);
+			signal.addEventListener("abort", abort, { once: true });
+			try {
+				return await Promise.race([pending, promise]);
+			} finally {
+				signal.removeEventListener("abort", abort);
+			}
+		};
+		const attempt = async (knownToken?: string) => {
 			let token: string;
 			try {
-				token = await session.token();
+				token = await waitForToken(knownToken);
 			} catch (error) {
-				onToken?.(false);
+				try {
+					onToken?.(false);
+				} catch {
+					// Observers cannot prevent the write from reaching the transport.
+				}
 				throw error;
 			}
-			onToken?.(true);
+			try {
+				onToken?.(true);
+			} catch {
+				// Observers cannot prevent the write from reaching the transport.
+			}
 			headers.set(TOKEN_HEADER, token);
-			return fetchImpl(input, { ...init, headers });
+			const response = await fetchImpl(input, { ...init, headers });
+			return { response, token };
 		};
 		const stale = (response: Response) => response.status === 403 && response.headers.get(TOKEN_STALE_HEADER) === "1";
-		const first = await attempt();
+		const firstAttempt = await attempt();
+		const first = firstAttempt.response;
 		if (!stale(first)) return first;
 		// The dashboard refused before the daemon saw the write, so nothing was
 		// done; drop its body and retry with a fresh token.
 		void first.body?.cancel().catch(() => {});
-		session.clear();
-		let retried: Response;
+		session.clear(firstAttempt.token);
+		let freshToken: string;
 		try {
-			retried = await attempt();
-		} catch {
-			// No fresh token (for example the page is no longer on loopback): the
-			// original refusal is still the better answer, but its body is gone.
-			return new Response(null, { status: first.status, statusText: first.statusText });
+			freshToken = await waitForToken();
+		} catch (error) {
+			if (init?.signal?.aborted) throw error;
+			// Only failure to obtain a fresh token falls back to the original refusal.
+			// Abort and transport failures from the retry itself propagate unchanged.
+			return new Response(null, {
+				status: first.status,
+				statusText: first.statusText,
+				headers: first.headers,
+			});
 		}
-		if (stale(retried)) session.clear();
-		return retried;
+		const retried = await attempt(freshToken);
+		if (stale(retried.response)) session.clear(retried.token);
+		return retried.response;
 	};
 }
 
@@ -133,7 +169,13 @@ export const odClient = createOpenDesignBrowserClient({
 		(input, init) => fetch(input, init),
 		session,
 		obtained => {
-			for (const listener of sessionListeners) listener(obtained);
+			for (const listener of sessionListeners) {
+				try {
+					listener(obtained);
+				} catch {
+					// A view listener must not change another view's write outcome.
+				}
+			}
 		},
 	),
 });

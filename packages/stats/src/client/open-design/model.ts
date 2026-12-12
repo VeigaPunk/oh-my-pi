@@ -124,6 +124,8 @@ export function statusTone(status: string): Tone {
 		case "cancelled":
 		case "paused":
 		case "interrupted":
+		case "awaiting_input":
+		case "incomplete":
 			return "warn";
 		default:
 			return "neutral";
@@ -168,7 +170,17 @@ export function distinctValues<T>(items: readonly T[], pick: (item: T) => string
 export function isPreviewableFile(file: Pick<OdProjectFile, "mime" | "name" | "type" | "kind">): boolean {
 	if (file.type === "dir") return false;
 	if (/^(?:text\/html|image\/|video\/|audio\/|application\/pdf|image\/svg)/.test(file.mime)) return true;
-	return /\.(?:html?|svg|png|jpe?g|gif|webp|pdf|mp4|webm)$/i.test(file.name);
+	return /\.(?:html?|svg|png|jpe?g|gif|webp|pdf|mp4|webm|docx|pptx|xlsx)$/i.test(file.name);
+}
+
+/** Documents for which the daemon returns a structured `DocumentPreview` JSON body. */
+export function isDocumentPreviewFile(file: Pick<OdProjectFile, "mime" | "name">): boolean {
+	return (
+		/\.(?:docx|pptx|xlsx)$/i.test(file.name) ||
+		/^(?:application\/vnd\.openxmlformats-officedocument\.(?:wordprocessingml\.document|presentationml\.presentation|spreadsheetml\.sheet))$/.test(
+			file.mime,
+		)
+	);
 }
 
 /** Prefer the project's HTML entry file, else the first previewable file. */
@@ -205,8 +217,9 @@ export function exportFormatAvailability(
 	format: OdExportFormat,
 	file: Pick<OdProjectFile, "name" | "mime"> | null,
 ): { enabled: boolean; reason: string } {
+	if (format === "zip") return { enabled: true, reason: "Export the whole project as ZIP" };
+	if (format === "mp4" && file === null) return { enabled: true, reason: "Export the project's rendered .mp4" };
 	if (!file) return { enabled: false, reason: "Pick a file to export" };
-	if (format === "zip") return { enabled: true, reason: "Export project archive as ZIP" };
 	if (format === "mp4") {
 		// MP4 delivers an already-rendered video: with a non-`.mp4` selection the
 		// daemon finds it in the export manifest, so the format stays available.
@@ -352,11 +365,14 @@ function optionalText(value: string | undefined): string | undefined {
 	return text ? text : undefined;
 }
 
-function optionalNumber(value: string | undefined): number | undefined {
+function optionalNumber(value: string | undefined, label: string, integer = false): { value?: number; error?: string } {
 	const text = value?.trim();
-	if (!text) return undefined;
+	if (!text) return {};
 	const parsed = Number(text);
-	return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+	if (!Number.isFinite(parsed) || parsed < 0 || (integer && !Number.isInteger(parsed))) {
+		return { error: `${label} must be ${integer ? "a non-negative integer" : "a finite non-negative number"}.` };
+	}
+	return { value: parsed };
 }
 
 /**
@@ -390,22 +406,25 @@ export function buildMediaGenerationBody(
 		// The daemon reads a video's length from `length` and ignores `duration`
 		// outside audio, so a video duration sent as `duration` would be dropped
 		// silently and the provider default billed instead.
-		const duration = optionalNumber(draft.duration);
-		if (duration !== undefined) {
-			if (draft.surface === "video") body.length = duration;
-			else body.duration = duration;
+		const duration = optionalNumber(draft.duration, "Duration", true);
+		if (duration.error) return { error: duration.error };
+		if (duration.value !== undefined) {
+			if (draft.surface === "video") body.length = duration.value;
+			else body.duration = duration.value;
 		}
 	} else {
 		body.audioKind = draft.audioKind ?? "music";
-		const duration = optionalNumber(draft.duration);
-		if (duration !== undefined) body.duration = duration;
+		const duration = optionalNumber(draft.duration, "Duration", true);
+		if (duration.error) return { error: duration.error };
+		if (duration.value !== undefined) body.duration = duration.value;
 		const voice = optionalText(draft.voice);
 		if (voice !== undefined) body.voice = voice;
 		const language = optionalText(draft.language);
 		if (language !== undefined) body.language = language;
 		if (draft.loop === true) body.loop = true;
-		const influence = optionalNumber(draft.promptInfluence);
-		if (influence !== undefined) body.promptInfluence = influence;
+		const influence = optionalNumber(draft.promptInfluence, "Prompt influence");
+		if (influence.error) return { error: influence.error };
+		if (influence.value !== undefined) body.promptInfluence = influence.value;
 	}
 	if (references.image !== undefined) body.image = references.image;
 	if (references.images !== undefined) body.images = references.images;
@@ -420,6 +439,19 @@ export function isPlaceholderMediaFile(
 }
 
 /** Human guidance for the daemon's failure `nextStep`; never an automatic retry. */
+export const MEDIA_NEXT_STEP_LABELS: Record<MediaFailureNextStep, string> = {
+	"revise-request": "Revise request",
+	"switch-model": "Switch model",
+	"open-settings": "Open settings",
+	"sign-in": "Sign in",
+	"add-credit": "Add credit",
+	"confirm-paid-resubmission": "Confirm resubmission",
+	"retry-later": "Retry later",
+	"update-app": "Update Open Design",
+	unsupported: "Unsupported",
+	"contact-support": "Contact support",
+};
+
 export const MEDIA_NEXT_STEP_HINTS: Record<MediaFailureNextStep, string> = {
 	"revise-request": "Revise the prompt or references, then submit a new generation.",
 	"switch-model": "Choose another model, then submit a new generation.",
@@ -543,6 +575,7 @@ export function describeRunEvent(ev: OdRunEvent): RunEventLine | null {
 
 /** Rendered log lines kept; the cap counts what a reader sees, not raw deltas. */
 export const MAX_RUN_LOG_LINES = 2_000;
+const MAX_RUN_LOG_SEGMENT_CHARS = 16_384;
 
 /** One rendered log entry: a merged paragraph or a single event line. */
 export interface RunLogEntry {
@@ -558,7 +591,12 @@ export interface RunLogEntry {
  */
 export function appendRunLog(log: readonly RunLogEntry[], line: RunEventLine, key: number): RunLogEntry[] {
 	const last = log.at(-1);
-	if (last && (line.kind === "text" || line.kind === "thinking") && last.line.kind === line.kind) {
+	if (
+		last &&
+		(line.kind === "text" || line.kind === "thinking") &&
+		last.line.kind === line.kind &&
+		last.line.text.length + line.text.length <= MAX_RUN_LOG_SEGMENT_CHARS
+	) {
 		const merged = { kind: line.kind, text: last.line.text + line.text };
 		return [...log.slice(0, -1), { key: last.key, line: merged }];
 	}
