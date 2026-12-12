@@ -92,6 +92,8 @@ export const createOdProject = (body: {
 	designSystemId?: string;
 	/** Pin an installed plugin; the daemon persists an applied-plugin snapshot for the new project. */
 	pluginId?: string;
+	/** Daemon-owned project metadata; `kind: "template"` + `templateId` seeds a saved template's files. */
+	metadata?: Record<string, unknown>;
 }) => item<OdProject>("createProject", "project", { body });
 export const deleteOdProject = (id: string) => call<unknown>("deleteProject", { id });
 export const duplicateOdProject = (id: string, name?: string) =>

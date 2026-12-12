@@ -231,6 +231,10 @@ describe("media generation form", () => {
 				model: "image/test-model",
 			});
 
+			// The one confirmation covered exactly that submission: a second paid
+			// submit must need a fresh one.
+			expect(isDisabled(generate)).toBe(true);
+
 			const waitBodies = calls.filter(call => call.url.endsWith("/media/tasks/task-1/wait")).map(call => call.body);
 			expect(waitBodies).toEqual([
 				{ since: 0, timeoutMs: 25_000 },

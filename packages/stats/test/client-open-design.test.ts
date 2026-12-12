@@ -286,6 +286,16 @@ describe("media reference paths", () => {
 			parseMediaReferencePaths(Array.from({ length: 17 }, (_, i) => `image/${i}.png`).join(",")).error,
 		).toContain("at most 16");
 	});
+
+	it("rejects the empty, percent-encoded and drive-letter forms the proxy refuses", () => {
+		// An empty segment is not a project-relative path to the proxy.
+		expect(parseMediaReferencePaths("image//hero.png").error).toContain("project-relative");
+		// %2e%2e decodes to a traversal segment, which the literal `..` check misses.
+		expect(parseMediaReferencePaths("image/%2e%2e/secret.png").error).toContain("project-relative");
+		// The proxy treats `c:` and `c%3a` as a drive letter.
+		expect(parseMediaReferencePaths("c:image.png").error).toContain("project-relative");
+		expect(parseMediaReferencePaths("c%3aimage.png").error).toContain("project-relative");
+	});
 });
 
 describe("media generation body", () => {
@@ -312,6 +322,22 @@ describe("media generation body", () => {
 			images: ["images/logo.jpg"],
 		});
 		expect(built.error).toBeUndefined();
+	});
+
+	it("sends a video length as `length`, the only field the daemon reads for video", () => {
+		const built = buildMediaGenerationBody({ ...draft, surface: "video", duration: "6" }, true);
+		expect(built.body).toMatchObject({ surface: "video", length: 6 });
+		expect(built.body?.duration).toBeUndefined();
+	});
+
+	it("refuses an output path the proxy would reject instead of sending it", () => {
+		expect(buildMediaGenerationBody({ ...draft, output: "../escape.png" }, true).error).toContain(
+			"Output path must be a project-relative path",
+		);
+		expect(buildMediaGenerationBody({ ...draft, output: "/etc/passwd" }, true).error).toContain(
+			"Output path must be a project-relative path",
+		);
+		expect(buildMediaGenerationBody({ ...draft, output: "image/out.png" }, true).body?.output).toBe("image/out.png");
 	});
 
 	it("adds audio-only fields and ignores empty optional inputs", () => {

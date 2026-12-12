@@ -61,8 +61,12 @@ server supplies the check.
 Daemon discovery order:
 
 1. The explicit `daemonUrl` option (here, `http://127.0.0.1:7456`),
-2. the `OD_DAEMON_URL` environment variable,
-3. `http://127.0.0.1:7456`.
+2. `http://127.0.0.1:7456`.
+
+This package reads no environment variable of its own: a project `.env` is writable by the repository, and
+a daemon URL smuggled in there would receive the bearer token. Hosts resolve a trusted value (operator
+settings, then a launch-shell variable) and pass it in — see
+`packages/coding-agent/src/tools/open-design-config.ts`.
 
 Authentication: the host passes the daemon token as `token`. The client sends `Authorization: Bearer`
 except on media waits, where the daemon reserves Bearer for scoped tool grants. That route uses OD's
@@ -114,8 +118,9 @@ the authorization for the file route only; every other request keeps its host's 
   prefix is a `404`, and no path outside the prefix is touched.
 - **Writes are denied by default.** `POST`, `PUT`, and `DELETE` reach the daemon only when the embedding
   server's `authorizeWrite` check returns `true`; reads stay on the local surface.
-- **Credentials stay server-side.** `OD_API_TOKEN` is read only by Bun server code; browser bundles receive
-  no daemon token. The status response reports the configured daemon address.
+- **Credentials stay server-side.** The token is resolved by the host's Bun server code and handed to the
+  client as `token`; browser bundles receive no daemon token. The status response reports the configured
+  daemon address.
 - **Previews render sandboxed.** HTML previews go into `<iframe sandbox="allow-scripts">` without
   `allow-same-origin`, so preview content cannot read cookies, storage, or the embedding document.
 - **No `od` shell process.** The integration speaks HTTP. Never spawn `od` from this code: on Linux,

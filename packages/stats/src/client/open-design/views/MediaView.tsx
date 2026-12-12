@@ -446,9 +446,11 @@ export function MediaGenerationForm({ projectId, projectName, staticCatalog, clo
 		}
 		setFormError(null);
 		const body = built.body;
+		// One confirmation covers one submission: clear it before the request goes
+		// out, so a failed submission cannot be resent on the same tick.
+		setConfirmed(false);
 		void generation.run(async () => {
 			const receipt = await generateOdMedia(projectId, body);
-			setConfirmed(false);
 			startWatch(receipt.taskId);
 			return `Submitted ${receipt.taskId} (${receipt.status})`;
 		});

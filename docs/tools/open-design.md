@@ -70,4 +70,5 @@ use `kind: "error"`. Never retry generation automatically.
 - `mp4` export delivers an already-rendered `.mp4` from the project; rendering video is the daemon's job.
 - Errors are typed: `UNREACHABLE`, `TIMEOUT`, `BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`,
   `DAEMON_ERROR`, `INVALID_RESPONSE`. A `403` from the daemon usually means a foreign `Origin` reached it
-  directly; omp always goes through the proxy.
+  directly, or the daemon denied the operation. The agent tool and the CLI call the daemon server-side
+  directly; only browser surfaces go through a mounted proxy.

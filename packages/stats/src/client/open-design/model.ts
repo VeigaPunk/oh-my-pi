@@ -232,6 +232,35 @@ export function exportFormatAvailability(
 	return { enabled: true, reason: format === "image" ? "Export as Image" : `Export as ${label}` };
 }
 
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+/**
+ * The proxy's project-relative path rule, which every `image` / `images` /
+ * `output` value has to satisfy before the daemon ever sees it: relative, no
+ * backslashes or control characters, no empty, `.` or `..` segments, no URI
+ * scheme or drive letter — and nothing a percent-encoded segment hides, so an
+ * encoded separator or traversal cannot slip past the literal checks.
+ */
+function isProjectRelativePath(value: string): boolean {
+	if (value.length === 0 || value.length > 1024) return false;
+	if (value.startsWith("/") || value.includes("\\") || CONTROL_CHARS.test(value)) return false;
+	if (/^(?:~|[a-z][\w+.-]*(?::|%3a))/i.test(value)) return false;
+	for (const segment of value.split("/")) {
+		if (segment.length === 0 || segment === "." || segment === "..") return false;
+		if (!segment.includes("%")) continue;
+		let decoded: string;
+		try {
+			decoded = decodeURIComponent(segment);
+		} catch {
+			// Not decodable percent-encoding — there is nothing hidden to inspect.
+			continue;
+		}
+		if (decoded.includes("\\") || CONTROL_CHARS.test(decoded)) return false;
+		if (decoded.split("/").some(part => part.length === 0 || part === "." || part === "..")) return false;
+	}
+	return true;
+}
+
 /**
  * Reference images are project-relative file names, never URLs or host paths:
  * split a newline/comma list, cap it at 16, and reject anything the daemon
@@ -245,14 +274,7 @@ export function parseMediaReferencePaths(raw: string): { image?: string; images?
 	if (entries.length === 0) return {};
 	if (entries.length > 16) return { error: "Reference images: at most 16 files" };
 	for (const entry of entries) {
-		if (/^(?:~|[a-z][\w+.-]*(?::|%3a))/i.test(entry))
-			return { error: `Reference image must be a project-relative path: ${entry}` };
-		if (entry.startsWith("/") || entry.includes("\\") || entry.length > 1024)
-			return { error: `Reference image must be a project-relative path: ${entry}` };
-		if (/[\u0000-\u001f\u007f]/.test(entry))
-			return { error: `Reference image must be a project-relative path: ${entry}` };
-		if (entry.split("/").some(segment => segment === "." || segment === ".."))
-			return { error: `Reference image must be a project-relative path: ${entry}` };
+		if (!isProjectRelativePath(entry)) return { error: `Reference image must be a project-relative path: ${entry}` };
 		if (!/\.(?:png|jpe?g|gif|webp)$/i.test(entry))
 			return { error: `Reference images must be PNG, JPEG, WebP or GIF files: ${entry}` };
 	}
@@ -354,7 +376,10 @@ export function buildMediaGenerationBody(
 	const prompt = optionalText(draft.prompt);
 	if (prompt !== undefined) body.prompt = prompt;
 	const output = optionalText(draft.output);
-	if (output !== undefined) body.output = output;
+	if (output !== undefined) {
+		if (!isProjectRelativePath(output)) return { error: `Output path must be a project-relative path: ${output}` };
+		body.output = output;
+	}
 	if (draft.surface !== "audio") {
 		const aspect = optionalText(draft.aspect);
 		if (aspect !== undefined) body.aspect = aspect;
@@ -362,8 +387,14 @@ export function buildMediaGenerationBody(
 		if (quality !== undefined) body.quality = quality;
 		const resolution = optionalText(draft.resolution);
 		if (resolution !== undefined) body.resolution = resolution;
+		// The daemon reads a video's length from `length` and ignores `duration`
+		// outside audio, so a video duration sent as `duration` would be dropped
+		// silently and the provider default billed instead.
 		const duration = optionalNumber(draft.duration);
-		if (duration !== undefined) body.duration = duration;
+		if (duration !== undefined) {
+			if (draft.surface === "video") body.length = duration;
+			else body.duration = duration;
+		}
 	} else {
 		body.audioKind = draft.audioKind ?? "music";
 		const duration = optionalNumber(draft.duration);
