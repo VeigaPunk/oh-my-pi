@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [19.6.0] - 2026-12-12
+
 ### Added
 
 - Added an Open Design side-panel mode with authenticated relay access, page and element clipping, streaming design runs, project previews and exports, plugin application, and searchable design-system, skill and plugin libraries.

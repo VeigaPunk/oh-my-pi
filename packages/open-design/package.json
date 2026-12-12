@@ -1,6 +1,6 @@
 {
 	"name": "@oh-my-pi/open-design",
-	"version": "19.5.1",
+	"version": "19.6.0",
 	"description": "Shared contract, proxy client and router for a local Open Design daemon",
 	"keywords": [
 		"agent",
