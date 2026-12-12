@@ -84,7 +84,7 @@ function colorSwatches(values: readonly string[]): string[] {
 	const seen = new Set<string>();
 	for (const value of values) {
 		const color = value.trim();
-		if (COLOR.test(color)) seen.add(color);
+		if (COLOR.test(color) && (typeof CSS === "undefined" || CSS.supports("color", color))) seen.add(color);
 	}
 	return [...seen];
 }

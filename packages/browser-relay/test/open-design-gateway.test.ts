@@ -82,6 +82,35 @@ describe("createOpenDesignGateway", () => {
 		expect(authorizations).toEqual(["Bearer relay-1", "Bearer relay-2"]);
 	});
 
+	it("shares one relay credential refresh across concurrent 401 responses", async () => {
+		let credentialCalls = 0;
+		const authorizations: (string | null)[] = [];
+		const worker = {
+			request: async () => {
+				credentialCalls++;
+				return { baseUrl: "http://127.0.0.1:43123/api/open-design", token: `relay-${credentialCalls}` };
+			},
+		} as unknown as WorkerClient;
+		Reflect.set(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+			const target = String(input);
+			const authorization = new Headers(init?.headers).get("authorization");
+			authorizations.push(authorization);
+			if (authorization === "Bearer relay-1")
+				return Response.json(
+					{ error: { code: "UNAUTHORIZED", message: "stale pair" } },
+					{ status: 401, headers: { [OPEN_DESIGN_RELAY_AUTH_HEADER]: OPEN_DESIGN_RELAY_AUTH_VALUE } },
+				);
+			if (target.endsWith("/status")) return Response.json({ reachable: true, daemonUrl: "http://127.0.0.1:7456" });
+			return Response.json({ projects: [] });
+		});
+
+		const gateway = await createOpenDesignGateway(worker);
+		await Promise.all([gateway.status(), gateway.projects()]);
+		expect(credentialCalls).toBe(2);
+		expect(authorizations).toHaveLength(4);
+		expect(authorizations.filter(value => value === "Bearer relay-2")).toHaveLength(2);
+	});
+
 	it("streams run events with the relay credential, Accept header, and resume cursor", async () => {
 		let target = "";
 		let headers: Headers | undefined;
