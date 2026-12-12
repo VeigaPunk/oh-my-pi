@@ -99,24 +99,14 @@ function maxPayloadBytes(prefix: string): number {
 function dataUrlWithinBudget(bytes: Uint8Array, mimeType: string): string | undefined {
 	const prefix = `data:${mimeType};base64,`;
 	if (bytes.length > maxPayloadBytes(prefix)) return undefined;
-	const url = `${prefix}${Buffer.from(bytes).toString("base64")}`;
+	const url = `${prefix}${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")}`;
 	return url.length <= MAX_THUMBNAIL_DATA_URL_BYTES ? url : undefined;
 }
 
-/** Insert the policy as the first child of `<head>` so it precedes every resource the document loads. */
+/** Put the policy before every document resource, including markup hidden in comments. */
 function withCsp(html: string): string {
 	const meta = `<meta http-equiv="Content-Security-Policy" content="${THUMBNAIL_CSP}">`;
-	const head = /<head(?:\s[^>]*)?>/i.exec(html);
-	if (head) {
-		const at = head.index + head[0].length;
-		return html.slice(0, at) + meta + html.slice(at);
-	}
-	const htmlTag = /<html(?:\s[^>]*)?>/i.exec(html);
-	if (htmlTag) {
-		const at = htmlTag.index + htmlTag[0].length;
-		return `${html.slice(0, at)}<head>${meta}</head>${html.slice(at)}`;
-	}
-	const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
+	const doctype = /^(?:\s|<!--[\s\S]*?-->|<\?[\s\S]*?\?>)*<!doctype[^>]*>/i.exec(html);
 	const at = doctype ? doctype.index + doctype[0].length : 0;
 	return html.slice(0, at) + meta + html.slice(at);
 }

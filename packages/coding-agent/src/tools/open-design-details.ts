@@ -17,15 +17,15 @@
 
 import { OPEN_DESIGN_PREFIX } from "@oh-my-pi/open-design/contract";
 import type { OpenDesignClient, OpenDesignRequest } from "@oh-my-pi/open-design/client";
+import { redactPaths } from "@oh-my-pi/open-design/validation";
+import { LRUCache } from "@oh-my-pi/pi-utils/lru";
 import type {
 	DeliverableValidation,
 	DesignSystem,
-	ExportFormat,
 	OpenDesignAction,
 	OpenDesignArtifactDetails,
 	OpenDesignDeployDetails,
 	OpenDesignDesignSystemDetails,
-	OpenDesignExportDetails,
 	OpenDesignMediaTaskDetails,
 	OpenDesignResponses,
 	OpenDesignRunDetails,
@@ -70,7 +70,32 @@ const MAX_AGENT_IDS = 8;
 /** Bound on unique font families surfaced for a design system. */
 const MAX_FONTS = 12;
 
-const EXPORT_FORMATS: readonly ExportFormat[] = ["html", "pdf", "pptx", "mp4", "zip", "image"];
+/** Short-lived successful thumbnails, isolated by live connection and bounded per client. */
+const thumbnailCaches = new WeakMap<OpenDesignClient, LRUCache<string, string>>();
+
+function thumbnailCacheFor(client: OpenDesignClient): LRUCache<string, string> {
+	let cache = thumbnailCaches.get(client);
+	if (!cache) {
+		cache = new LRUCache<string, string>({ max: 32, ttl: 60_000 });
+		thumbnailCaches.set(client, cache);
+	}
+	return cache;
+}
+
+const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+	[/\b(Bearer\s+)[^\s"',;]+/gi, "$1[redacted]"],
+	[
+		/\b((?:api[_-]?key|(?:access[_-]?)?token|authorization|secret|password)\s*[=:]\s*)["']?[^\s"',;]+/gi,
+		"$1[redacted]",
+	],
+];
+
+/** Strip credential-shaped values before daemon content reaches a transcript. */
+export function redactSecretValues(text: string): string {
+	let result = text;
+	for (const [pattern, replacement] of SECRET_PATTERNS) result = result.replace(pattern, replacement);
+	return result;
+}
 
 const RUN_STATUSES: readonly RunStatus[] = ["queued", "running", "succeeded", "failed", "canceled"];
 
@@ -220,9 +245,11 @@ export async function openDesignDetails(
 			const record = asRecord(result);
 			const files = projectFileSummaries(record?.files);
 			const projectId = text(options.id);
-			const project = projectId ? await fetchProject(client, projectId, signal) : undefined;
 			const previewFile = preferredPreviewFile(files.items);
-			const hint = projectId ? await projectPreviewHint(client, projectId, previewFile, signal) : undefined;
+			const [project, hint] = await Promise.all([
+				projectId ? fetchProject(client, projectId, signal) : undefined,
+				projectId ? projectPreviewHint(client, projectId, previewFile, signal) : undefined,
+			]);
 			const previewUrl = projectId && previewFile ? projectFilePreviewPath(projectId, previewFile) : undefined;
 			if (project) {
 				return {
@@ -265,6 +292,8 @@ export async function openDesignDetails(
 				fileName ?? "Project file",
 				previewUrl,
 				signal,
+				thumbnailCacheFor(client),
+				projectId && fileName ? `${projectId}\0${fileName}\0${previewVersion(result)}` : undefined,
 			);
 		}
 
@@ -334,23 +363,17 @@ export async function openDesignDetails(
 
 		case "run": {
 			const run = minimalRun(result);
-			if (run) return runDetails(run, result);
+			if (run) return runDetails(run);
 			return fallbackArtifact(text(options.id), "Run", "run status unavailable");
 		}
 
 		case "cancelRun": {
 			const record = asRecord(result);
 			const run = minimalRun(record?.run) ?? minimalRun(result);
-			if (run) return runDetails(run, record?.run, "cancel requested");
+			if (run) return runDetails(run, "cancel requested");
 			const runId = text(options.id);
 			if (runId) return runDetailsFor(client, runId, signal, "cancel requested");
 			return fallbackArtifact("run", "Run", "cancel requested");
-		}
-
-		case "runEvents": {
-			// The caller consumes this stream; reading it here would steal events.
-			const runId = text(options.id) ?? "run";
-			return fallbackArtifact(runId, `Run ${runId} event stream`, "live server-sent events");
 		}
 
 		case "exportManifest": {
@@ -365,27 +388,6 @@ export async function openDesignDetails(
 				`Export manifest${projectName ? `: ${projectName}` : ""}`,
 				`${files} files, ${artifacts} artifacts; entry ${entry}`,
 			);
-		}
-
-		case "exportProject": {
-			const response = result instanceof Response ? result : undefined;
-			const format =
-				exportFormatFromBody(options.body) ??
-				(response ? exportFormatFromMime(response.headers.get("content-type")) : undefined) ??
-				"html";
-			const fileName =
-				(response ? attachmentFileName(response.headers.get("content-disposition")) : undefined) ??
-				text(asRecord(options.body)?.fileName) ??
-				`${text(options.id) ?? "project"}.${format}`;
-			const bytes = response ? headerNumber(response.headers.get("content-length")) : undefined;
-			const details: OpenDesignExportDetails = {
-				kind: "export",
-				format,
-				fileName: clampLabel(fileName),
-				...(bytes !== undefined ? { bytes } : {}),
-				summary: clampSummary(`${format} export${bytes !== undefined ? ` (${bytes} bytes)` : ""}: ${fileName}`),
-			};
-			return details;
 		}
 
 		case "deployPreflight": {
@@ -706,13 +708,18 @@ export async function openDesignDetails(
 
 		case "mediaModels": {
 			const record = asRecord(result);
-			const groups = { image: record?.image, video: record?.video, ...asRecord(record?.audio) };
+			const groups = { image: record?.image, video: record?.video, audio: record?.audio };
 			const summary =
 				record?.source === "account_workspace_catalogue" ? "Workspace media models" : "Static media models";
 			const lines = [summary];
 			for (const [kind, models] of Object.entries(groups)) {
-				const ids = collect(asArray(models), model => text(asRecord(model)?.id), MAX_LIST_ITEMS);
-				if (ids.length) lines.push(`${kind}: ${clampText(ids.join(", "), 740)}`);
+				const subgroups: [string, unknown][] =
+					kind === "audio" ? Object.entries(asRecord(models) ?? {}) : [[kind, models]];
+				for (const [subkind, entries] of subgroups) {
+					const ids = collect(asArray(entries), model => text(asRecord(model)?.id), MAX_LIST_ITEMS);
+					if (ids.length)
+						lines.push(`${kind === "audio" ? `audio ${subkind}` : kind}: ${clampText(ids.join(", "), 740)}`);
+				}
 			}
 			return {
 				kind: "artifact",
@@ -868,8 +875,12 @@ export async function openDesignDetails(
 			return fallbackArtifact(text(options.id) ?? "clip", "Clip", "captured");
 		}
 
-		default:
-			return fallbackArtifact(undefined, "Open Design", "completed");
+		default: {
+			// exportProject is intentionally handled by the tool's streaming file writer, and runEvents is
+			// replaced by waitRun at the tool boundary; neither reaches this DTO layer.
+			const unhandled: "exportProject" | "runEvents" = action;
+			throw new Error(`Unhandled Open Design details action: ${unhandled}`);
+		}
 	}
 }
 
@@ -906,9 +917,13 @@ async function artifactFromResponse(
 	name: string,
 	previewUrl: string | undefined,
 	signal: AbortSignal | undefined,
+	thumbnailCache?: LRUCache<string, string>,
+	thumbnailCacheKey?: string,
 ): Promise<OpenDesignArtifactDetails> {
-	const preview = response.ok ? await readResponsePreview(response) : undefined;
-	const thumbnailDataUrl = preview ? await previewThumbnail(preview, signal) : undefined;
+	const preview = response.ok ? await readResponsePreview(response, signal) : undefined;
+	const thumbnailDataUrl = preview
+		? await previewThumbnail(preview, signal, thumbnailCache, thumbnailCacheKey)
+		: undefined;
 	const content = preview?.content;
 	const artifact: OpenDesignArtifactDetails = {
 		kind: "artifact",
@@ -934,11 +949,23 @@ function previewFallbackArtifact(id: string, name: string, previewUrl: string): 
 }
 
 /** Read a preview response clone; the consumer keeps the original stream. */
-async function readResponsePreview(response: PreviewResponse): Promise<PreviewSnapshot | undefined> {
+async function readResponsePreview(
+	response: PreviewResponse,
+	signal: AbortSignal | undefined,
+): Promise<PreviewSnapshot | undefined> {
 	let clone: PreviewResponse | undefined;
 	try {
 		clone = response.clone();
 		const mime = responseMime(clone);
+		const declaredBytes = headerNumber(clone.headers.get("content-length"));
+		if (
+			declaredBytes !== undefined &&
+			(mime === "text/html" || mime === SVG_MIME_TYPE
+				? declaredBytes > MAX_DOCUMENT_BYTES
+				: mime.startsWith("image/") && declaredBytes > MAX_PREVIEW_IMAGE_BYTES)
+		) {
+			return { mime };
+		}
 		if (mime === "text/html") {
 			// The thumbnail renderer accepts a 2 MiB document while the inline `content` is capped at
 			// 64 KiB, so the body is read once at the larger bound and only the copy that travels in the
@@ -978,7 +1005,8 @@ async function readResponsePreview(response: PreviewResponse): Promise<PreviewSn
 			return { mime, ...(summary ? { summary } : {}) };
 		}
 		return { mime };
-	} catch {
+	} catch (error) {
+		rethrowAbort(signal, error);
 		// A preview that cannot be read is optional: details omit it instead of failing.
 		return undefined;
 	} finally {
@@ -996,7 +1024,7 @@ async function previewHint(
 ): Promise<OpenDesignToolDetailsBase | undefined> {
 	try {
 		if (!response.ok) return undefined;
-		const preview = await readResponsePreview(response);
+		const preview = await readResponsePreview(response, signal);
 		if (!preview) return undefined;
 		const thumbnailDataUrl = await previewThumbnail(preview, signal);
 		return thumbnailDataUrl ? { thumbnailDataUrl } : {};
@@ -1011,14 +1039,26 @@ async function previewHint(
 async function previewThumbnail(
 	preview: PreviewSnapshot,
 	signal: AbortSignal | undefined,
+	cache?: LRUCache<string, string>,
+	cacheKey?: string,
 ): Promise<string | undefined> {
 	const { thumbnailContent, thumbnailMime } = preview;
 	if (thumbnailContent === undefined || thumbnailMime === undefined) return undefined;
+	const cached = cache && cacheKey ? cache.get(cacheKey) : undefined;
+	if (cached) return cached;
 	try {
-		return await openDesignThumbnail(thumbnailContent, thumbnailMime, signal);
-	} catch {
+		const thumbnail = await openDesignThumbnail(thumbnailContent, thumbnailMime, signal);
+		if (thumbnail && cache && cacheKey) cache.set(cacheKey, thumbnail);
+		return thumbnail;
+	} catch (error) {
+		rethrowAbort(signal, error);
 		return undefined;
 	}
+}
+
+function rethrowAbort(signal: AbortSignal | undefined, error: unknown): void {
+	const name = typeof error === "object" && error !== null && "name" in error ? error.name : undefined;
+	if (signal?.aborted || name === "AbortError" || name === "ToolAbortError") throw signal?.reason ?? error;
 }
 
 /** Copy at most `limit` bytes of a response body (the clone, never the consumer's stream). */
@@ -1046,7 +1086,7 @@ async function readBoundedBytes(response: PreviewResponse, limit: number): Promi
 			total += value.byteLength;
 		}
 	} finally {
-		if (total >= limit) await reader.cancel().catch(() => {});
+		if (total >= limit) reader.cancel().catch(() => {});
 		else reader.releaseLock();
 	}
 	if (chunks.length === 0) return new Uint8Array(0);
@@ -1065,8 +1105,8 @@ async function readBoundedBytes(response: PreviewResponse, limit: number): Promi
  * at the read boundary expands into replacement characters.
  */
 function clampInlineHtml(content: string): string {
+	if (Buffer.byteLength(content, "utf8") <= MAX_INLINE_HTML_BYTES) return content;
 	const bytes = new TextEncoder().encode(content);
-	if (bytes.byteLength <= MAX_INLINE_HTML_BYTES) return content;
 	let bounded = decodeText(bytes.subarray(0, MAX_INLINE_HTML_BYTES));
 	while (Buffer.byteLength(bounded, "utf8") > MAX_INLINE_HTML_BYTES && bounded.length > 0) {
 		bounded = bounded.slice(0, -1);
@@ -1091,9 +1131,14 @@ async function projectPreviewHint(
 	const response = await optionalRequest(client, "filePreview", request);
 	if (!(response instanceof Response)) return {};
 	try {
-		const snapshot = await readResponsePreview(response);
+		const snapshot = await readResponsePreview(response, signal);
 		if (!snapshot) return {};
-		const thumbnailDataUrl = await previewThumbnail(snapshot, signal);
+		const thumbnailDataUrl = await previewThumbnail(
+			snapshot,
+			signal,
+			thumbnailCacheFor(client),
+			`${projectId}\0${fileName}\0${previewVersion(response)}`,
+		);
 		return thumbnailDataUrl ? { thumbnailDataUrl } : {};
 	} finally {
 		// The preview fetch exists only for this hint; leaving its stream open would keep the socket busy.
@@ -1132,7 +1177,7 @@ async function runDetailsFor(
 ): Promise<OpenDesignToolDetails> {
 	const fetched = await optionalRequest(client, "run", requestOptions(runId, signal));
 	const run = minimalRun(fetched);
-	if (run) return runDetails(run, fetched, suffix);
+	if (run) return runDetails(run, suffix);
 	return fallbackArtifact(runId, `Run ${runId}`, suffix);
 }
 
@@ -1197,15 +1242,15 @@ function minimalRun(value: unknown): Run | undefined {
 	const exitCode = number(record?.exitCode);
 	if (exitCode !== undefined) run.exitCode = exitCode;
 	const signal = text(record?.signal);
-	if (signal) run.signal = signal;
+	if (signal) run.signal = clampLabel(signal);
 	const error = text(record?.error);
-	if (error) run.error = error;
+	if (error) run.error = clampText(redactSecretValues(redactPaths(error)), MAX_TEXT_LENGTH);
 	const errorCode = text(record?.errorCode);
-	if (errorCode) run.errorCode = errorCode;
+	if (errorCode) run.errorCode = clampLabel(errorCode);
 	const failureCategory = text(record?.failureCategory);
-	if (failureCategory) run.failureCategory = failureCategory;
+	if (failureCategory) run.failureCategory = clampLabel(failureCategory);
 	const failureAction = text(record?.failureAction);
-	if (failureAction) run.failureAction = failureAction;
+	if (failureAction) run.failureAction = clampLabel(failureAction);
 	const retryable = bool(record?.retryable);
 	if (retryable !== undefined) run.retryable = retryable;
 	const resumable = bool(record?.resumable);
@@ -1221,7 +1266,7 @@ function minimalRun(value: unknown): Run | undefined {
 	const deliverableValidation = pickEnum(record?.deliverableValidation, DELIVERABLE_VALIDATIONS);
 	if (deliverableValidation) run.deliverableValidation = deliverableValidation;
 	const deliverableEntryFile = text(record?.deliverableEntryFile);
-	if (deliverableEntryFile) run.deliverableEntryFile = deliverableEntryFile;
+	if (deliverableEntryFile) run.deliverableEntryFile = clampLabel(deliverableEntryFile);
 	const deliverableArtifactKind = text(record?.deliverableArtifactKind) as ProjectFileKind | undefined;
 	if (deliverableArtifactKind) run.deliverableArtifactKind = deliverableArtifactKind;
 	// Dropped on purpose: workspace, strategyTask, executionDiagnostics,
@@ -1386,16 +1431,11 @@ function preferredPreviewFile(files: ProjectFileSummary[]): string | undefined {
 	return undefined;
 }
 
-function runDetails(run: Run, raw: unknown, suffix?: string): OpenDesignRunDetails {
-	const record = asRecord(raw);
-	const progress = number(record?.progress);
-	const events = runEventLines(record?.events);
+function runDetails(run: Run, suffix?: string): OpenDesignRunDetails {
 	const outcome = runOutcome(run);
 	const details: OpenDesignRunDetails = {
 		kind: "run",
 		run,
-		...(progress !== undefined && progress >= 0 && progress <= 1 ? { progress } : {}),
-		...(events ? { events } : {}),
 		summary: clampSummary(
 			`run ${run.id} ${run.status}${run.agentId ? `, agent ${run.agentId}` : ""}${suffix ? `; ${suffix}` : ""}${outcome ? `; ${outcome}` : ""}`,
 		),
@@ -1418,21 +1458,6 @@ function runOutcome(run: Run): string | undefined {
 		parts.push(`deliverable invalid${run.deliverableValidation ? ` (${run.deliverableValidation})` : ""}`);
 	}
 	return parts.length > 0 ? parts.join("; ") : undefined;
-}
-
-function runEventLines(value: unknown): string[] | undefined {
-	const events = asArray(value);
-	const lines: string[] = [];
-	for (const entry of events) {
-		if (typeof entry === "string") {
-			lines.push(clampText(entry, 200));
-			continue;
-		}
-		const message = text(asRecord(entry)?.message);
-		if (message) lines.push(clampText(message, 200));
-	}
-	const recent = lines.slice(-20);
-	return recent.length > 0 ? recent : undefined;
 }
 
 /** Unique font families from a design-system package manifest, for the collab viewer. */
@@ -1484,42 +1509,6 @@ function encodePathSegments(value: string): string {
 		.join("/");
 }
 
-// ── Export helpers ──────────────────────────────────────────────────────────
-
-function exportFormatFromBody(body: unknown): ExportFormat | undefined {
-	const format = text(asRecord(body)?.format);
-	if (!format) return undefined;
-	return EXPORT_FORMATS.includes(format as ExportFormat) ? (format as ExportFormat) : undefined;
-}
-
-function exportFormatFromMime(value: string | null): ExportFormat | undefined {
-	const mime = normalizeMime(value);
-	if (mime === "text/html" || mime === "application/xhtml+xml") return "html";
-	if (mime === "application/pdf") return "pdf";
-	if (mime === "application/vnd.openxmlformats-officedocument.presentationml.presentation") {
-		return "pptx";
-	}
-	if (mime === "video/mp4") return "mp4";
-	if (mime === "application/zip" || mime === "application/x-zip-compressed") return "zip";
-	if (mime.startsWith("image/")) return "image";
-	return undefined;
-}
-
-function attachmentFileName(header: string | null): string | undefined {
-	if (!header) return undefined;
-	const encoded = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
-	if (encoded?.[1]) {
-		const value = encoded[1].trim();
-		try {
-			return decodeURIComponent(value);
-		} catch {
-			return value;
-		}
-	}
-	const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(header);
-	return plain?.[1]?.trim();
-}
-
 // ── Request and formatting helpers ──────────────────────────────────────────
 
 function requestOptions(id: string | undefined, signal: AbortSignal | undefined): OpenDesignRequest {
@@ -1537,7 +1526,8 @@ async function optionalRequest<K extends Exclude<OpenDesignAction, "generateMedi
 ): Promise<OpenDesignResponses[K] | undefined> {
 	try {
 		return await client.request(action, options);
-	} catch {
+	} catch (error) {
+		rethrowAbort(options.signal, error);
 		return undefined;
 	}
 }
@@ -1585,7 +1575,7 @@ function sanitizeDaemonUrl(value: string): string {
 		url.password = "";
 		url.search = "";
 		url.hash = "";
-		return url.toString();
+		return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 	} catch {
 		return "";
 	}
@@ -1593,6 +1583,16 @@ function sanitizeDaemonUrl(value: string): string {
 
 function responseMime(response: PreviewResponse): string {
 	return normalizeMime(response.headers.get("content-type"));
+}
+
+/** Cache-busting response metadata, when the daemon provides any. */
+function previewVersion(response: PreviewResponse): string {
+	return (
+		response.headers.get("etag") ??
+		response.headers.get("last-modified") ??
+		response.headers.get("content-length") ??
+		""
+	);
 }
 
 function normalizeMime(value: string | null): string {

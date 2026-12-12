@@ -1235,7 +1235,7 @@ export const cfgOpenDesignApiToken = register({
 		group: "Available Tools",
 		label: "Daemon token",
 		description:
-			"Open Design bearer token. `OD_API_TOKEN` in the launch shell (or ~/.env, or the agent directory) is the fallback; a project .env value is ignored so a checkout cannot choose the daemon credential. Sent only as `Authorization: Bearer`, never logged or shown in results.",
+			"Open Design API token. `OD_API_TOKEN` in the launch shell (or ~/.env, or the agent directory) is the fallback; a project .env value is ignored so a checkout cannot choose the daemon credential. Sent as `Authorization: Bearer`, except media-task waits use the daemon's `Authorization: Basic` scheme; never logged or shown in results.",
 	},
 });
 
