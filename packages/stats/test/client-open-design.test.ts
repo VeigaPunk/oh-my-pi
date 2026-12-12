@@ -130,6 +130,15 @@ describe("plugin install stream", () => {
 		}
 	});
 
+	it("resolves a success event whose kind is carried in the payload", async () => {
+		const restore = installFetch('event: message\ndata: {"kind":"success","plugin":{"id":"p2"}}\n\n');
+		try {
+			expect(await installOdPlugin("github:o/r")).toEqual({ id: "p2" });
+		} finally {
+			restore();
+		}
+	});
+
 	it("resolves with the success payload", async () => {
 		const restore = installFetch(
 			'event: progress\ndata: {"message":"cloning"}\n\nevent: success\ndata: {"kind":"success","plugin":{"id":"p1"}}\n\n',
