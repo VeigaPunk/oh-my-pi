@@ -11,6 +11,7 @@ import type {
 	MediaModel,
 	MediaTaskStatus,
 	OdCloudMediaModels,
+	OdDeployProviderId,
 	OdExportFormat,
 	OdMediaModels,
 	OdProjectFile,
@@ -207,9 +208,11 @@ export function exportFormatAvailability(
 	if (!file) return { enabled: false, reason: "Pick a file to export" };
 	if (format === "zip") return { enabled: true, reason: "Export project archive as ZIP" };
 	if (format === "mp4") {
+		// MP4 delivers an already-rendered video: with a non-`.mp4` selection the
+		// daemon finds it in the export manifest, so the format stays available.
 		return /\.mp4$/i.test(file.name) || file.mime === "video/mp4"
-			? { enabled: true, reason: "Export as MP4" }
-			: { enabled: false, reason: "MP4 export requires a rendered .mp4 file" };
+			? { enabled: true, reason: `Export ${file.name} as MP4` }
+			: { enabled: true, reason: "Export the project's rendered .mp4" };
 	}
 	const label = format.toUpperCase();
 	if (/\.(?:mp4|webm|mov)$/i.test(file.name) || file.mime.startsWith("video/"))
@@ -507,14 +510,65 @@ export function describeRunEvent(ev: OdRunEvent): RunEventLine | null {
 	}
 }
 
-/** Consecutive text (or thinking) deltas merged into paragraphs; other events stay one per line. */
-export function mergeRunLines(lines: readonly RunEventLine[]): RunEventLine[] {
-	const out: RunEventLine[] = [];
-	for (const line of lines) {
-		const last = out.at(-1);
-		if ((line.kind === "text" || line.kind === "thinking") && last?.kind === line.kind)
-			out[out.length - 1] = { kind: line.kind, text: last.text + line.text };
-		else out.push(line);
+/** Rendered log lines kept; the cap counts what a reader sees, not raw deltas. */
+export const MAX_RUN_LOG_LINES = 2_000;
+
+/** One rendered log entry: a merged paragraph or a single event line. */
+export interface RunLogEntry {
+	/** Sequence number of the event that opened the line; stable as the log grows. */
+	key: number;
+	line: RunEventLine;
+}
+
+/**
+ * Append one event line to the rendered log. Consecutive text (or thinking)
+ * deltas extend the paragraph above them, so a long answer stays one line and
+ * the cap drops whole lines from the front — it never starts mid-sentence.
+ */
+export function appendRunLog(log: readonly RunLogEntry[], line: RunEventLine, key: number): RunLogEntry[] {
+	const last = log.at(-1);
+	if (last && (line.kind === "text" || line.kind === "thinking") && last.line.kind === line.kind) {
+		const merged = { kind: line.kind, text: last.line.text + line.text };
+		return [...log.slice(0, -1), { key: last.key, line: merged }];
 	}
-	return out;
+	const next = [...log, { key, line }];
+	return next.length <= MAX_RUN_LOG_LINES ? next : next.slice(next.length - MAX_RUN_LOG_LINES);
+}
+
+/** Deploy providers the pinned daemon accepts, and whether each deploys a production target. */
+export const DEPLOY_PROVIDERS: readonly { id: OdDeployProviderId; label: string; production: boolean }[] = [
+	{ id: "vercel-self", label: "Vercel", production: false },
+	{ id: "cloudflare-pages", label: "Cloudflare Pages", production: true },
+];
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/**
+ * Human schedule text for the daemon's `RoutineSchedule`. Unknown kinds keep
+ * their JSON so a newer daemon's schedule stays readable.
+ */
+export function formatRoutineSchedule(schedule: unknown): string {
+	if (schedule === null || schedule === undefined) return "—";
+	if (typeof schedule === "string") return schedule;
+	if (typeof schedule !== "object") return String(schedule);
+	const record = schedule as Record<string, unknown>;
+	const time = typeof record.time === "string" ? record.time : null;
+	const zone = typeof record.timezone === "string" && record.timezone.length > 0 ? ` ${record.timezone}` : "";
+	switch (record.kind) {
+		case "hourly": {
+			if (typeof record.minute !== "number") return "hourly";
+			return `hourly at :${String(record.minute).padStart(2, "0")}`;
+		}
+		case "daily":
+			return time === null ? "daily" : `daily at ${time}${zone}`;
+		case "weekdays":
+			return time === null ? "weekdays" : `weekdays at ${time}${zone}`;
+		case "weekly": {
+			const weekday = typeof record.weekday === "number" ? WEEKDAYS[record.weekday] : undefined;
+			if (time === null) return "weekly";
+			return weekday === undefined ? `weekly at ${time}${zone}` : `weekly on ${weekday} at ${time}${zone}`;
+		}
+		default:
+			return JSON.stringify(schedule);
+	}
 }

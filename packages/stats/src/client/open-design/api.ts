@@ -11,10 +11,12 @@ import type {
 	GenerateMediaRequest,
 	GenerateMediaResponse,
 	OdAgent,
-	OdBrand,
+	OdBrandDetail,
+	OdBrandSummary,
 	OdCloudMediaModels,
 	OdConformance,
 	OdConversation,
+	OdDeployProviderId,
 	OdDeployment,
 	OdDesignSystem,
 	OdDesignSystemImport,
@@ -23,6 +25,7 @@ import type {
 	OdMediaModels,
 	OdMediaTask,
 	OdPlugin,
+	OdPluginApplyResult,
 	OdProject,
 	OdProjectFile,
 	OdPromptTemplate,
@@ -83,8 +86,13 @@ export const getOdAgents = (signal?: AbortSignal) => list<OdAgent>("agents", "ag
 // ── projects ────────────────────────────────────────────────────────────────
 export const getOdProjects = (signal?: AbortSignal) => list<OdProject>("projects", "projects", { signal });
 export const getOdProject = (id: string, signal?: AbortSignal) => item<OdProject>("project", "project", { id, signal });
-export const createOdProject = (body: { name: string; skillId?: string; designSystemId?: string }) =>
-	item<OdProject>("createProject", "project", { body });
+export const createOdProject = (body: {
+	name: string;
+	skillId?: string;
+	designSystemId?: string;
+	/** Pin an installed plugin; the daemon persists an applied-plugin snapshot for the new project. */
+	pluginId?: string;
+}) => item<OdProject>("createProject", "project", { body });
 export const deleteOdProject = (id: string) => call<unknown>("deleteProject", { id });
 export const duplicateOdProject = (id: string, name?: string) =>
 	item<OdProject>("duplicateProject", "project", { id, body: name ? { name } : {} });
@@ -122,9 +130,14 @@ export const getOdExportManifest = (id: string, signal?: AbortSignal) =>
 /**
  * Run an export and hand the file to the browser as a download. The proxy
  * streams the daemon's body through with its content type and disposition.
+ * `fileName` is optional: every format but MP4 renders the named file, and MP4
+ * delivers an already-rendered video the daemon finds in the export manifest —
+ * naming a non-`.mp4` file there only makes the daemon refuse.
  */
-export async function downloadOdExport(id: string, format: OdExportFormat, fileName: string): Promise<string> {
-	const res = await odClient.request("exportProject", { id, body: { format, fileName } });
+export async function downloadOdExport(id: string, format: OdExportFormat, fileName?: string): Promise<string> {
+	const named = format === "mp4" && !/\.mp4$/i.test(fileName ?? "") ? undefined : fileName;
+	const body = named === undefined ? { format } : { format, fileName: named };
+	const res = await odClient.request("exportProject", { id, body });
 	const name = filenameFromDisposition(res.headers.get("Content-Disposition")) ?? `${id}.${exportExtension(format)}`;
 	const blob = await res.blob();
 	const href = URL.createObjectURL(blob);
@@ -143,28 +156,42 @@ export function exportExtension(format: OdExportFormat): string {
 	return format === "image" ? "png" : format;
 }
 
-/** `attachment; filename="x.pdf"` / `filename*=UTF-8''x.pdf` → `x.pdf`. */
+/** `attachment; filename="x.pdf"` / `filename*=UTF-8'en'x.pdf` → `x.pdf`. */
 export function filenameFromDisposition(header: string | null): string | null {
 	if (!header) return null;
-	const star = /filename\*\s*=\s*(?:UTF-8'')?([^;]+)/i.exec(header);
+	let name: string | null = null;
+	const star = /filename\*\s*=\s*([^;]+)/i.exec(header);
 	if (star) {
+		// RFC 5987 `charset'language'value`; a bare value is tolerated too.
+		const raw = star[1].trim().replace(/^"|"$/g, "");
+		const parts = raw.split("'");
 		try {
-			return decodeURIComponent(star[1].trim().replace(/^"|"$/g, ""));
+			name = decodeURIComponent(parts.length >= 3 ? parts.slice(2).join("'") : raw);
 		} catch {
 			// Malformed percent-encoding: fall back to the plain parameter.
 		}
 	}
-	const plain = /filename\s*=\s*("([^"]*)"|[^;]+)/i.exec(header);
-	if (!plain) return null;
-	const value = (plain[2] ?? plain[1]).trim();
+	if (name === null) {
+		const plain = /filename\s*=\s*("([^"]*)"|[^;]+)/i.exec(header);
+		if (!plain) return null;
+		name = (plain[2] ?? plain[1]).trim();
+	}
 	// Never let a daemon-provided name smuggle a path.
-	return value.split(/[\\/]/).pop() || null;
+	return name.split(/[\\/]/).pop() || null;
 }
 
-export const odDeployPreflight = (id: string, fileName: string) =>
-	call<unknown>("deployPreflight", { id, body: { fileName } });
-export const odDeploy = (id: string, body: { fileName: string; target?: "preview" | "production" }) =>
-	call<OdDeployment>("deploy", { id, body });
+/**
+ * The provider decides which deploy targets exist: the daemon rejects an
+ * explicit `target=production` for Vercel (it only deploys previews) and
+ * accepts it for Cloudflare Pages, so both calls carry the same provider the
+ * UI chose.
+ */
+export const odDeployPreflight = (id: string, fileName: string, providerId?: OdDeployProviderId) =>
+	call<unknown>("deployPreflight", { id, body: providerId === undefined ? { fileName } : { fileName, providerId } });
+export const odDeploy = (
+	id: string,
+	body: { fileName: string; target?: "preview" | "production"; providerId?: OdDeployProviderId },
+) => call<OdDeployment>("deploy", { id, body });
 export const getOdDeployments = (id: string, signal?: AbortSignal) =>
 	list<OdDeployment>("deployments", "deployments", { id, signal });
 
@@ -226,10 +253,16 @@ export async function installOdPlugin(source: string, onProgress?: (message: str
 		if (ev.event === "success") result = data;
 		else if (message) onProgress?.(message);
 	}
+	// A stream that ends without `success` or `error` never finished installing.
+	if (result === null) throw new Error("Plugin install stream ended before completion");
 	return result;
 }
-export const applyOdPlugin = (id: string, body: { projectId?: string } = {}) =>
-	call<unknown>("applyPlugin", { id, body });
+/**
+ * Render a plugin's brief and project patch. Applying persists nothing: the
+ * daemon writes the applied-plugin snapshot when a project pins `pluginId` or a
+ * run resolves it (see {@link createOdProject} and {@link startOdRun}).
+ */
+export const applyOdPlugin = (id: string) => call<OdPluginApplyResult>("applyPlugin", { id, body: {} });
 export const uninstallOdPlugin = (id: string) => call<unknown>("uninstallPlugin", { id });
 
 export const getOdTemplates = (signal?: AbortSignal) => list<OdTemplate>("templates", "templates", { signal });
@@ -239,8 +272,9 @@ export const getOdPromptTemplates = (signal?: AbortSignal) =>
 	list<OdPromptTemplate>("promptTemplates", "promptTemplates", { signal });
 
 // ── brands, live artifacts, media, routines ─────────────────────────────────
-export const getOdBrands = (signal?: AbortSignal) => list<OdBrand>("brands", "brands", { signal });
-export const getOdBrand = (id: string, signal?: AbortSignal) => item<OdBrand>("brand", "brand", { id, signal });
+export const getOdBrands = (signal?: AbortSignal) => list<OdBrandSummary>("brands", "brands", { signal });
+/** The daemon answers `{ meta, brand, guide }`; status and the guide live outside `brand`. */
+export const getOdBrand = (id: string, signal?: AbortSignal) => call<OdBrandDetail>("brand", { id, signal });
 export const extractOdBrand = (body: { url: string; name: string }) => call<unknown>("extractBrand", { body });
 
 /** Live artifacts are scoped to a project on the daemon. */

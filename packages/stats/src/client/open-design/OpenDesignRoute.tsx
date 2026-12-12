@@ -3,7 +3,7 @@ import { isDialogOpen, isTypingTarget } from "../app/keys";
 import { useQuery } from "../data/query";
 import { Badge, Dot, PageHeader } from "../ui";
 import { getOdStatus } from "./api";
-import { canWriteOpenDesign } from "./client";
+import { canWriteOpenDesign, onOdSessionChange } from "./client";
 import { useOdGeneration } from "./invalidate";
 import { buildOdPath, OD_TABS, type OdLocation, type OdTab, parseOdPath } from "./model";
 import type { OdViewProps } from "./shared";
@@ -45,9 +45,12 @@ export function OpenDesignRoute({ active, path, onPathChange }: OpenDesignRouteP
 	});
 	const [writable, setWritable] = useState<boolean | null>(null);
 	useEffect(() => {
-		if (!active || writable !== null) return;
+		if (!active) return;
 		void canWriteOpenDesign().then(setWritable);
-	}, [active, writable]);
+		// Every write reports whether it could get a token, so the read-only
+		// notice follows a dashboard that came back (or went away) while open.
+		return onOdSessionChange(setWritable);
+	}, [active]);
 	const navigate = useCallback((next: OdLocation) => onPathChange(buildOdPath(next)), [onPathChange]);
 	const selectTab = useCallback((tab: OdTab) => navigate({ tab, id: null }), [navigate]);
 

@@ -63,3 +63,8 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
+
+/* Deploy card: provider picker beside the target toggle. */
+.od-deploy-provider {
+	max-width: 170px;
+}

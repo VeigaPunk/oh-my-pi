@@ -1,18 +1,28 @@
 import { describe, expect, it } from "bun:test";
-import { filenameFromDisposition, getOdCloudMediaModels, unwrapItem, unwrapList } from "../src/client/open-design/api";
 import {
+	filenameFromDisposition,
+	getOdBrand,
+	getOdCloudMediaModels,
+	installOdPlugin,
+	unwrapItem,
+	unwrapList,
+} from "../src/client/open-design/api";
+import {
+	appendRunLog,
 	buildMediaGenerationBody,
 	buildOdPath,
 	describeRunEvent,
 	exportFormatAvailability,
+	formatRoutineSchedule,
 	isPlaceholderMediaFile,
+	MAX_RUN_LOG_LINES,
 	mediaModelChoices,
 	mediaTaskRows,
-	mergeRunLines,
 	parseMediaReferencePaths,
 	parseOdPath,
 	pickEntryFile,
 	PREVIEW_SCOPE_REFRESH_WINDOW_MS,
+	type RunLogEntry,
 	safeCssColor,
 	shouldRefreshPreviewScope,
 	statusTone,
@@ -62,6 +72,72 @@ describe("filenameFromDisposition", () => {
 		expect(filenameFromDisposition(`attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf`)).toBe("résumé.pdf");
 		expect(filenameFromDisposition(`attachment; filename="../../etc/passwd"`)).toBe("passwd");
 		expect(filenameFromDisposition(null)).toBeNull();
+	});
+
+	it("strips the RFC 5987 `charset'language'` prefix", () => {
+		expect(filenameFromDisposition(`attachment; filename*=UTF-8'en'deck.pdf`)).toBe("deck.pdf");
+		expect(filenameFromDisposition(`attachment; filename*=utf-8'da'r%C3%A9sum%C3%A9.pdf`)).toBe("résumé.pdf");
+		expect(filenameFromDisposition(`attachment; filename*=UTF-8'en'../../etc/passwd`)).toBe("passwd");
+		// A malformed escape falls back to the plain parameter instead of throwing.
+		expect(filenameFromDisposition(`attachment; filename*=UTF-8'en'%E0%A4%A.pdf; filename="deck.pdf"`)).toBe(
+			"deck.pdf",
+		);
+	});
+});
+
+describe("brand detail", () => {
+	it("returns the daemon's whole `{ meta, brand, guide }` body", async () => {
+		// Unwrapping `brand` alone drops the status, the provenance and the guide.
+		const body = {
+			meta: { id: "b1", status: "ready", sourceUrl: "https://example.com", createdAt: 1 },
+			brand: { name: "Example", colors: { primary: "#ff5701" } },
+			guide: "# Voice\nPlain.",
+		};
+		const original = globalThis.fetch;
+		globalThis.fetch = (async (input: string | URL | Request) => {
+			const url = input instanceof Request ? input.url : String(input);
+			if (url === "/api/open-design/session") return Response.json({ token: "t" });
+			return Response.json(body);
+		}) as typeof fetch;
+		try {
+			expect(await getOdBrand("b1")).toEqual(body);
+		} finally {
+			globalThis.fetch = original;
+		}
+	});
+});
+
+describe("plugin install stream", () => {
+	const installFetch = (stream: string) => {
+		const original = globalThis.fetch;
+		globalThis.fetch = (async (input: string | URL | Request) => {
+			const url = input instanceof Request ? input.url : String(input);
+			if (url === "/api/open-design/session") return Response.json({ token: "t" });
+			return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+		}) as typeof fetch;
+		return () => {
+			globalThis.fetch = original;
+		};
+	};
+
+	it("rejects when the stream ends without a terminal event", async () => {
+		const restore = installFetch('event: progress\ndata: {"message":"cloning"}\n\n');
+		try {
+			await expect(installOdPlugin("github:o/r")).rejects.toThrow("ended before completion");
+		} finally {
+			restore();
+		}
+	});
+
+	it("resolves with the success payload", async () => {
+		const restore = installFetch(
+			'event: progress\ndata: {"message":"cloning"}\n\nevent: success\ndata: {"id":"p1"}\n\n',
+		);
+		try {
+			expect(await installOdPlugin("github:o/r")).toEqual({ id: "p1" });
+		} finally {
+			restore();
+		}
 	});
 });
 
@@ -166,6 +242,7 @@ describe("export format gating", () => {
 	const image = file("hero.png", "image/png");
 	const video = file("clip.mp4", "video/mp4");
 	const doc = file("deck.pdf", "application/pdf");
+	const page = file("index.html", "text/html");
 
 	it("disables formats the selected file cannot produce, with a reason", () => {
 		expect(exportFormatAvailability("image", image)).toEqual({ enabled: true, reason: "Export as Image" });
@@ -175,6 +252,14 @@ describe("export format gating", () => {
 		expect(exportFormatAvailability("image", video).enabled).toBe(false);
 		expect(exportFormatAvailability("pdf", doc).enabled).toBe(true);
 		expect(exportFormatAvailability("pptx", doc)).toMatchObject({ enabled: false });
+	});
+
+	it("keeps MP4 available for a non-video selection, which exports the rendered video", () => {
+		expect(exportFormatAvailability("mp4", page)).toEqual({
+			enabled: true,
+			reason: "Export the project's rendered .mp4",
+		});
+		expect(exportFormatAvailability("mp4", video).reason).toBe("Export clip.mp4 as MP4");
 	});
 
 	it("keeps ZIP available for any file and explains a missing selection", () => {
@@ -308,8 +393,9 @@ describe("project files", () => {
 });
 
 describe("run event log", () => {
+	const agent = (payload: object) => ({ event: "agent", data: JSON.stringify(payload) });
+
 	it("merges consecutive text deltas, drops tool input noise, keeps tool and error lines apart", () => {
-		const agent = (payload: object) => ({ event: "agent", data: JSON.stringify(payload) });
 		const lines = [
 			agent({ type: "text_delta", delta: "Hel" }),
 			agent({ type: "tool_input_delta", id: "t", name: "write_file", delta: "{" }),
@@ -320,11 +406,53 @@ describe("run event log", () => {
 		]
 			.map(describeRunEvent)
 			.filter(line => line !== null);
-		expect(mergeRunLines(lines)).toEqual([
+		let log: RunLogEntry[] = [];
+		for (const [index, line] of lines.entries()) log = appendRunLog(log, line, index);
+		expect(log.map(entry => entry.line)).toEqual([
 			{ kind: "text", text: "Hello" },
 			{ kind: "tool", text: "write_file" },
 			{ kind: "error", text: "quota" },
 			{ kind: "end", text: "run failed" },
 		]);
+	});
+
+	it("caps rendered lines, so an answer longer than the cap keeps its opening", () => {
+		let log: RunLogEntry[] = [{ key: 0, line: { kind: "status", text: "started" } }];
+		// One answer streamed as more deltas than the cap: as raw events the first
+		// deltas would be dropped and the log would start mid-sentence.
+		for (let index = 0; index < MAX_RUN_LOG_LINES + 10; index++) {
+			log = appendRunLog(log, { kind: "text", text: index === 0 ? "Opening sentence. " : "more " }, index + 1);
+		}
+		expect(log).toHaveLength(2);
+		expect(log[1]?.key).toBe(1);
+		expect(log[1]?.line.text.startsWith("Opening sentence. ")).toBe(true);
+	});
+
+	it("drops whole lines from the front when the cap overflows", () => {
+		let log: RunLogEntry[] = [];
+		for (let index = 0; index < MAX_RUN_LOG_LINES + 1; index++) {
+			log = appendRunLog(log, { kind: "status", text: `line ${index}` }, index);
+		}
+		expect(log).toHaveLength(MAX_RUN_LOG_LINES);
+		expect(log[0]).toEqual({ key: 1, line: { kind: "status", text: "line 1" } });
+	});
+});
+
+describe("routine schedule", () => {
+	it("formats every schedule kind the daemon sends", () => {
+		expect(formatRoutineSchedule({ kind: "daily", time: "09:00", timezone: "UTC" })).toBe("daily at 09:00 UTC");
+		expect(formatRoutineSchedule({ kind: "hourly", minute: 5 })).toBe("hourly at :05");
+		expect(formatRoutineSchedule({ kind: "weekdays", time: "08:30", timezone: "Europe/Berlin" })).toBe(
+			"weekdays at 08:30 Europe/Berlin",
+		);
+		expect(formatRoutineSchedule({ kind: "weekly", time: "10:00", timezone: "UTC", weekday: 1 })).toBe(
+			"weekly on Monday at 10:00 UTC",
+		);
+	});
+
+	it("keeps an unknown shape readable and answers for a missing schedule", () => {
+		expect(formatRoutineSchedule({ kind: "cron", expr: "* * * * *" })).toBe('{"kind":"cron","expr":"* * * * *"}');
+		expect(formatRoutineSchedule("manual")).toBe("manual");
+		expect(formatRoutineSchedule(null)).toBe("—");
 	});
 });

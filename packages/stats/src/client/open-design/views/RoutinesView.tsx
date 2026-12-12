@@ -4,7 +4,7 @@ import { useQuery } from "../../data/query";
 import { Badge, Card, type Column, EmptyState, LabelCell, QueryView, Table, TableSkeleton } from "../../ui";
 import { getOdRoutines, runOdRoutine } from "../api";
 import { useOdGeneration } from "../invalidate";
-import { toMillis } from "../model";
+import { formatRoutineSchedule, toMillis } from "../model";
 import { ActionStatus, type OdViewProps, useAction } from "../shared";
 import type { OdRoutine } from "../types";
 import "./plugins.css";
@@ -46,13 +46,7 @@ export function RoutinesView({ active }: OdViewProps) {
 			key: "schedule",
 			header: "Schedule",
 			render: routine => {
-				const { schedule } = routine;
-				const text =
-					schedule === null || schedule === undefined
-						? "—"
-						: typeof schedule === "string"
-							? schedule
-							: (JSON.stringify(schedule) ?? "—");
+				const text = formatRoutineSchedule(routine.schedule);
 				return (
 					<span className="mono truncate od-routine-schedule" title={text}>
 						{text}
@@ -71,7 +65,8 @@ export function RoutinesView({ active }: OdViewProps) {
 			key: "lastRun",
 			header: "Last run",
 			render: routine => {
-				const lastRun = toMillis(routine.lastRunAt);
+				// The daemon answers `lastRun: { startedAt, … }`; there is no `lastRunAt`.
+				const lastRun = toMillis(routine.lastRun?.startedAt);
 				return lastRun === null ? <span className="dim">Never</span> : formatRelativeTime(lastRun);
 			},
 		},

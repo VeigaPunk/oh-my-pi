@@ -1,16 +1,23 @@
 import { toError } from "@oh-my-pi/pi-utils/type-guards";
 import { ArrowLeft, RotateCw, Square, Wrench } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cancelOdRun, getOdRun, streamOdRunEvents } from "../api";
 import { formatTimestamp } from "../../data/formatters";
 import { useQuery } from "../../data/query";
 import { useOdGeneration } from "../invalidate";
-import { describeRunEvent, isTerminalRun, mergeRunLines, type RunEventLine, runStatusTone, toMillis } from "../model";
+import {
+	appendRunLog,
+	describeRunEvent,
+	isTerminalRun,
+	type RunEventLine,
+	type RunLogEntry,
+	runStatusTone,
+	toMillis,
+} from "../model";
 import { ActionStatus, useAction } from "../shared";
 import { Badge, Card, Dot, ErrorState, JsonBlock, KeyValues, QueryView, TableSkeleton } from "../../ui";
 
 const RUN_POLL_MS = 3_000;
-const MAX_LOG_LINES = 2_000;
 const STICK_THRESHOLD_PX = 32;
 
 export interface RunLiveProps {
@@ -18,26 +25,6 @@ export interface RunLiveProps {
 	active: boolean;
 	onBack: () => void;
 	onOpenProject: (projectId: string) => void;
-}
-
-function appendRunLine(lines: RunEventLine[], line: RunEventLine): RunEventLine[] {
-	if (lines.length < MAX_LOG_LINES) return [...lines, line];
-	return [...lines.slice(lines.length - MAX_LOG_LINES + 1), line];
-}
-
-/** Keys for merged log lines: the source index where each merged paragraph starts. */
-function mergedLineKeys(lines: readonly RunEventLine[]): number[] {
-	const keys: number[] = [];
-	let index = 0;
-	while (index < lines.length) {
-		keys.push(index);
-		const kind = lines[index].kind;
-		if (kind === "text" || kind === "thinking") {
-			while (index + 1 < lines.length && lines[index + 1].kind === kind) index++;
-		}
-		index++;
-	}
-	return keys;
 }
 
 function runTimestamp(value: number | null | undefined): string {
@@ -80,7 +67,7 @@ export function RunLive({ runId, active, onBack, onOpenProject }: RunLiveProps) 
 		setPollTerminal(terminal);
 	}, [terminal]);
 
-	const [lines, setLines] = useState<RunEventLine[]>([]);
+	const [log, setLog] = useState<RunLogEntry[]>([]);
 	const [streaming, setStreaming] = useState(false);
 	const [streamError, setStreamError] = useState<Error | null>(null);
 	const [reconnectKey, setReconnectKey] = useState(0);
@@ -88,25 +75,48 @@ export function RunLive({ runId, active, onBack, onOpenProject }: RunLiveProps) 
 
 	const logRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const nextKey = useRef(0);
+	const terminalRef = useRef(terminal);
+	terminalRef.current = terminal;
+	/**
+	 * A finished run has nothing left to reconnect to, so an error from the
+	 * stream (or from replaying one) must not outlive it: clear the banner and
+	 * replay the finished log once, since the daemon serves it from the start.
+	 */
+	const replayed = useRef(false);
+	useEffect(() => {
+		if (!terminal || streamError === null) return;
+		setStreamError(null);
+		if (replayed.current) return;
+		replayed.current = true;
+		setReconnectKey(key => key + 1);
+	}, [terminal, streamError]);
 
-	// The daemon replays a run's events from the start (`after=0`), so finished
-	// runs show their full log too; each (re)connect starts from an empty log.
+	// The daemon replays a run's events from the start (`after=0`), so a
+	// (re)connect replaces the log as soon as its first event arrives. Until
+	// then the previous log stays: a reconnect that fails again must not leave
+	// an empty panel where the captured output was.
 	useEffect(() => {
 		if (!active) return;
 		const controller = new AbortController();
 		let cancelled = false;
-		setLines([]);
+		let replaying = true;
 		setStreaming(true);
 		setStreamError(null);
 		void (async () => {
 			try {
 				for await (const event of streamOdRunEvents(runId, controller.signal)) {
+					if (cancelled) break;
 					const line = describeRunEvent(event);
-					if (line) setLines(previous => appendRunLine(previous, line));
+					const fresh = replaying;
+					replaying = false;
+					const key = nextKey.current++;
+					if (line) setLog(previous => appendRunLog(fresh ? [] : previous, line, key));
+					else if (fresh) setLog([]);
 					if (line?.kind === "end") break;
 				}
 			} catch (error) {
-				if (!cancelled && !controller.signal.aborted) setStreamError(toError(error));
+				if (!cancelled && !controller.signal.aborted && !terminalRef.current) setStreamError(toError(error));
 			} finally {
 				if (!cancelled) setStreaming(false);
 			}
@@ -119,15 +129,9 @@ export function RunLive({ runId, active, onBack, onOpenProject }: RunLiveProps) 
 	}, [active, runId, reconnectKey]);
 
 	useEffect(() => {
-		const log = logRef.current;
-		if (log && stickToBottom.current) log.scrollTop = log.scrollHeight;
-	}, [lines]);
-
-	const logLines = useMemo(() => {
-		const merged = mergeRunLines(lines);
-		const keys = mergedLineKeys(lines);
-		return merged.map((line, index) => ({ key: keys[index] ?? index, line }));
-	}, [lines]);
+		const element = logRef.current;
+		if (element && stickToBottom.current) element.scrollTop = element.scrollHeight;
+	}, [log]);
 
 	const handleLogScroll = () => {
 		const log = logRef.current;
@@ -260,26 +264,24 @@ export function RunLive({ runId, active, onBack, onOpenProject }: RunLiveProps) 
 								{streamError && (
 									<div className="od-run-stream-error">
 										<ErrorState error={streamError} />
-										{!terminalRun && (
-											<button
-												type="button"
-												className="btn"
-												data-size="sm"
-												data-variant="ghost"
-												onClick={() => setReconnectKey(key => key + 1)}
-											>
-												<RotateCw size={13} aria-hidden="true" /> Reconnect
-											</button>
-										)}
+										<button
+											type="button"
+											className="btn"
+											data-size="sm"
+											data-variant="ghost"
+											onClick={() => setReconnectKey(key => key + 1)}
+										>
+											<RotateCw size={13} aria-hidden="true" /> Reconnect
+										</button>
 									</div>
 								)}
 								<div ref={logRef} className="od-run-log mono" onScroll={handleLogScroll}>
-									{logLines.length === 0 ? (
+									{log.length === 0 ? (
 										<p className="dim od-run-line">
 											{terminalRun ? "No events captured for this run." : "Waiting for events…"}
 										</p>
 									) : (
-										logLines.map(entry => <RunLogLine key={entry.key} line={entry.line} />)
+										log.map(entry => <RunLogLine key={entry.key} line={entry.line} />)
 									)}
 								</div>
 							</Card>
