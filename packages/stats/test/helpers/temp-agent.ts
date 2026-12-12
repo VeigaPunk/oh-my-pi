@@ -18,9 +18,12 @@ import { afterEach, beforeEach } from "bun:test";
 import * as os from "node:os";
 import * as path from "node:path";
 import { closeDb } from "@oh-my-pi/omp-stats/db";
-import { getAgentDir, setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
+import { getAgentDir, isTestOnRealAgentDir, setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
 
 const XDG_KEYS = ["XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] as const;
+
+/** `TempDir` of the running test, so {@link agentConfigPathForTest} can prove the agent dir is inside it. */
+let activeIsolation: TempDir | null = null;
 
 export interface StatsTestIsolation {
 	/** Active per-test `TempDir`. Null between tests. */
@@ -35,6 +38,7 @@ export function installStatsTestIsolation(prefix: string): StatsTestIsolation {
 
 	beforeEach(() => {
 		tempDir = TempDir.createSync(prefix);
+		activeIsolation = tempDir;
 		originalConfigDir = process.env.PI_CONFIG_DIR;
 		for (const key of XDG_KEYS) {
 			originalXdg[key] = process.env[key];
@@ -60,6 +64,7 @@ export function installStatsTestIsolation(prefix: string): StatsTestIsolation {
 		setAgentDir(originalAgentDir);
 		tempDir?.removeSync();
 		tempDir = null;
+		activeIsolation = null;
 	});
 
 	return {
@@ -67,4 +72,40 @@ export function installStatsTestIsolation(prefix: string): StatsTestIsolation {
 			return tempDir;
 		},
 	};
+}
+
+/**
+ * Absolute path of `config.yml` inside the isolated per-test agent dir.
+ *
+ * A test must never derive that path from `getAgentDir()` alone: `bun test` resolves the default
+ * agent dir to the developer's real `~/.omp/agent` until {@link installStatsTestIsolation} moves it,
+ * and `Bun.write` truncates the whole file. That is how a stats test replaced the operator's routing
+ * config with two `openDesign` keys on 2026-12-12. This helper refuses that write instead of
+ * performing it; the `bunfig.toml` preload (`scripts/test-agent-config-guard.ts`) fails any run that
+ * reaches the real file another way.
+ *
+ * @throws Error when no isolation is installed, or when the process resolves the real agent dir.
+ */
+export function agentConfigPathForTest(): string {
+	const agentDir = getAgentDir();
+	if (isTestOnRealAgentDir()) {
+		throw new Error(
+			`refusing to write the operator's agent config from a test: the process still resolves the real agent dir (${agentDir}). ` +
+				"Call installStatsTestIsolation() at the top of the file before writing agent state.",
+		);
+	}
+	const isolated = activeIsolation;
+	if (!isolated) {
+		throw new Error(
+			`refusing to write the operator's agent config from a test: no per-test agent dir is installed. ` +
+				`The process resolves ${agentDir}.`,
+		);
+	}
+	const relative = path.relative(isolated.path(), agentDir);
+	if (relative === "" || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+		throw new Error(
+			`refusing to write the operator's agent config from a test: the process resolves ${agentDir}, outside the isolated dir ${isolated.path()}.`,
+		);
+	}
+	return path.join(agentDir, "config.yml");
 }

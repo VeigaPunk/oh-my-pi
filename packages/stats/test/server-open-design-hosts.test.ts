@@ -8,11 +8,11 @@ import { CommandController } from "../../coding-agent/src/modes/controllers/comm
 import { Settings } from "../../coding-agent/src/config/settings";
 import type { SlashCommandRuntime } from "../../coding-agent/src/slash-commands/types";
 import { runStatsCommand } from "../../coding-agent/src/cli/stats-cli";
-import { getAgentDir } from "@oh-my-pi/pi-utils";
 import { resolveStandaloneOpenDesignConnection, startStandaloneStatsDashboard } from "../src/index";
 import type { StatsServerHandle } from "../src/server";
-import { installStatsTestIsolation } from "./helpers/temp-agent";
+import { agentConfigPathForTest, installStatsTestIsolation } from "./helpers/temp-agent";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 
 installStatsTestIsolation("pi-stats-open-design-hosts-");
@@ -56,18 +56,21 @@ function mockOpenSurfaces(): void {
 	spies.push(spyOn(openUtils, "openPath").mockImplementation(() => {}));
 }
 
-/** Persist operator-layer Open Design settings in the isolated agent directory. */
+/**
+ * Persist operator-layer Open Design settings in the isolated agent directory.
+ *
+ * The path comes from `agentConfigPathForTest()`, which refuses the developer's real agent dir:
+ * writing `config.yml` replaces the whole file, and on 2026-12-12 a version of this helper that
+ * wrote through `getAgentDir()` replaced the operator's routing config.
+ */
 async function writeOperatorSettings(): Promise<void> {
-	await fs.mkdir(getAgentDir(), { recursive: true });
-	await Bun.write(
-		path.join(getAgentDir(), "config.yml"),
-		`openDesign:\n  daemonUrl: ${OPERATOR_URL}\n  apiToken: ${OPERATOR_TOKEN}\n`,
-	);
+	const configPath = agentConfigPathForTest();
+	await Bun.write(configPath, `openDesign:\n  daemonUrl: ${OPERATOR_URL}\n  apiToken: ${OPERATOR_TOKEN}\n`);
 }
 
 describe("standalone omp-stats connection trust", () => {
 	it("reads launch-shell variables and drops project dotenv values", async () => {
-		const cwd = await fs.mkdtemp("/fast/scratch/opendesign/r3/omp-stats-env-");
+		const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "omp-stats-env-"));
 		try {
 			const trusted = resolveStandaloneOpenDesignConnection(
 				{ OD_DAEMON_URL: "http://127.0.0.1:7001", OD_API_TOKEN: "shell-token" },
