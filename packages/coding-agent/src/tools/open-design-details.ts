@@ -726,10 +726,15 @@ export async function openDesignDetails(
 					const id = text(task?.taskId);
 					const status = text(task?.status);
 					const nextStep = text(asRecord(task?.error)?.nextStep);
-					const fileName = text(asRecord(task?.file)?.name);
-					return id && status
-						? `${id}: ${status}${nextStep ? ` (${nextStep})` : ""}${fileName ? ` ${fileName}` : ""}`
-						: undefined;
+					const file = asRecord(task?.file);
+					const fileName = text(file?.name);
+					// A stub is not a deliverable here either: this list is the documented reconciliation path
+					// for an uncertain submission, so a row must never read as a generated file.
+					const placeholder = bool(file?.intentionalStub) === true || bool(file?.usedStubFallback) === true;
+					const fileLabel = fileName
+						? ` ${fileName}${placeholder ? " (placeholder, not a generated deliverable)" : ""}`
+						: "";
+					return id && status ? `${id}: ${status}${nextStep ? ` (${nextStep})` : ""}${fileLabel}` : undefined;
 				},
 				8,
 			);
