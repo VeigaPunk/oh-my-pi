@@ -11,6 +11,7 @@
 
 - Fixed Open Design panel work continuing after the panel closed (scopes kept being minted, runs kept streaming, a pending element pick completed into a clip), a late final status from a previous run overwriting the current run's card, a failed run cancel leaving the run uncancellable, and a preview scope that was renewed only after it had expired.
 - Fixed "Apply on next run" never applying its plugin (the run now names the plugin, which Open Design resolves into a stored snapshot), a retried clip creating a second project, clipped HTML containing omp's own overlay element, a clip screenshot taken from another tab, and `--out-dir` clearing a real directory behind a symlinked home or checkout.
+- Use `/fast` and `/ultrafast` in panel-owned chats to toggle speed, or add `on` or `off` to set it explicitly.
 
 ## [19.4.9] - 2026-12-08
 
