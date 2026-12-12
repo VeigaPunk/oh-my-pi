@@ -5,10 +5,13 @@
 ### Fixed
 
 - Fixed the Open Design page failing every change with "writes require host authorization" after `omp stats` restarted while the page stayed open; the page now renews its write token and retries the change once.
+- Fixed the Open Design project view re-minting its HTML preview link whenever stats data refreshed, which reloaded the preview; the link is now reused while valid and replaced shortly before it expires. Export formats the selected file cannot produce are disabled with the reason.
+- Fixed the Open Design project media-tasks table reading fields the daemon does not send; it now shows the task id, surface, model, progress, file (with a placeholder badge for stubs) and the failure's next step, keyed by task id.
 
 ### Added
 
 - Added an Open Design page to `omp stats` (<kbd>G</kbd> <kbd>D</kbd>) for a local Open Design workspace: daemon status and setup steps, projects with sandboxed previews (HTML pages load their stylesheets, scripts and images), exports, deploys, duplicate, critique and delete, runs with a live event stream and cancel, the design system gallery with showcases and imports, skills, plugins (install, apply, uninstall), templates, brand extraction, live artifacts, media models, detected agents, routines, and Claude Design or folder imports.
+- The Open Design Media tab now generates image, video and audio through the local daemon: Workspace Cloud and static catalogues, project-relative reference images, an explicit confirmation of provider use and possible charges before each submission, long-polled progress that can be stopped without cancelling provider work, and placeholder and synthetic-media warnings. Template details can also create a project or open the run form for it, and prompt-template clipboard failures are reported instead of ignored.
 - Added a loopback-only `/api/open-design` proxy to the stats dashboard: reads and writes to the operator's local Open Design daemon go through omp, so the browser never talks to the daemon or sees its token. Writes require the dashboard's exact origin and the `X-Omp-Stats-Action: 1` header.
 
 ## [19.5.1] - 2026-12-11

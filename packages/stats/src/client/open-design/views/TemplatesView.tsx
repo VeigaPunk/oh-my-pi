@@ -1,12 +1,12 @@
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Play, Plus } from "lucide-react";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { formatInteger, formatRelativeTime } from "../../data/formatters";
 import { type QueryResult, useQuery } from "../../data/query";
 import { Card, Drawer, EmptyState, KeyValues, QueryView, SearchInput, Segmented, TableSkeleton } from "../../ui";
-import { getOdDesignTemplates, getOdPromptTemplates, getOdTemplates, odSkillExampleUrl } from "../api";
+import { createOdProject, getOdDesignTemplates, getOdPromptTemplates, getOdTemplates, odSkillExampleUrl } from "../api";
 import { useOdGeneration } from "../invalidate";
 import { matchesQuery, toMillis } from "../model";
-import { MetaChips, type OdViewProps, SandboxFrame } from "../shared";
+import { ActionStatus, MetaChips, type OdViewProps, SandboxFrame, useAction } from "../shared";
 import type { OdPromptTemplate, OdSkill, OdTemplate } from "../types";
 import "./catalog.css";
 
@@ -146,9 +146,15 @@ export function TemplatesView({ active, id, navigate }: OdViewProps) {
 				subtitle={selection ? KIND_LABEL[selection.kind] : undefined}
 				width={640}
 			>
-				{selection?.kind === "design" && <DesignTemplateDetail query={designs} id={selection.itemId} />}
-				{selection?.kind === "prompt" && <PromptTemplateDetail query={prompts} id={selection.itemId} />}
-				{selection?.kind === "project" && <ProjectTemplateDetail query={projects} id={selection.itemId} />}
+				{selection?.kind === "design" && (
+					<DesignTemplateDetail query={designs} id={selection.itemId} navigate={navigate} />
+				)}
+				{selection?.kind === "prompt" && (
+					<PromptTemplateDetail query={prompts} id={selection.itemId} navigate={navigate} />
+				)}
+				{selection?.kind === "project" && (
+					<ProjectTemplateDetail query={projects} id={selection.itemId} navigate={navigate} />
+				)}
 			</Drawer>
 		</div>
 	);
@@ -382,7 +388,16 @@ function ProjectTemplates({ query, search, selectedId, limit, onShowMore, naviga
 	);
 }
 
-function DesignTemplateDetail({ query, id }: { query: QueryResult<OdSkill[]>; id: string }) {
+function DesignTemplateDetail({
+	query,
+	id,
+	navigate,
+}: {
+	query: QueryResult<OdSkill[]>;
+	id: string;
+	navigate: OdViewProps["navigate"];
+}) {
+	const action = useAction();
 	return (
 		<QueryView query={query} skeleton={<TableSkeleton rows={8} />}>
 			{data => {
@@ -390,8 +405,41 @@ function DesignTemplateDetail({ query, id }: { query: QueryResult<OdSkill[]>; id
 				if (!template) {
 					return <EmptyState title="Design template not found" hint={`No design template has the id “${id}”.`} />;
 				}
+				const createProject = (startRun: boolean) => {
+					if (action.pending) return;
+					void action.run(async () => {
+						const project = await createOdProject({
+							name: template.name || template.id,
+							skillId: template.id,
+						});
+						navigate(startRun ? { tab: "runs", id: `new:${project.id}` } : { tab: "projects", id: project.id });
+						return startRun ? `Created ${project.name}; open the run form to start.` : `Created ${project.name}`;
+					});
+				};
 				return (
 					<div className="stack" style={{ gap: 16 }}>
+						<div className="od-actions">
+							<button
+								type="button"
+								className="btn"
+								data-variant="primary"
+								data-size="sm"
+								disabled={action.pending}
+								onClick={() => createProject(false)}
+							>
+								<Plus size={13} /> Create project
+							</button>
+							<button
+								type="button"
+								className="btn"
+								data-size="sm"
+								disabled={action.pending}
+								onClick={() => createProject(true)}
+							>
+								<Play size={13} /> Create &amp; open run form
+							</button>
+							<ActionStatus action={action} />
+						</div>
 						<KeyValues
 							items={[
 								{ key: "id", label: "ID", value: <span className="mono">{template.id}</span> },
@@ -438,10 +486,24 @@ function DesignTemplateDetail({ query, id }: { query: QueryResult<OdSkill[]>; id
 	);
 }
 
-function PromptTemplateDetail({ query, id }: { query: QueryResult<OdPromptTemplate[]>; id: string }) {
+function PromptTemplateDetail({
+	query,
+	id,
+	navigate,
+}: {
+	query: QueryResult<OdPromptTemplate[]>;
+	id: string;
+	navigate: OdViewProps["navigate"];
+}) {
 	const [copied, setCopied] = useState(false);
+	const [copyError, setCopyError] = useState<string | null>(null);
 	const copyTimer = useRef(0);
+	const action = useAction();
 	useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+	useEffect(() => {
+		setCopied(false);
+		setCopyError(null);
+	}, [id]);
 
 	return (
 		<QueryView query={query} skeleton={<TableSkeleton rows={8} />}>
@@ -453,19 +515,72 @@ function PromptTemplateDetail({ query, id }: { query: QueryResult<OdPromptTempla
 				const image = safeImageUrl(template.previewImageUrl);
 				const source = sourceLabel(template.source);
 				const prompt = readPromptBody(template);
+				const createProject = (startRun: boolean) => {
+					if (action.pending) return;
+					void action.run(async () => {
+						const project = await createOdProject({ name: template.title || template.id });
+						navigate(startRun ? { tab: "runs", id: `new:${project.id}` } : { tab: "projects", id: project.id });
+						return startRun ? `Created ${project.name}; open the run form to start.` : `Created ${project.name}`;
+					});
+				};
 				const copy = async () => {
+					setCopied(false);
+					setCopyError(null);
+					window.clearTimeout(copyTimer.current);
 					if (prompt === null) return;
+					if (!navigator.clipboard?.writeText) {
+						setCopyError(
+							"Clipboard copy is unavailable in this browser context. Select and copy the prompt manually.",
+						);
+						return;
+					}
 					try {
 						await navigator.clipboard.writeText(prompt);
 						setCopied(true);
-						window.clearTimeout(copyTimer.current);
 						copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
-					} catch {
-						// Clipboard API unavailable (e.g. insecure context).
+					} catch (err) {
+						setCopied(false);
+						setCopyError(
+							err instanceof Error && err.message
+								? err.message
+								: "Clipboard copy failed. Select and copy the prompt manually.",
+						);
 					}
 				};
 				return (
 					<div className="stack" style={{ gap: 16 }}>
+						<div className="od-actions">
+							<button
+								type="button"
+								className="btn"
+								data-variant="primary"
+								data-size="sm"
+								disabled={action.pending}
+								onClick={() => createProject(false)}
+							>
+								<Plus size={13} /> Create project
+							</button>
+							<button
+								type="button"
+								className="btn"
+								data-size="sm"
+								disabled={action.pending}
+								onClick={() => createProject(true)}
+							>
+								<Play size={13} /> Create &amp; open run form
+							</button>
+							{(template.surface === "image" || template.surface === "video") && (
+								<button
+									type="button"
+									className="btn"
+									data-size="sm"
+									onClick={() => navigate({ tab: "media", id: null })}
+								>
+									Open in Media
+								</button>
+							)}
+							<ActionStatus action={action} />
+						</div>
 						<KeyValues
 							items={[
 								{ key: "id", label: "ID", value: <span className="mono">{template.id}</span> },
@@ -501,6 +616,11 @@ function PromptTemplateDetail({ query, id }: { query: QueryResult<OdPromptTempla
 										{copied ? "Copied" : "Copy prompt"}
 									</button>
 								</div>
+								{copyError && (
+									<span className="od-action-status tone-bad" role="alert">
+										{copyError}
+									</span>
+								)}
 								<pre className="code-block">{prompt}</pre>
 							</div>
 						)}
@@ -511,7 +631,16 @@ function PromptTemplateDetail({ query, id }: { query: QueryResult<OdPromptTempla
 	);
 }
 
-function ProjectTemplateDetail({ query, id }: { query: QueryResult<OdTemplate[]>; id: string }) {
+function ProjectTemplateDetail({
+	query,
+	id,
+	navigate,
+}: {
+	query: QueryResult<OdTemplate[]>;
+	id: string;
+	navigate: OdViewProps["navigate"];
+}) {
+	const action = useAction();
 	return (
 		<QueryView query={query} skeleton={<TableSkeleton rows={8} />}>
 			{data => {
@@ -523,8 +652,38 @@ function ProjectTemplateDetail({ query, id }: { query: QueryResult<OdTemplate[]>
 				}
 				const name = template.name ?? template.title ?? template.id;
 				const description = template.description ?? template.summary;
+				const createProject = (startRun: boolean) => {
+					if (action.pending) return;
+					void action.run(async () => {
+						const project = await createOdProject({ name });
+						navigate(startRun ? { tab: "runs", id: `new:${project.id}` } : { tab: "projects", id: project.id });
+						return startRun ? `Created ${project.name}; open the run form to start.` : `Created ${project.name}`;
+					});
+				};
 				return (
 					<div className="stack" style={{ gap: 16 }}>
+						<div className="od-actions">
+							<button
+								type="button"
+								className="btn"
+								data-variant="primary"
+								data-size="sm"
+								disabled={action.pending}
+								onClick={() => createProject(false)}
+							>
+								<Plus size={13} /> Create project
+							</button>
+							<button
+								type="button"
+								className="btn"
+								data-size="sm"
+								disabled={action.pending}
+								onClick={() => createProject(true)}
+							>
+								<Play size={13} /> Create &amp; open run form
+							</button>
+							<ActionStatus action={action} />
+						</div>
 						<KeyValues
 							items={[
 								{ key: "id", label: "ID", value: <span className="mono">{template.id}</span> },

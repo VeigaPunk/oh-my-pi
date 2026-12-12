@@ -1,0 +1,248 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { parseHTML } from "@oh-my-pi/pi-utils/dom";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { nextMediaWaitBody, runMediaWatch } from "../src/client/open-design/media-watch";
+import type { OdMediaModels, WaitMediaTaskRequest, WaitMediaTaskResponse } from "../src/client/open-design/types";
+import { MediaGenerationForm } from "../src/client/open-design/views/MediaView";
+
+type FetchInput = string | URL | Request;
+type FetchInit = RequestInit | BunFetchRequestInit;
+
+const originalGlobals = new Map<string, PropertyDescriptor | undefined>();
+let root: Root | null = null;
+
+function installGlobal(name: string, value: unknown): void {
+	originalGlobals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+	Object.defineProperty(globalThis, name, { configurable: true, value, writable: true });
+}
+
+function restoreGlobals(): void {
+	for (const [name, descriptor] of originalGlobals) {
+		if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+		else Reflect.deleteProperty(globalThis, name);
+	}
+	originalGlobals.clear();
+}
+
+afterEach(async () => {
+	const activeRoot = root;
+	if (activeRoot) {
+		await act(async () => {
+			activeRoot.unmount();
+		});
+		root = null;
+	}
+	restoreGlobals();
+});
+
+const snapshot = (over: Partial<WaitMediaTaskResponse>): WaitMediaTaskResponse => ({
+	taskId: "task-1",
+	status: "running",
+	startedAt: 1,
+	endedAt: null,
+	progress: [],
+	nextSince: 0,
+	...over,
+});
+
+describe("media task long-poll", () => {
+	it("continues from the previous nextSince cursor and stops at a terminal status", async () => {
+		const bodies: WaitMediaTaskRequest[] = [];
+		const replies = [
+			snapshot({ progress: ["queued"], nextSince: 7 }),
+			snapshot({ progress: ["rendering"], nextSince: 11 }),
+			snapshot({ status: "done", endedAt: 2, progress: ["saved"], nextSince: 14, file: null }),
+			snapshot({ status: "done", progress: ["never requested"], nextSince: 99 }),
+		];
+		const result = await runMediaWatch({
+			taskId: "task-1",
+			signal: new AbortController().signal,
+			wait: async (_taskId, body) => {
+				bodies.push(body);
+				return replies[bodies.length - 1];
+			},
+		});
+		expect(result?.status).toBe("done");
+		expect(bodies).toEqual([
+			{ since: 0, timeoutMs: 25_000 },
+			{ since: 7, timeoutMs: 25_000 },
+			{ since: 11, timeoutMs: 25_000 },
+		]);
+	});
+
+	it("propagates a failed poll without retrying it", async () => {
+		let calls = 0;
+		await expect(
+			runMediaWatch({
+				taskId: "task-1",
+				signal: new AbortController().signal,
+				wait: async () => {
+					calls++;
+					throw new Error("proxy offline");
+				},
+			}),
+		).rejects.toThrow("proxy offline");
+		expect(calls).toBe(1);
+	});
+
+	it("does not poll after the watch is stopped", async () => {
+		const controller = new AbortController();
+		controller.abort();
+		let calls = 0;
+		const result = await runMediaWatch({
+			taskId: "task-1",
+			signal: controller.signal,
+			wait: async () => {
+				calls++;
+				return snapshot({});
+			},
+		});
+		expect(result).toBeNull();
+		expect(calls).toBe(0);
+	});
+
+	it("clamps timeoutMs to the daemon ceiling and since to zero", () => {
+		expect(nextMediaWaitBody(5, 99_999)).toEqual({ since: 5, timeoutMs: 25_000 });
+		expect(nextMediaWaitBody(-3, -1)).toEqual({ since: 0, timeoutMs: 0 });
+	});
+});
+
+describe("media generation form", () => {
+	const staticCatalog: OdMediaModels = {
+		providers: [],
+		image: [{ id: "image/test-model", label: "Test image", provider: "vela", hint: "", caps: [] }],
+		video: [],
+		audio: { music: [], speech: [], sfx: [] },
+		aspects: ["16:9"],
+		videoLengthsSec: [],
+		audioDurationsSec: [],
+	};
+
+	it("keeps generation behind the confirmation gate and never auto-retries", async () => {
+		const domWindow = parseHTML('<html><body><div id="root"></div></body></html>').window;
+		// The lightweight DOM has no HTMLSelectElement; React's select updater reads `.options` directly.
+		Object.defineProperty(domWindow.HTMLElement.prototype, "options", {
+			configurable: true,
+			get(this: Element) {
+				return this.querySelectorAll("option");
+			},
+		});
+		installGlobal("window", domWindow);
+		installGlobal("document", domWindow.document);
+		installGlobal("navigator", domWindow.navigator);
+		installGlobal("Node", domWindow.Node);
+		installGlobal("Element", domWindow.Element);
+		installGlobal("HTMLElement", domWindow.HTMLElement);
+		installGlobal("SVGElement", domWindow.SVGElement);
+		installGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+		const calls: { url: string; body: Record<string, unknown> | null }[] = [];
+		const originalFetch = globalThis.fetch;
+		globalThis.fetch = (async (input: FetchInput, init?: FetchInit) => {
+			const url = input instanceof Request ? input.url : String(input);
+			const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
+			calls.push({ url, body });
+			if (url === "/api/open-design/session") return Response.json({ token: "test-token" });
+			if (url === "/api/open-design/projects/proj-1/media/generate")
+				return Response.json({ taskId: "task-1", status: "running", startedAt: 1 });
+			if (url === "/api/open-design/media/tasks/task-1/wait") {
+				if (body?.since === 0) return Response.json(snapshot({ progress: ["queued"], nextSince: 7 }));
+				return Response.json(
+					snapshot({
+						status: "done",
+						endedAt: 2,
+						progress: ["rendered"],
+						nextSince: 14,
+						file: {
+							name: "image/out.png",
+							size: 2048,
+							mime: "image/png",
+							usedStubFallback: true,
+							warnings: ["provider fallback"],
+						},
+					}),
+				);
+			}
+			return Response.json({});
+		}) as typeof fetch;
+
+		try {
+			const container = domWindow.document.getElementById("root");
+			if (!container) throw new Error("Expected test root");
+			root = createRoot(container as unknown as Element);
+			await act(async () => {
+				root?.render(
+					<MediaGenerationForm
+						projectId="proj-1"
+						projectName="Demo project"
+						staticCatalog={staticCatalog}
+						cloudCatalog={null}
+					/>,
+				);
+			});
+
+			const findButton = (text: string) => {
+				const button = Array.from(domWindow.document.querySelectorAll("button")).find(candidate =>
+					candidate.textContent?.includes(text),
+				);
+				if (!button) throw new Error(`Expected a “${text}” button`);
+				return button;
+			};
+			const isDisabled = (element: Element) => {
+				// The lightweight test DOM exposes standard button/input members as plain fields.
+				const control = element as unknown as HTMLButtonElement;
+				return control.disabled === true || element.hasAttribute("disabled");
+			};
+
+			const generate = findButton("Generate");
+			expect(isDisabled(generate)).toBe(true);
+			expect(calls).toHaveLength(0);
+
+			const confirm = domWindow.document.querySelector('input[type="checkbox"]');
+			if (!confirm) throw new Error("Expected the confirmation checkbox");
+			const confirmInput = confirm as unknown as HTMLInputElement;
+			await act(async () => {
+				confirmInput.checked = true;
+				confirm.dispatchEvent(new domWindow.Event("click", { bubbles: true, cancelable: true }));
+			});
+			expect(isDisabled(generate)).toBe(false);
+
+			const generateButton = generate as unknown as HTMLButtonElement;
+			await act(async () => {
+				generateButton.click();
+			});
+			const tick = () => {
+				const { promise, resolve } = Promise.withResolvers<void>();
+				setTimeout(resolve, 0);
+				return promise;
+			};
+			for (let i = 0; i < 8; i++) {
+				await act(async () => {
+					await tick();
+				});
+			}
+
+			const generateCalls = calls.filter(call => call.url.endsWith("/media/generate"));
+			expect(generateCalls).toHaveLength(1);
+			expect(generateCalls[0]?.body).toMatchObject({
+				confirm: true,
+				surface: "image",
+				model: "image/test-model",
+			});
+
+			const waitBodies = calls.filter(call => call.url.endsWith("/media/tasks/task-1/wait")).map(call => call.body);
+			expect(waitBodies).toEqual([
+				{ since: 0, timeoutMs: 25_000 },
+				{ since: 7, timeoutMs: 25_000 },
+			]);
+
+			const text = domWindow.document.body.textContent ?? "";
+			expect(text).toContain("Synthetic media");
+			expect(text).toContain("Placeholder output — not a deliverable.");
+			expect(text).toContain("image/out.png");
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+	});
+});
