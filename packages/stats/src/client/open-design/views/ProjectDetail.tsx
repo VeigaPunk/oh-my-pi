@@ -10,7 +10,8 @@ import {
 	Sparkles,
 	Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { toError } from "@oh-my-pi/pi-utils/type-guards";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { formatBytes, formatInteger, formatRelativeTime } from "../../data/formatters";
 import { useQuery } from "../../data/query";
 import {
@@ -31,6 +32,7 @@ import {
 	type Tone,
 } from "../../ui";
 import {
+	createOdPreviewScope,
 	critiqueOdProject,
 	deleteOdProject,
 	downloadOdExport,
@@ -43,25 +45,35 @@ import {
 	getOdProjectFiles,
 	odDeploy,
 	odDeployPreflight,
-	createOdPreviewUrl,
 	odFilePreviewUrl,
 } from "../api";
 import { useOdGeneration } from "../invalidate";
-import { isPreviewableFile, type OdLocation, pickEntryFile, runStatusTone, toMillis } from "../model";
+import {
+	exportFormatAvailability,
+	isPreviewableFile,
+	mediaTaskRows,
+	type OdLocation,
+	pickEntryFile,
+	runStatusTone,
+	shouldRefreshPreviewScope,
+	statusTone,
+	toMillis,
+} from "../model";
 import { ActionStatus, SandboxFrame, useAction } from "../shared";
 import {
 	OD_EXPORT_FORMATS,
 	type OdConversation,
 	type OdDeployment,
 	type OdExportFormat,
-	type OdMediaTask,
 	type OdProject,
 	type OdProjectFile,
+	type OpenDesignPreviewScope,
 } from "../types";
+import { OD_MEDIA_TASK_COLUMNS } from "./media-tasks";
 import "./projects.css";
 
-/** Re-mint the HTML preview scope well inside its 30-minute lifetime. */
-const PREVIEW_SCOPE_REFRESH_MS = 20 * 60_000;
+/** How often the page checks whether the held preview scope is near expiry. */
+const PREVIEW_SCOPE_CHECK_MS = 60_000;
 
 export interface ProjectDetailProps {
 	projectId: string;
@@ -91,33 +103,6 @@ const DEPLOY_TARGETS: readonly SegmentedOption<DeployTarget>[] = [
 export function relativeTime(value: number | null | undefined): string {
 	const ms = toMillis(value);
 	return ms === null ? "—" : formatRelativeTime(ms);
-}
-
-/** Badge tone for the daemon's project, deployment and media status words. */
-export function statusTone(status: string): Tone {
-	switch (status.toLowerCase()) {
-		case "ready":
-		case "live":
-		case "succeeded":
-		case "done":
-		case "completed":
-			return "ok";
-		case "failed":
-		case "error":
-			return "bad";
-		case "running":
-		case "queued":
-		case "building":
-		case "pending":
-		case "in_progress":
-			return "accent";
-		case "canceled":
-		case "cancelled":
-		case "paused":
-			return "warn";
-		default:
-			return "neutral";
-	}
 }
 
 /** `status` is either a word or `{ value, label }`; both narrow to display text. */
@@ -241,30 +226,6 @@ const CONVERSATION_COLUMNS: readonly Column<OdConversation>[] = [
 	},
 ];
 
-const MEDIA_COLUMNS: readonly Column<OdMediaTask>[] = [
-	{
-		key: "id",
-		header: "ID",
-		render: task => <span className="mono micro truncate">{task.id}</span>,
-	},
-	{
-		key: "kind",
-		header: "Kind",
-		render: task => task.kind ?? "—",
-	},
-	{
-		key: "model",
-		header: "Model",
-		render: task => task.model ?? "—",
-	},
-	{
-		key: "status",
-		header: "Status",
-		render: task =>
-			task.status ? <Badge tone={statusTone(task.status)}>{task.status}</Badge> : <span className="dim">—</span>,
-	},
-];
-
 /**
  * Project workspace: metadata, file preview, exports, deployments and the
  * conversations and media tasks that belong to one Open Design project.
@@ -324,11 +285,53 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 	}, [previewableFiles, selectedName]);
 	const htmlEntry =
 		selectedFile && /\.html?$/i.test(selectedFile.name) ? (selectedFile.path ?? selectedFile.name) : null;
-	const previewScope = useQuery(
-		["od", "preview-scope", projectId, htmlEntry],
-		({ signal }) => createOdPreviewUrl(projectId, htmlEntry ?? "", signal),
-		{ enabled: active && htmlEntry !== null, pollMs: PREVIEW_SCOPE_REFRESH_MS },
-	);
+	// Hold the minted scope and keep its iframe URL: periodic checks and live
+	// data refetches must not re-mint (and reload) a scope that is still valid.
+	const [preview, setPreview] = useState<{
+		projectId: string;
+		entry: string;
+		scope: OpenDesignPreviewScope;
+	} | null>(null);
+	const previewRef = useRef(preview);
+	previewRef.current = preview;
+	const [previewError, setPreviewError] = useState<Error | null>(null);
+	const [previewRetry, setPreviewRetry] = useState(0);
+
+	useEffect(() => {
+		if (!active || htmlEntry === null) return;
+		let cancelled = false;
+		let minting = false;
+		const mint = () => {
+			if (cancelled || minting) return;
+			const held = previewRef.current;
+			if (held && held.projectId === projectId && held.entry === htmlEntry && !shouldRefreshPreviewScope(held.scope))
+				return;
+			minting = true;
+			createOdPreviewScope(projectId, htmlEntry)
+				.then(scope => {
+					if (cancelled) return;
+					setPreview({ projectId, entry: htmlEntry, scope });
+					setPreviewError(null);
+				})
+				.catch((error: unknown) => {
+					if (!cancelled) setPreviewError(toError(error));
+				})
+				.finally(() => {
+					minting = false;
+				});
+		};
+		mint();
+		const timer = window.setInterval(mint, PREVIEW_SCOPE_CHECK_MS);
+		return () => {
+			cancelled = true;
+			window.clearInterval(timer);
+		};
+	}, [active, projectId, htmlEntry, previewRetry]);
+
+	const previewUrl =
+		preview && preview.projectId === projectId && preview.entry === htmlEntry && preview.scope.expiresAt > Date.now()
+			? preview.scope.url
+			: null;
 	const projectName = project.data?.name ?? projectId;
 	const status = project.data ? projectStatus(project.data) : null;
 
@@ -536,10 +539,16 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 								title={`Preview of ${selectedFile.name}`}
 								height={560}
 							/>
-						) : previewScope.data !== null && !previewScope.stale ? (
-							<SandboxFrame src={previewScope.data} title={`Preview of ${selectedFile.name}`} height={560} />
-						) : previewScope.error ? (
-							<ErrorState error={previewScope.error} onRetry={previewScope.refetch} />
+						) : previewUrl !== null ? (
+							<SandboxFrame src={previewUrl} title={`Preview of ${selectedFile.name}`} height={560} />
+						) : previewError ? (
+							<ErrorState
+								error={previewError}
+								onRetry={() => {
+									setPreviewError(null);
+									setPreviewRetry(retry => retry + 1);
+								}}
+							/>
 						) : (
 							<Skeleton height={560} />
 						)
@@ -589,20 +598,23 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 			>
 				<div className="stack" style={{ gap: 12 }}>
 					<div className="od-actions">
-						{OD_EXPORT_FORMATS.map(format => (
-							<button
-								key={format}
-								type="button"
-								className="btn"
-								data-size="sm"
-								data-variant="ghost"
-								disabled={!selectedFile || exportAction.pending}
-								onClick={() => runExport(format)}
-								title={selectedFile ? `Export as ${EXPORT_LABELS[format]}` : "Pick a file to export"}
-							>
-								<Download size={13} /> {EXPORT_LABELS[format]}
-							</button>
-						))}
+						{OD_EXPORT_FORMATS.map(format => {
+							const availability = exportFormatAvailability(format, selectedFile);
+							return (
+								<button
+									key={format}
+									type="button"
+									className="btn"
+									data-size="sm"
+									data-variant="ghost"
+									disabled={!availability.enabled || exportAction.pending}
+									onClick={() => runExport(format)}
+									title={availability.reason}
+								>
+									<Download size={13} /> {EXPORT_LABELS[format]}
+								</button>
+							);
+						})}
 						<button
 							type="button"
 							className="btn"
@@ -718,16 +730,43 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 				</QueryView>
 			</Card>
 
-			<Card index={7} title="Media tasks" flush>
+			<Card
+				index={7}
+				title="Media tasks"
+				description="Image, video and audio tasks for this project."
+				actions={
+					<button
+						type="button"
+						className="btn"
+						data-size="sm"
+						data-variant="ghost"
+						onClick={() => onNavigate({ tab: "media", id: projectId })}
+					>
+						<ExternalLink size={13} /> Generate media
+					</button>
+				}
+				flush
+			>
 				<QueryView
 					query={mediaTasks}
 					skeleton={<TableSkeleton rows={3} />}
 					isEmpty={data => data.length === 0}
 					empty={
-						<EmptyState title="No media tasks" hint="Image, video and audio tasks for this project show here." />
+						<EmptyState
+							title="No media tasks"
+							hint="Generate an image, video or audio file from the Media tab to see it here."
+						/>
 					}
 				>
-					{data => <Table columns={MEDIA_COLUMNS} rows={data} rowKey={task => task.id} limit={50} dense />}
+					{data => (
+						<Table
+							columns={OD_MEDIA_TASK_COLUMNS}
+							rows={mediaTaskRows(data)}
+							rowKey={row => row.key}
+							limit={50}
+							dense
+						/>
+					)}
 				</QueryView>
 			</Card>
 

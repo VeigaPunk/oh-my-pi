@@ -22,14 +22,15 @@
 - `openDesign.enabled` defaults to `false`. The tool is created only when the operator enables it; the flag is read from the operator's layers only (`grantAuthority()`), so a project settings file cannot turn it on.
 - `openDesign.daemonUrl` points at the daemon; empty means `OD_DAEMON_URL`, then `http://127.0.0.1:7456`. No parameter overrides the URL or supplies a token.
 - Approval tiers: GET actions are **read**; state-changing POST/DELETE actions and the local export write are **write**; `startRun`, `installPlugin`, `applyPlugin`, `runRoutine`, `deploy`, `critique`, `refreshLiveArtifact`, `extractBrand`, `importFolder`, and `importDesignSystem` with `source: "local"` are **exec** (they start or apply work, publish, re-run connector data, make the daemon fetch a URL, or read a host directory).
+- `generate_media` is **exec** and requires explicit `body.confirm: true` for each submission. The configured provider may charge for it. `wait_media_task` is **read** in the agent; both browser POSTs still require host write authorization.
 - `exportProject` writes exactly one local file, never overwrites, and applies `tools.restrictedFolders`. `waitRun` polls instead of holding a stream.
 
 ## Inputs
 
 | Field       | Type                      | Required | Description                                                                                                                |
 | ----------- | ------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `action`    | action name               | Yes      | One of the proxy actions (`status`, `projects`, `createProject`, …) plus `waitRun`. See **Actions**.                       |
-| `id`        | `string`                  | Per call | Project, run, design-system, skill, plugin, brand, live-artifact, or routine id. Required whenever the route has an `:id`. |
+| `action`    | action name               | Yes      | See **Actions**. The two media POSTs use `generate_media` and `wait_media_task` in the agent.                             |
+| `id`        | `string`                  | Per call | Project, media task, run, design-system, skill, plugin, brand, live-artifact, or routine id. Required for `:id`.          |
 | `name`      | `string`                  | Per call | Project-relative file name, used by `filePreview`.                                                                         |
 | `query`     | `Record<string, string>`  | Per call | Query-string parameters. Live artifacts require `{ projectId }`.                                                           |
 | `body`      | `Record<string, unknown>` | Per call | JSON body for POST actions, in the daemon's own shape (for example `{ name }`, `{ format, fileName }`, `{ source }`).      |
@@ -42,6 +43,7 @@
 - **Status and catalog**: `status`, `agents`, `designSystems`, `designSystem`, `designSystemPreview`, `designSystemShowcase`, `skills`, `skill`, `skillExample`, `plugins`, `plugin`, `templates`, `designTemplates`, `promptTemplates`, `brands`, `brand`, `mediaModels`, `routines`, `conformance`.
 - **Projects and files**: `projects`, `createProject`, `project`, `deleteProject`, `files`, `filePreview`, `conversations`, `previewUrl`, `duplicateProject`, `mediaTasks`, `refreshLiveArtifact`, `liveArtifacts`, `liveArtifactPreview`.
 - **Runs**: `runs`, `startRun`, `run`, `cancelRun`, `waitRun` (polls `run` until a terminal status or the deadline; the raw `runEvents` stream is not exposed to the model).
+- **Media**: `generate_media` (project `id`, `body: { confirm: true, surface, model, prompt?, output? }`) and `wait_media_task` (task `id`, optional `body: { since, timeoutMs }`). See [media generation](../open-design.md#media-generation) for reference paths, model options, and the provider approval rule.
 - **Export and deploy**: `exportManifest`, `exportProject` (`html` | `pdf` | `pptx` | `image` | `zip` | `mp4`), `deployPreflight`, `deploy`, `deployments`. `html`/`zip` work on any daemon, `mp4` delivers an existing rendered video, and `pdf`/`pptx`/`image` need the daemon's desktop runtime (they answer `501` on a headless daemon).
 - **Mutating catalog operations**: `importDesignSystem` (`{ source: "github" | "local" | "shadcn", … }`), `installPlugin`, `applyPlugin`, `uninstallPlugin`, `extractBrand`, `runRoutine`.
 - **Import, critique, clip**: `importClaudeDesign`, `importFolder`, `critique`, `clip`.
@@ -49,11 +51,17 @@
 ## Results
 
 Every result carries `details: OpenDesignToolDetails`, a tagged union by `kind`: `status`, `project`,
-`projectList`, `run`, `artifact`, `export`, `designSystem`, `designSystemList`, `skillList`, `pluginList`,
+`projectList`, `run`, `mediaTask`, `artifact`, `export`, `designSystem`, `designSystemList`, `skillList`, `pluginList`,
 `deploy`, `error`. Details hold ids, counts, a `previewUrl` relative to `/api/open-design`, and a ≤64 KiB
 `thumbnailDataUrl` when a raster preview could be produced, so transcripts and the HTML export viewer
 render without daemon access. Model-visible text stays a short summary: binary bodies, full HTML, and
 base64 never enter the transcript.
+
+`mediaTask` contains a `task` receipt or a wait snapshot. Acceptance is not completion. While queued or
+running, call `wait_media_task` again with `body.since` set to `task.nextSince`. Each wait lasts at most
+25 seconds; stopping it does not cancel the provider task. A done snapshot can include the actual project
+`task.file`. Failed or interrupted tasks retain `task.error.nextStep` and set `isError`; transport errors
+use `kind: "error"`. Never retry generation automatically.
 
 ## Notes
 

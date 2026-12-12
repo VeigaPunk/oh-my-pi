@@ -1,0 +1,116 @@
+/* ==========================================================================
+   Media tab — catalogue, generation form, watched task and task tables.
+   Tokens only.
+   ========================================================================== */
+
+.od-media-project-link {
+	align-self: end;
+}
+
+.od-media-confirm,
+.od-media-check {
+	display: inline-flex;
+	align-items: flex-start;
+	gap: 7px;
+	font-size: 12px;
+	line-height: 1.45;
+	color: var(--ink-2);
+	cursor: pointer;
+}
+
+.od-media-confirm input,
+.od-media-check input {
+	margin: 2px 0 0;
+	flex: none;
+}
+
+.od-media-confirm strong {
+	color: var(--ink-1);
+	font-weight: 550;
+}
+
+.od-media-watch {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	margin-top: 4px;
+	padding: 10px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-control);
+	background: var(--raised);
+}
+
+.od-media-progress {
+	margin: 0;
+	max-height: 160px;
+	overflow: auto;
+	padding: 8px 10px;
+	border: 1px solid var(--line-1);
+	border-radius: var(--r-chip);
+	background: var(--card);
+	color: var(--ink-2);
+	font-size: 11.5px;
+	line-height: 1.5;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.od-media-result {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.od-media-note {
+	margin: 0;
+	padding: 8px 10px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-chip);
+	background: var(--card);
+	color: var(--ink-2);
+	font-size: 12px;
+	line-height: 1.5;
+}
+
+.od-media-file {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 3px 12px;
+	margin: 0;
+	font-size: 12px;
+}
+
+.od-media-file dt {
+	color: var(--ink-3);
+	font-size: 11.5px;
+}
+
+.od-media-file dd {
+	margin: 0;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.od-media-source {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.od-media-toolbar {
+	padding: 8px 16px 0;
+}
+
+.od-media-task-id,
+.od-media-task-file,
+.od-media-task-error {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	min-width: 0;
+}
+
+.od-media-task-error {
+	gap: 4px;
+	align-items: flex-start;
+}

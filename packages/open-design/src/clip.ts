@@ -31,6 +31,7 @@
 
 import type { ClipResponse, Project } from "./contract";
 import { OpenDesignError, type OpenDesignClient, type OpenDesignRequest } from "./client";
+import { isRecord } from "./validation";
 
 /** Ceiling for page/selection markup; the daemon's extract-from-html parser allows 32 MiB. */
 const MAX_HTML_BYTES = 16 * 1024 * 1024;
@@ -585,10 +586,6 @@ function requireBrand(value: unknown): NonNullable<ClipResponse["brand"]> {
 function requireRecord(value: unknown, what: string): Record<string, unknown> {
 	if (!isRecord(value)) throw badRequest(`${what} must be a JSON object`);
 	return value;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function badRequest(message: string): OpenDesignError {

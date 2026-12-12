@@ -26,6 +26,7 @@ import type {
 	OpenDesignDeployDetails,
 	OpenDesignDesignSystemDetails,
 	OpenDesignExportDetails,
+	OpenDesignMediaTaskDetails,
 	OpenDesignResponses,
 	OpenDesignRunDetails,
 	OpenDesignStatus,
@@ -700,33 +701,75 @@ export async function openDesignDetails(
 
 		case "mediaModels": {
 			const record = asRecord(result);
-			const providers = asArray(record?.providers).length;
-			const image = asArray(record?.image).length;
-			const video = asArray(record?.video).length;
-			let audio = 0;
-			const audioModels = asRecord(record?.audio);
-			if (audioModels) {
-				for (const value of Object.values(audioModels)) audio += asArray(value).length;
+			const groups = { image: record?.image, video: record?.video, ...asRecord(record?.audio) };
+			const summary =
+				record?.source === "account_workspace_catalogue" ? "Workspace media models" : "Static media models";
+			const lines = [summary];
+			for (const [kind, models] of Object.entries(groups)) {
+				const ids = collect(asArray(models), model => text(asRecord(model)?.id), MAX_LIST_ITEMS);
+				if (ids.length) lines.push(`${kind}: ${clampText(ids.join(", "), 740)}`);
 			}
-			return fallbackArtifact(
-				"media-models",
-				"Media models",
-				`${providers} providers; ${image} image, ${video} video, ${audio} audio models`,
-			);
+			return {
+				kind: "artifact",
+				id: "media-models",
+				name: "Media models",
+				summary: lines.length === 1 ? `${summary}: none` : lines.join("; "),
+			};
 		}
 
 		case "mediaTasks": {
 			const tasks = asArray(asRecord(result)?.tasks);
-			let active = 0;
-			for (const entry of tasks) {
-				const status = text(asRecord(entry)?.status);
-				if (status === "queued" || status === "running") active += 1;
-			}
+			const rows = collect(
+				tasks,
+				entry => {
+					const task = asRecord(entry);
+					const id = text(task?.taskId);
+					const status = text(task?.status);
+					const nextStep = text(asRecord(task?.error)?.nextStep);
+					const fileName = text(asRecord(task?.file)?.name);
+					return id && status
+						? `${id}: ${status}${nextStep ? ` (${nextStep})` : ""}${fileName ? ` ${fileName}` : ""}`
+						: undefined;
+				},
+				8,
+			);
 			return fallbackArtifact(
 				text(options.id),
-				`Media tasks${text(options.id) ? ` for ${text(options.id)}` : ""}`,
-				`${tasks.length} tasks${active > 0 ? `, ${active} active` : ""}`,
+				"Media tasks",
+				`${tasks.length} tasks${rows.length ? `; ${rows.join("; ")}` : ""}`,
 			);
+		}
+
+		case "generateMedia":
+		case "waitMediaTask": {
+			// The client validates and projects both media responses before they reach the tool.
+			const task = result as OpenDesignMediaTaskDetails["task"];
+			const summary = [`Media task ${task.taskId}: ${task.status}`];
+			if (!("nextSince" in task)) {
+				summary.push("accepted; call wait_media_task with this task id");
+				return { kind: "mediaTask", projectId: options.id, task, summary: summary.join("; ") };
+			}
+			if (task.status === "running" || task.status === "queued") {
+				summary.push(`wait_media_task with body.since=${task.nextSince}`);
+				const latest = task.progress.at(-1);
+				if (latest) summary.push(latest);
+			}
+			if (task.error?.nextStep) summary.push(`nextStep: ${task.error.nextStep}`);
+			if (task.error?.message) summary.push(task.error.message);
+			if (task.status === "done" && !task.file) summary.push("no project file reported");
+			if (task.file) {
+				if (task.file.intentionalStub || task.file.usedStubFallback)
+					summary.push("placeholder, not a generated deliverable");
+				summary.push(`project file: ${task.file.name}`);
+				if (task.file.mime) summary.push(task.file.mime);
+				if (task.file.size !== undefined) summary.push(`${task.file.size} bytes`);
+				if (task.file.warnings?.length) summary.push(...task.file.warnings);
+			}
+			return {
+				kind: "mediaTask",
+				task: task.progress.length > 8 ? { ...task, progress: task.progress.slice(-8) } : task,
+				summary: summary.join("; "),
+			};
 		}
 
 		case "importClaudeDesign": {
@@ -1418,7 +1461,7 @@ function requestOptions(id: string | undefined, signal: AbortSignal | undefined)
 }
 
 /** One optional daemon read; failures mean the details omit this information. */
-async function optionalRequest<K extends OpenDesignAction>(
+async function optionalRequest<K extends Exclude<OpenDesignAction, "generateMedia" | "waitMediaTask">>(
 	client: OpenDesignClient,
 	action: K,
 	options: OpenDesignRequest,

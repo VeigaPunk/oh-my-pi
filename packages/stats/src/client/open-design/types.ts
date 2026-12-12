@@ -6,6 +6,35 @@
  * reachable through the raw JSON views.
  */
 
+import type {
+	CloudMediaModelsResponse,
+	MediaModel,
+	MediaModelsResponse,
+	ProjectMediaTask,
+	ProjectMediaTaskError,
+	ProjectMediaTaskFile,
+} from "@oh-my-pi/open-design/contract";
+
+// Media and preview DTOs are shared with the proxy contract; downstream views
+// import them from here so one module owns the dashboard's naming.
+export type {
+	AudioKind,
+	CloudMediaModelsResponse,
+	GenerateMediaRequest,
+	GenerateMediaResponse,
+	MediaFailureNextStep,
+	MediaModel,
+	MediaModelsResponse,
+	MediaProvider,
+	MediaTaskStatus,
+	OpenDesignPreviewScope,
+	ProjectMediaTask,
+	ProjectMediaTaskError,
+	ProjectMediaTaskFile,
+	WaitMediaTaskRequest,
+	WaitMediaTaskResponse,
+} from "@oh-my-pi/open-design/contract";
+
 export interface OdStatus {
 	reachable: boolean;
 	daemonUrl: string;
@@ -220,29 +249,16 @@ export interface OdLiveArtifact {
 	refreshedAt?: number;
 }
 
-export interface OdMediaModel {
-	id: string;
-	label?: string;
-	provider?: string;
-	hint?: string;
-	default?: boolean;
-}
-
-export interface OdMediaModels {
-	providers?: { id: string; label?: string; integrated?: boolean; hint?: string }[];
-	image?: OdMediaModel[];
-	video?: OdMediaModel[];
-	audio?: Record<string, OdMediaModel[]>;
-	aspects?: string[];
-}
-
-export interface OdMediaTask {
-	id: string;
-	status?: string;
-	kind?: string;
-	model?: string;
-	createdAt?: number;
-}
+/** One catalogue row (`MediaModel` in the proxy contract). */
+export type OdMediaModel = MediaModel;
+/** Static catalogue: `GET /api/media/models`, possibly partial. */
+export type OdMediaModels = Partial<MediaModelsResponse>;
+/** Per-workspace Vela catalogue: `GET /api/media/models?cloud=true`. */
+export type OdCloudMediaModels = CloudMediaModelsResponse;
+/** One project media task row (`ProjectMediaTask` in the proxy contract). */
+export type OdMediaTask = ProjectMediaTask;
+export type OdMediaTaskFile = ProjectMediaTaskFile;
+export type OdMediaTaskError = ProjectMediaTaskError;
 
 export interface OdRoutine {
 	id: string;

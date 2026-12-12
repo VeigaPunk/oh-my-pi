@@ -56,6 +56,7 @@ for (const format of EXPORT_FORMATS) EXPORT_FORMAT_NAMES[format] = true;
  */
 const EXEC_ACTION_REASONS: Partial<Record<OpenDesignAction, string>> = {
 	startRun: "starts an Open Design agent run",
+	generateMedia: "submits media to the configured provider and may incur charges",
 	installPlugin: "installs executable plugin content",
 	applyPlugin: "applies executable plugin content to a project",
 	runRoutine: "runs a saved automation routine",
@@ -80,19 +81,23 @@ const TERMINAL_RUN_STATUSES: Record<string, true> = {
 };
 
 const TOOL_ROUTE_ACTIONS = (Object.keys(OPEN_DESIGN_ROUTES) as OpenDesignAction[]).filter(
-	action => action !== "runEvents",
+	action => action !== "runEvents" && action !== "generateMedia" && action !== "waitMediaTask",
 );
 
 const actionSchema = type
-	.enumerated(...TOOL_ROUTE_ACTIONS, "waitRun")
+	.enumerated(...TOOL_ROUTE_ACTIONS, "waitRun", "generate_media", "wait_media_task")
 	.describe("operation to perform; waitRun polls a run instead of opening its event stream");
 
 export const openDesignSchema = type({
 	action: actionSchema,
-	"id?": type("string").describe("project, run, design-system, skill, plugin, brand, live artifact, or routine id"),
+	"id?": type("string").describe(
+		"project, media task, run, design-system, skill, plugin, brand, live artifact, or routine id",
+	),
 	"name?": type("string").describe("project file name, used by filePreview"),
 	"query?": type("Record<string, string>").describe("query-string parameters; live artifacts require { projectId }"),
-	"body?": type("Record<string, unknown>").describe("JSON request body for POST actions"),
+	"body?": type("Record<string, unknown>").describe(
+		"JSON body; generate_media requires surface, model and confirm: true after explicit approval of possible charges; wait_media_task takes since and timeoutMs",
+	),
 	"input?": type("string").describe("local path to the Claude Design ZIP for importClaudeDesign"),
 	"output?": type("string").describe(
 		"local destination file for exportProject; an existing file is never overwritten",
@@ -103,15 +108,14 @@ export const openDesignSchema = type({
 });
 
 export type OpenDesignParams = typeof openDesignSchema.infer;
-type OpenDesignToolAction = OpenDesignAction | "waitRun";
+function routeAction(action: Exclude<OpenDesignParams["action"], "waitRun">): OpenDesignAction {
+	if (action === "generate_media") return "generateMedia";
+	if (action === "wait_media_task") return "waitMediaTask";
+	return action;
+}
 
 function paramsOf(args: unknown): Partial<OpenDesignParams> {
 	return typeof args === "object" && args !== null ? (args as Partial<OpenDesignParams>) : {};
-}
-
-function actionOf(args: unknown): OpenDesignToolAction | undefined {
-	const action = paramsOf(args).action;
-	return typeof action === "string" ? (action as OpenDesignToolAction) : undefined;
 }
 
 function requireId(params: OpenDesignParams): string {
@@ -144,11 +148,11 @@ function formatTimeout(timeoutMs: number): string {
 }
 
 function validateParams(params: OpenDesignParams): void {
-	const action = params.action;
-	if (action === "waitRun") {
+	if (params.action === "waitRun") {
 		requireId(params);
 		return;
 	}
+	const action = routeAction(params.action);
 	const route = OPEN_DESIGN_ROUTES[action];
 	if (!route) throw new ToolError(`unknown open_design action: ${String(action)}`);
 	if (route.path.includes(":id")) requireId(params);
@@ -267,6 +271,8 @@ function fallbackDetailsText(details: OpenDesignToolDetails): string {
 			const error = details.run.error ? `: ${truncate(details.run.error, 200)}` : "";
 			return `Run ${details.run.id}: ${details.run.status}${details.progress === undefined ? "" : ` (${Math.round(details.progress * 100)}%)`}${error}`;
 		}
+		case "mediaTask":
+			return `Media task ${details.task.taskId}: ${details.task.status}`;
 		case "artifact":
 			return `Preview "${details.name}" (${details.id})`;
 		case "export":
@@ -371,7 +377,7 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 	readonly description = prompt.render(openDesignDescription);
 	readonly parameters = openDesignSchema;
 	readonly strict = true;
-	readonly summary = "Create, run, export, and deploy Open Design projects, design systems, and brands";
+	readonly summary = "Create, run, generate media for, export, and deploy Open Design projects";
 
 	/**
 	 * GET routes read; POST/DELETE routes mutate project state and are writes.
@@ -379,9 +385,10 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 	 * cross into exec because they cause external or executable work.
 	 */
 	readonly approval = (args: unknown): ToolApprovalDecision => {
-		const action = actionOf(args);
-		if (action === undefined) return "exec";
-		if (action === "waitRun") return "read";
+		const requested = paramsOf(args).action;
+		if (typeof requested !== "string") return "exec";
+		if (requested === "waitRun" || requested === "wait_media_task") return "read";
+		const action = routeAction(requested);
 		const reason = EXEC_ACTION_REASONS[action];
 		if (reason) return { tier: "exec", reason };
 		// A local design-system import reads a host directory, like `importFolder`.
@@ -403,6 +410,18 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 		if (params.query) lines.push(`Query: ${truncateForPrompt(JSON.stringify(params.query))}`);
 		if (params.input) lines.push(`Input ZIP: ${truncateForPrompt(params.input)}`);
 		if (params.output) lines.push(`Output file: ${truncateForPrompt(params.output)}`);
+		if (params.action === "generate_media") {
+			lines.push("Provider usage may incur charges.");
+			for (const key of ["surface", "model", "output", "image", "images"] as const) {
+				const value = params.body?.[key];
+				if (
+					typeof value === "string" ||
+					(key === "images" && Array.isArray(value) && value.every(item => typeof item === "string"))
+				) {
+					lines.push(`${key}: ${truncateForPrompt(JSON.stringify(value))}`);
+				}
+			}
+		}
 		if (params.body) lines.push(`Body keys: ${truncateForPrompt(Object.keys(params.body).join(", ") || "(none)")}`);
 		return lines;
 	};
@@ -448,7 +467,7 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 			if (params.action === "exportProject") return await this.#exportProject(params, signal);
 			if (params.action === "importClaudeDesign") return await this.#importClaudeDesign(params, signal);
 			if (params.action === "installPlugin") return await this.#installPlugin(params, signal);
-			return await this.#dispatch(params.action, params, signal);
+			return await this.#dispatch(routeAction(params.action), params, signal);
 		} catch (error) {
 			if (signal?.aborted || error instanceof ToolAbortError) {
 				throw new ToolAbortError(undefined, { cause: signal?.reason ?? error });
@@ -483,9 +502,12 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 	}
 
 	#result(details: OpenDesignToolDetails): AgentToolResult<OpenDesignToolDetails> {
+		const failed =
+			details.kind === "error" ||
+			(details.kind === "mediaTask" && (details.task.status === "failed" || details.task.status === "interrupted"));
 		return {
 			content: [{ type: "text", text: describeDetails(details) }],
-			...(details.kind === "error" ? { isError: true as const } : {}),
+			...(failed ? { isError: true as const } : {}),
 			details,
 		};
 	}

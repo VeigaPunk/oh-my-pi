@@ -13,12 +13,14 @@ import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { OpenDesignTool } from "@oh-my-pi/pi-coding-agent/tools/open-design";
 import { openDesignThumbnail } from "@oh-my-pi/pi-coding-agent/tools/open-design-thumbnail";
 import { encodeRawPng } from "@oh-my-pi/pi-coding-agent/utils/png-encode";
+import { openDesignPresenter } from "../../src/ui/tools/open-design";
 import { resultText, toolSession } from "../helpers/Ucodingagen5";
 
 const DAEMON_VERSION = "0.27.4";
 /** Actions that launch daemon-owned work and therefore sit above plain state writes. */
 const EXEC_ACTIONS: Record<string, true> = {
 	startRun: true,
+	generate_media: true,
 	installPlugin: true,
 	applyPlugin: true,
 	runRoutine: true,
@@ -195,12 +197,15 @@ describe("open_design activation", () => {
 		expect(OpenDesignTool.createIf(enabled)).toBeNull();
 	});
 
-	it("exposes every proxy route plus waitRun and no daemon override parameter", () => {
+	it("exposes media tool names, waitRun and the other proxy actions without daemon overrides", () => {
 		const tool = enabledTool("http://127.0.0.1:9", scratch);
 		const schema = tool.parameters;
 		for (const action of Object.keys(OPEN_DESIGN_ROUTES)) {
-			const exposed = action !== "runEvents";
+			const exposed = !["runEvents", "generateMedia", "waitMediaTask"].includes(action);
 			expect(schema({ action }) instanceof type.errors).toBe(!exposed);
+		}
+		for (const action of ["generate_media", "wait_media_task"]) {
+			expect(schema({ action }) instanceof type.errors).toBe(false);
 		}
 		expect(schema({ action: "waitRun", id: "r1" }) instanceof type.errors).toBe(false);
 		expect(
@@ -230,8 +235,15 @@ describe("open_design activation", () => {
 		const tool = enabledTool("http://127.0.0.1:9", scratch);
 		for (const [action, route] of Object.entries(OPEN_DESIGN_ROUTES)) {
 			if (action === "runEvents") continue;
-			const expected = route.method === "GET" ? "read" : EXEC_ACTIONS[action] === true ? "exec" : "write";
-			expect(approvalTier(tool, { action })).toBe(expected);
+			const name =
+				action === "generateMedia" ? "generate_media" : action === "waitMediaTask" ? "wait_media_task" : action;
+			const expected =
+				route.method === "GET" || name === "wait_media_task"
+					? "read"
+					: EXEC_ACTIONS[name] === true
+						? "exec"
+						: "write";
+			expect(approvalTier(tool, { action: name })).toBe(expected);
 		}
 		// A local design-system import reads a host directory, so it is exec only for that source.
 		expect(approvalTier(tool, { action: "importDesignSystem", body: { source: "local", baseDir: "/tmp/x" } })).toBe(
@@ -245,6 +257,103 @@ describe("open_design activation", () => {
 });
 
 describe("open_design against a fake daemon", () => {
+	it("requires approval before a single media submission, then polls progress and returns the project file", async () => {
+		const receipt = { taskId: "t1", status: "running", startedAt: 10 };
+		const file = { name: "assets/kite.png", size: 4332, mime: "image/png" };
+		const submitted: unknown[] = [];
+		const daemon = startFakeDaemon(async request => {
+			const url = new URL(request.url);
+			if (url.pathname === "/api/media/models") {
+				return Response.json({
+					source: "account_workspace_catalogue",
+					image: [{ id: "workspace/illustration" }],
+					video: [],
+				});
+			}
+			submitted.push(await request.json());
+			if (url.pathname === "/api/projects/p1/media/generate") return Response.json(receipt, { status: 202 });
+			if (url.pathname !== "/api/media/tasks/t1/wait") return new Response(null, { status: 404 });
+			if (submitted.length === 2)
+				return Response.json({ ...receipt, nextSince: 1, endedAt: null, progress: ["drawing"] });
+			return Response.json({ ...receipt, status: "done", nextSince: 2, endedAt: 42, progress: ["saved"], file });
+		});
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const models = await tool.execute("models", {
+				action: "mediaModels",
+				query: { cloud: "true", projectId: "p1" },
+			});
+			expect(resultText(models)).toContain("workspace/illustration");
+			const body = {
+				model: "workspace/illustration",
+				surface: "image",
+				image: "refs/seed.jpg",
+				prompt: "kite over water",
+			};
+			const args = { action: "generate_media", id: "p1" } as const;
+			for (const invalid of [body, { ...body, confirm: false }]) {
+				const rejection = await tool.execute("reject", { ...args, body: invalid });
+				expect(rejection.isError).toBe(true);
+				expect(rejection.details).toMatchObject({ kind: "error", code: "BAD_REQUEST" });
+			}
+			expect(submitted).toHaveLength(0);
+			const approval = tool.formatApprovalDetails({ ...args, body }).join(" ");
+			expect(approval).toContain("may incur charges");
+			expect(approval).toContain("workspace/illustration");
+			expect(approval).not.toContain(body.prompt);
+			const accepted = await tool.execute("submit", { ...args, body: { ...body, confirm: true } });
+			expect(accepted.details).toMatchObject({ kind: "mediaTask", projectId: "p1", task: receipt });
+			expect(resultText(accepted)).toContain("wait_media_task");
+			expect(submitted).toEqual([body]);
+			const wait = { action: "wait_media_task", id: "t1" } as const;
+			const running = await tool.execute("progress", { ...wait, body: { timeoutMs: 50000 } });
+			expect(resultText(running)).toContain("body.since=1");
+			expect(resultText(running)).not.toContain("done");
+			const done = await tool.execute("finish", { ...wait, body: { since: 1, timeoutMs: 0 } });
+			expect(done.details).toMatchObject({ kind: "mediaTask", task: { status: "done", file } });
+			expect(resultText(done)).toContain(file.name);
+			expect(submitted).toEqual([body, { since: 0, timeoutMs: 25000 }, { since: 1, timeoutMs: 0 }]);
+			const view = openDesignPresenter.result?.(
+				done,
+				{ expanded: true, isPartial: false, argsComplete: true, executionStarted: true },
+				wait,
+			);
+			expect(view?.term).toMatchObject({ action: "wait media task", subject: "t1", facts: ["done"] });
+			expect(JSON.stringify(view?.term)).toContain(file.name);
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("reports classified provider failures without resubmitting or disclosing provider credentials", async () => {
+		const daemon = startFakeDaemon(() =>
+			Response.json({
+				taskId: "t1",
+				status: "failed",
+				startedAt: 1,
+				endedAt: 2,
+				nextSince: 1,
+				progress: ["Bearer sensitive-value"],
+				error: { code: "WAIVER", message: "apiKey=private-value", nextStep: "confirm-paid-resubmission" },
+			}),
+		);
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const result = await tool.execute("wait", { action: "wait_media_task", id: "t1" });
+			expect(result.isError).toBe(true);
+			expect(result.details).toMatchObject({
+				kind: "mediaTask",
+				task: { status: "failed", error: { nextStep: "confirm-paid-resubmission" } },
+			});
+			expect(resultText(result)).toContain("confirm-paid-resubmission");
+			expect(JSON.stringify(result)).not.toContain("sensitive-value");
+			expect(JSON.stringify(result)).not.toContain("private-value");
+			expect(daemon.requests.map(request => request.path)).toEqual(["/api/media/tasks/t1/wait"]);
+		} finally {
+			await daemon.close();
+		}
+	});
+
 	it("reports status without echoing the daemon token", async () => {
 		const daemon = standardDaemon();
 		const restoreToken = withDaemonToken(TOKEN);

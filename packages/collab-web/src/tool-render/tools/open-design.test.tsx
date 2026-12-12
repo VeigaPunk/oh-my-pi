@@ -275,3 +275,194 @@ describe("open_design pending results", () => {
 		expect(html).toContain('<span class="tv-pattern">status</span>');
 	});
 });
+
+describe("open_design media tasks", () => {
+	it("renders a queued submission receipt as pending without a deliverable", () => {
+		const html = render(
+			detailsResult({
+				kind: "mediaTask",
+				projectId: "omp-collab-fixture",
+				task: { taskId: "task_receipt_01", status: "queued", startedAt: 1_797_027_766_477 },
+			}),
+		);
+		expect(html).toContain('<span class="tv-pattern">media task</span>');
+		expect(html).toContain("<strong>task_receipt_01</strong>");
+		expect(html).toContain('<span class="tv-badge tv-badge--warn">queued</span>');
+		expect(html).toContain('<span class="tv-kv-key">project</span><span class="tv-kv-val">omp-collab-fixture</span>');
+		expect(html).toContain(
+			"The submission was accepted; the task is queued or running and no output file exists yet.",
+		);
+		expect(html).not.toContain("tv-badge--ok");
+		expect(html).not.toContain('<span class="tv-kv-key">file</span>');
+	});
+
+	it("renders a running wait snapshot as pending with accumulated progress lines", () => {
+		const html = render(
+			detailsResult({
+				kind: "mediaTask",
+				projectId: "omp-collab-fixture",
+				summary: "Waiting for the provider to finish.",
+				task: {
+					taskId: "task_running_02",
+					status: "running",
+					startedAt: 1_797_027_766_477,
+					endedAt: null,
+					progress: ["Provider accepted the job", "Rendering frame 1 of 4", "Rendering frame 2 of 4"],
+					nextSince: 3,
+				},
+			}),
+		);
+		expect(html).toContain("<strong>task_running_02</strong>");
+		expect(html).toContain('<span class="tv-badge tv-badge--warn">running</span>');
+		expect(html).toContain("The task is still queued or running; no output file exists yet.");
+		expect(html).toContain('<div class="tv-od-section-title">Progress · 3 lines</div>');
+		expect(html).toContain('<span class="tv-row-val">Provider accepted the job</span>');
+		expect(html).toContain('<span class="tv-row-val">Rendering frame 2 of 4</span>');
+		expect(html).not.toContain("tv-badge--ok");
+	});
+
+	it("renders a completed task with file name, size, MIME, surface and model", () => {
+		const html = render(
+			detailsResult({
+				kind: "mediaTask",
+				projectId: "omp-collab-fixture",
+				task: {
+					taskId: "task_done_03",
+					status: "done",
+					startedAt: 1_797_027_766_477,
+					endedAt: 1_797_027_800_000,
+					progress: ["Rendering frame 4 of 4"],
+					nextSince: 4,
+					file: {
+						name: "media/run-01.png",
+						size: 184_320,
+						mime: "image/png",
+						surface: "image",
+						model: "flux-pro-1.1",
+						providerId: "vela",
+					},
+				},
+			}),
+		);
+		expect(html).toContain("<strong>task_done_03</strong>");
+		expect(html).toContain('<span class="tv-badge tv-badge--ok">done</span>');
+		expect(html).toContain("task_done_03 · image · flux-pro-1.1 · done");
+		expect(html).toContain('<span class="tv-kv-key">surface</span><span class="tv-kv-val">image</span>');
+		expect(html).toContain('<span class="tv-kv-key">model</span><span class="tv-kv-val">flux-pro-1.1</span>');
+		expect(html).toContain('<span class="tv-kv-key">provider</span><span class="tv-kv-val">vela</span>');
+		expect(html).toContain('<span class="tv-kv-key">file</span><span class="tv-kv-val">media/run-01.png</span>');
+		expect(html).toContain('<span class="tv-kv-key">size</span><span class="tv-kv-val">180 KB</span>');
+		expect(html).toContain('<span class="tv-kv-key">mime</span><span class="tv-kv-val">image/png</span>');
+		expect(html).not.toContain("placeholder");
+	});
+
+	it("labels intentional stubs and stub fallbacks as placeholders, never deliverables", () => {
+		const base = {
+			kind: "mediaTask",
+			task: {
+				taskId: "task_stub_04",
+				status: "done",
+				startedAt: 1_797_027_766_477,
+				endedAt: 1_797_027_800_000,
+				progress: [],
+				nextSince: 1,
+				file: { name: "media/placeholder.png", size: 1_024, mime: "image/png" },
+			},
+		};
+		const intentional = render(
+			detailsResult({
+				...base,
+				task: { ...base.task, file: { ...base.task.file, intentionalStub: true } },
+			}),
+		);
+		expect(intentional).toContain('<span class="tv-badge tv-badge--warn">placeholder</span>');
+		expect(intentional).toContain(
+			"Placeholder output (intentional placeholder): this file is not a generated deliverable.",
+		);
+		const fallback = render(
+			detailsResult({
+				...base,
+				task: { ...base.task, file: { ...base.task.file, usedStubFallback: true } },
+			}),
+		);
+		expect(fallback).toContain('<span class="tv-badge tv-badge--warn">placeholder</span>');
+		expect(fallback).toContain("Placeholder output (stub fallback): this file is not a generated deliverable.");
+	});
+
+	it("renders a failed task with its error message and classified next step", () => {
+		const html = render({
+			content: [],
+			isError: true,
+			details: {
+				kind: "mediaTask",
+				projectId: "omp-collab-fixture",
+				task: {
+					taskId: "task_failed_05",
+					status: "failed",
+					startedAt: 1_797_027_766_477,
+					endedAt: 1_797_027_800_000,
+					progress: ["Provider rejected the prompt"],
+					nextSince: 5,
+					file: null,
+					error: {
+						message: "The provider rejected the prompt for content policy.",
+						code: "content_policy",
+						status: 400,
+						retryable: false,
+						nextStep: "revise-request",
+					},
+				},
+			},
+		});
+		expect(html).toContain('class="tv-card tv-card--error"');
+		expect(html).toContain('<span class="tv-badge tv-badge--err">failed</span>');
+		expect(html).toContain("The provider rejected the prompt for content policy.");
+		expect(html).toContain('<span class="tv-kv-key">error code</span><span class="tv-kv-val">content_policy</span>');
+		expect(html).toContain('<span class="tv-kv-key">http status</span><span class="tv-kv-val">400</span>');
+		expect(html).toContain('<span class="tv-kv-key">retryable</span><span class="tv-kv-val">no</span>');
+		expect(html).toContain('<div class="tv-od-section-title">Next step · revise-request</div>');
+		expect(html).toContain("<strong>Revise request</strong>");
+		expect(html).toContain("Adjust the prompt or references, then submit a new generation.");
+		expect(html).toContain('<span class="tv-row-val">Provider rejected the prompt</span>');
+	});
+
+	it("renders an interrupted task without losing its classified next step", () => {
+		const html = render({
+			content: [],
+			isError: true,
+			details: {
+				kind: "mediaTask",
+				task: {
+					taskId: "task_interrupted_06",
+					status: "interrupted",
+					startedAt: 1_797_027_766_477,
+					endedAt: 1_797_027_800_000,
+					progress: ["Rendering frame 2 of 4"],
+					nextSince: 2,
+					error: { message: "The wait was interrupted before the provider finished.", nextStep: "retry-later" },
+				},
+			},
+		});
+		expect(html).toContain('class="tv-card tv-card--error"');
+		expect(html).toContain('<span class="tv-badge tv-badge--err">interrupted</span>');
+		expect(html).toContain("The wait was interrupted before the provider finished.");
+		expect(html).toContain('<div class="tv-od-section-title">Next step · retry-later</div>');
+		expect(html).toContain("<strong>Retry later</strong>");
+		expect(html).toContain("The provider is temporarily unavailable; retry later.");
+	});
+
+	it("treats an isError result without a structured error as a failure, not a pending task", () => {
+		const html = render({
+			content: [],
+			isError: true,
+			details: {
+				kind: "mediaTask",
+				task: { taskId: "task_error_07", status: "running", startedAt: 1_797_027_766_477 },
+			},
+		});
+		expect(html).toContain('<span class="tv-badge tv-badge--err">failed</span>');
+		expect(html).toContain("The media task failed without an error message.");
+		expect(html).toContain("No next-step guidance was recorded.");
+		expect(html).not.toContain("no output file exists yet");
+	});
+});

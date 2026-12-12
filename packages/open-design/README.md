@@ -64,8 +64,9 @@ Daemon discovery order:
 2. the `OD_DAEMON_URL` environment variable,
 3. `http://127.0.0.1:7456`.
 
-Authentication: the daemon token comes from the `OD_API_TOKEN` environment variable and is sent as
-`Authorization: Bearer`. The client never logs, echoes, or embeds the token in URLs.
+Authentication: the host passes the daemon token as `token`. The client sends `Authorization: Bearer`
+except on media waits, where the daemon reserves Bearer for scoped tool grants. That route uses OD's
+`open-design` HTTP Basic username and the same token. Credentials never belong in URLs or browser calls.
 
 ## Browser usage
 
@@ -80,6 +81,15 @@ const projects = await od.request("projects");
 
 `src/browser.ts` performs typed calls against the proxy prefix and includes the SSE helper used to consume
 run events. It has no daemon address and no credentials of its own.
+
+### Project media
+
+Use `od.mediaModels({ query: { cloud: "true", projectId } })` for the workspace catalogue. After explicit
+approval of provider usage and possible charges, `od.generateMedia({ id: projectId, body })` requires
+`body.confirm: true`, `surface` and `model`. References (`image`, `images`) are project-relative names.
+The receipt is not a completed asset. Call `od.waitMediaTask({ id: taskId, body: { since, timeoutMs } })`
+for one poll of at most 25 seconds, advancing `since` to `nextSince`. Both POSTs require host write
+authorization. Do not retry generation automatically. See [media generation](../../docs/open-design.md#media-generation).
 
 ## Routes
 
