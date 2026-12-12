@@ -33,7 +33,7 @@ Hosts resolve connection settings from operator-trusted sources and pass them in
 (see `resolveOpenDesignConnection` in `packages/coding-agent/src/tools/open-design-config.ts`):
 
 1. Operator-layer settings `openDesign.daemonUrl` and `openDesign.apiToken` (project config files are ignored).
-2. `OD_DAEMON_URL` and `OD_API_TOKEN` from the launch environment only when no dotenv file of the current project defines them (values from the shell, `~/.env`, or the agent directory `.env` count; a repository `.env` is ignored).
+2. `OD_DAEMON_URL` and `OD_API_TOKEN` from the launch environment only when no dotenv file of the **launch directory** defines them (values from the shell, `~/.env`, or the agent directory `.env` count; a repository `.env` is ignored). The check never follows the session's mutable cwd, so `/cd` does not trust a new directory's `.env`.
 3. Default `http://127.0.0.1:7456` with no token.
 
 When `token` is set, the client sends `Authorization: Bearer <token>`, except for media task waits
@@ -130,7 +130,10 @@ union by `kind`: `status`, `project`, `projectList`, `run`, `mediaTask`, `artifa
 `designSystemList`, `skillList`, `pluginList`, `deploy`, `error`. Previews are referenced by
 `previewUrl` relative to the proxy prefix (when present) plus an optional inline `thumbnailDataUrl` whose
 complete data URL is ≤ 64 KiB, so the collab transcript and the exported HTML viewer render without daemon
-access.
+access. `OpenDesignRunDetails` retains optional `progress`/`events` fields for older stored details, but the
+current tool does not populate them; live run progress and event lines come from the stats Runs view or the
+CLI `run-events` stream. Local `exportProject` files are bounded at 100 MiB for `html`/`pdf`/`pptx`/`image`
+and 1 GiB for `mp4`/`zip`.
 
 The agent actions `generate_media` (exec; project `id`) and `wait_media_task` (read; task `id`)
 map to the `generateMedia` and `waitMediaTask` proxy actions. Results carry

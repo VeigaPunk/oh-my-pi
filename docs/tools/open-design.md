@@ -21,13 +21,14 @@
 ## Availability and approval
 
 - `openDesign.enabled` defaults to `false`. The tool is created only when the operator enables it; the flag is read from the operator's layers only (`grantAuthority()`), so a project settings file cannot turn it on. Toggling it in operator settings reconciles the tool in the running session.
-- `openDesign.daemonUrl` and `openDesign.apiToken` are read from operator layers only (`grantAuthority()`); when empty, they fall back to `OD_DAEMON_URL` / `OD_API_TOKEN` only when no dotenv file of the current project defines those names, then `http://127.0.0.1:7456` with no token. No parameter overrides the URL or supplies a token. The token is sent as `Authorization: Bearer`, except `wait_media_task` (`POST /api/media/tasks/:id/wait`), which uses OD's HTTP Basic scheme (`open-design:<token>`).
+- The tool's `loadMode` is `discoverable`: when `tools.commands` is enabled, omp mounts it as a bash command instead of sending its schema on every request. It needs `bash` to be active.
+- `openDesign.daemonUrl` and `openDesign.apiToken` are read from operator layers only (`grantAuthority()`); when empty, they fall back to `OD_DAEMON_URL` / `OD_API_TOKEN` only when no dotenv file of the **launch directory** defines those names, then `http://127.0.0.1:7456` with no token. This trust check never follows the session's mutable cwd, so `/cd` does not trust a new directory's `.env`. No parameter overrides the URL or supplies a token. The token is sent as `Authorization: Bearer`, except `wait_media_task` (`POST /api/media/tasks/:id/wait`), which uses OD's HTTP Basic scheme (`open-design:<token>`).
 - Approval tiers:
    - **read**: `GET` actions (except `project` with `query.ensureDir` set to `"1"` or `"true"`), `waitRun`, and `wait_media_task`.
    - **write**: `project` with `query.ensureDir` (`"1"` or `"true"`, because the daemon creates the project directory on disk), other state-changing `POST`/`DELETE` actions (including `clip` without `target.asBrand: true`), and the local `exportProject` write.
-   - **exec**: `generate_media`, `startRun`, `installPlugin`, `applyPlugin`, `runRoutine`, `deploy`, `critique`, `refreshLiveArtifact`, `extractBrand`, `importFolder`, `importDesignSystem` with `source: "local"`, and `clip` with `target.asBrand: true` (they incur provider charges, start or apply work, publish, re-run connector data, make the daemon fetch a URL, or read a host directory).
+   - **exec**: `generate_media`, `startRun`, `installPlugin`, `applyPlugin`, `runRoutine`, `deploy`, `critique`, `refreshLiveArtifact`, `extractBrand`, `importFolder`, `importDesignSystem` (all sources), `importClaudeDesign`, and `clip` with `target.asBrand: true` (they incur provider charges, start or apply work, publish, re-run connector data, make the daemon fetch a URL, import external content, or read a host file/directory).
 - `generate_media` is **exec** and requires explicit `body.confirm: true` for each submission. The configured provider may charge for it. `wait_media_task` is **read** in the agent; both browser POSTs still require host write authorization.
-- `exportProject` writes exactly one local file, never overwrites, and applies `tools.restrictedFolders`. `waitRun` polls instead of holding a stream.
+- `exportProject` writes exactly one local file, never overwrites, and applies `tools.restrictedFolders`. It refuses results over 100 MiB for `html`/`pdf`/`pptx`/`image` and over 1 GiB for `mp4`/`zip`. `waitRun` polls instead of holding a stream and returns no progress or event-line payload.
 
 ## Inputs
 
@@ -39,18 +40,18 @@
 | `query`     | `Record<string, string>`  | Per call | Query-string parameters; only actions in `QUERY_KEYS` accept documented keys (unknown keys fail with `BAD_REQUEST`). Live artifacts require `{ projectId }`. |
 | `body`      | `Record<string, unknown>` | Per call | JSON body for POST actions, in the daemon's own shape (for example `{ name }`, `{ format, fileName }`, `{ source }`).       |
 | `input`     | `string`                  | Per call | Local `.zip` path for `importClaudeDesign` (≤100 MiB).                                                                     |
-| `output`    | `string`                  | Per call | Local destination for `exportProject`; an existing file is refused.                                                        |
+| `output`    | `string`                  | Per call | Local destination for `exportProject`; an existing file is refused. Results are capped at 100 MiB (`html`/`pdf`/`pptx`/`image`) or 1 GiB (`mp4`/`zip`). |
 | `timeoutMs` | `number`                  | No       | `waitRun` deadline, 1000–600000 ms (default 120000). Other actions use the client's timeout.                               |
 
 ## Actions
 
 - **Status and catalog**: `status`, `agents`, `designSystems`, `designSystem`, `designSystemPreview`, `designSystemShowcase`, `skills`, `skill`, `skillExample`, `plugins`, `plugin`, `templates`, `designTemplates`, `promptTemplates`, `brands`, `brand`, `mediaModels`, `routines`, `conformance`.
 - **Projects and files**: `projects`, `createProject`, `project`, `deleteProject`, `files`, `filePreview`, `conversations`, `previewUrl`, `duplicateProject`, `mediaTasks`, `refreshLiveArtifact`, `liveArtifacts`, `liveArtifactPreview`.
-- **Runs**: `runs`, `startRun`, `run`, `cancelRun`, `waitRun` (polls `run` until a terminal status or the deadline; the raw `runEvents` stream is not exposed to the model).
+- **Runs**: `runs`, `startRun`, `run`, `cancelRun`, `waitRun` (polls `run` until a terminal status or the deadline, returning the run summary; it does not include progress or recent event lines, and the raw `runEvents` stream is not exposed to the model).
 - **Media**: `generate_media` (project `id`, `body: { confirm: true, surface, model, prompt?, output? }`) and `wait_media_task` (task `id`, optional `body: { since, timeoutMs }`). See [media generation](../open-design.md#media-generation) for reference paths, model options, and the provider approval rule.
 - **Export and deploy**: `exportManifest`, `exportProject` (`html` | `pdf` | `pptx` | `image` | `zip` | `mp4`), `deployPreflight`, `deploy`, `deployments`. `html`/`zip` work on any daemon, `mp4` delivers an existing rendered video, and `pdf`/`pptx`/`image` need the daemon's desktop runtime (they answer `501` on a headless daemon).
-- **Mutating catalog operations**: `importDesignSystem` (`{ source: "github" | "local" | "shadcn", … }`), `installPlugin`, `applyPlugin`, `uninstallPlugin`, `extractBrand`, `runRoutine`.
-- **Import, critique, clip**: `importClaudeDesign`, `importFolder`, `critique`, `clip`.
+- **Mutating catalog operations**: `importDesignSystem` (`{ source: "github" | "local" | "shadcn", … }`; exec for every source), `installPlugin`, `applyPlugin`, `uninstallPlugin`, `extractBrand`, `runRoutine`.
+- **Import, critique, clip**: `importClaudeDesign` (exec), `importFolder`, `critique`, `clip`.
 
 ## Results
 
