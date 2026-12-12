@@ -114,6 +114,10 @@ passthrough.
 Preview responses (`…/preview`) and export downloads stream through unchanged with their original content
 type, carrying `Content-Security-Policy: sandbox allow-scripts` and `X-Content-Type-Options: nosniff`.
 
+`filePreview` asks the daemon's structured document route only for DOCX, PPTX, and XLSX. HTML, PDF,
+Markdown, text, code, images, audio, video, and other media stream from `/raw/` so the consumer receives the
+bytes it renders or downloads.
+
 Two capability routes sit beside the table: `POST /projects/:id/preview-scope` (a write) mints a
 short-lived token bound to one project, and `GET /preview/:scope/<path>` serves that project's files
 read-only without any header, which is what a sandboxed iframe needs. Mint from browser code with
@@ -152,3 +156,6 @@ bun run fix     # oxlint --fix plus formatting
 
 Keep `CONTRACT.md`, `src/workspace.ts`, `src/catalog.ts`, and `src/contract.ts` in sync when routes or DTOs
 change.
+
+`scripts/smoke.ts` is a development-only live probe. It reads `OD_DAEMON_URL` / `OD_API_TOKEN` itself and
+passes them explicitly to `OpenDesignClient`; the library still has no environment fallback.

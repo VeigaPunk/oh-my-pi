@@ -20,7 +20,7 @@ server-side. (Known upstream limitation: the pinned daemon answers `Access-Contr
 | `src/catalog.ts` | anywhere, types + pure helpers only | Catalog and media DTOs (design systems, skills, plugins, templates, brands, live artifacts, media models/tasks/generation) and OD source citations |
 | `src/contract.ts` | anywhere, types + pure helpers only | Re-exports `./workspace` and `./catalog`, plus proxy-only types (`OPEN_DESIGN_ROUTES`, `OPEN_DESIGN_PREFIX`, `OpenDesignToolDetails`, `OpenDesignPreviewScope`, error codes) |
 | `src/client.ts` | Bun server side | `OpenDesignClient` (explicit `daemonUrl`/`token`, typed calls to the daemon) |
-| `src/router.ts` | Bun server side | `createOpenDesignRouter({ client, authorizeWrite, previewScopes?, scopeOwner? }) => (req: Request) => Promise<Response \| null>` |
+| `src/router.ts` | Bun server side | `createOpenDesignRouter({ client, authorizeWrite, previewScopes?, scopeOwner?, previewTimeoutMs?, bodyIdleTimeoutMs? }) => (req: Request) => Promise<Response \| null>` |
 | `src/browser.ts` | browser | `createOpenDesignBrowserClient({ baseUrl, fetch })`, typed calls to the proxy, `createPreviewScope`, SSE helper |
 | `src/index.ts` | — | Re-exports of the server side; browser code imports `@oh-my-pi/open-design/browser` and `/contract` |
 
@@ -54,7 +54,7 @@ and `GET /preview/:scope/*path`); any other path under the prefix returns `404` 
 | --- | --- | --- |
 | status | `GET /status` → `{ reachable, daemonUrl, version, auth }` | `/api/health`, `/api/version` |
 | agents | `GET /agents` | `/api/agents` |
-| projects | `GET /projects`, `POST /projects`, `GET /projects/:id`, `DELETE /projects/:id`, `GET /projects/:id/files`, `GET /projects/:id/files/:name/preview`, `GET /projects/:id/conversations`, `GET /projects/:id/preview-url`, `POST /projects/:id/duplicate` | `/api/projects*` |
+| projects | `GET /projects`, `POST /projects`, `GET /projects/:id`, `DELETE /projects/:id`, `GET /projects/:id/files`, `GET /projects/:id/files/:name/preview`, `GET /projects/:id/conversations`, `GET /projects/:id/preview-url`, `POST /projects/:id/duplicate` | `/api/projects*`; `filePreview` uses `/files/:name/preview` only for DOCX/PPTX/XLSX and `/raw/*` for HTML, PDF, Markdown, text, code, images, audio, video, and other media |
 | runs | `GET /runs`, `POST /runs`, `GET /runs/:id`, `POST /runs/:id/cancel`, `GET /runs/:id/events` (SSE passthrough) | `/api/runs*` |
 | export | `GET /projects/:id/export/manifest`, `POST /projects/:id/export` body `{ format: "html" \| "pdf" \| "pptx" \| "mp4" \| "zip" \| "image", fileName? }` | `POST /api/projects/:id/export` (`html`, `pdf`, `pptx`, `image`; defaults `fileName` from manifest `entryFile`; `pdf`/`pptx`/`image` return `501` on a headless daemon), `GET /api/projects/:id/archive` (`zip`), `GET /api/projects/:id/raw/*` (`mp4`, consulting manifest when `fileName` is omitted) |
 | deploy | `POST /projects/:id/deploy/preflight`, `POST /projects/:id/deploy`, `GET /projects/:id/deployments` | `/api/projects/:id/deploy*` |
@@ -68,7 +68,7 @@ and `GET /preview/:scope/*path`); any other path under the prefix returns `404` 
 | media generation | `POST /projects/:id/media/generate` body `GenerateMediaRequest` with `confirm: true` → 202 `GenerateMediaResponse` | `/api/projects/:id/media/generate` (confirmation consumed by omp) |
 | media wait | `POST /media/tasks/:id/wait` body `{ since?, timeoutMs? }` → `WaitMediaTaskResponse` | `/api/media/tasks/:id/wait` |
 | import | `POST /import/claude-design` (zip body), `POST /import/folder` | `/api/import*` |
-| critique | `POST /projects/:id/critique`, `GET /critique/conformance` | `POST /api/runs` (composed ordinary run; pinned daemon has no critique-start route), `GET /api/critique/conformance` |
+| critique | `POST /projects/:id/critique`, `GET /critique/conformance` | `POST /api/runs` (composed ordinary run; pinned daemon has no critique-start route), `GET /api/critique/conformance`; accepts a stable `clientRequestId` and forwards `effort` as `reasoning` |
 | automations | `GET /routines`, `POST /routines/:id/run` | `/api/routines*` |
 | clip | `POST /clip` body `{ url, title, html?, selectionHtml?, screenshotPng?, clientRequestId?, target: { projectId? , newProjectName? , asBrand? } }` | composed: `/api/brands` extract-from-html or project create + file upload (`clientRequestId` provides create idempotency) |
 | preview scope *(beside table)* | `POST /projects/:id/preview-scope` body `{ entry? }` → `{ scope, url, expiresAt }` | none (capability minted by the proxy) |
@@ -77,6 +77,20 @@ and `GET /preview/:scope/*path`); any other path under the prefix returns `404` 
 Preview bodies (`…/preview`, export downloads) stream through unchanged with their content type, carrying
 `Content-Security-Policy: sandbox allow-scripts` and `X-Content-Type-Options: nosniff`; the surfaces
 render HTML previews only in `<iframe sandbox="allow-scripts">` without `allow-same-origin`.
+
+### Bounds and deadlines
+
+- The proxy accepts JSON request bodies only with `application/json`, `text/json`, or a `+json` media type;
+  `text/plain` and form content types are rejected with `415` before any daemon call.
+- Request JSON is capped at 16 MiB and Claude Design ZIPs at 100 MiB. Request-body reads allow a 30-second
+  idle gap between chunks by default (`bodyIdleTimeoutMs` injectable).
+- Non-streaming success JSON is decoded up to 64 MiB; daemon error bodies are read up to 64 KiB before
+  typing and redaction.
+- Ordinary non-streaming calls default to 30 seconds. The slow, non-idempotent `deploy`, `duplicateProject`,
+  `importDesignSystem`, and `importFolder` writes default to 600 seconds. Writes are never replayed
+  automatically; a timed-out non-idempotent write carries `outcomeUnknown: true`.
+- Raw and scoped preview daemon fetches default to 120 seconds (`previewTimeoutMs` injectable); SSE and
+  export streams are exempt. The stats dashboard adds an outer 30-second cap by default.
 
 ### Project media
 
