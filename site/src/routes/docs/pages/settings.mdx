@@ -175,6 +175,9 @@ Defaults below are the built-in values. `omp config get <key>` shows what is in 
 | `github.enabled` | `false` | The GitHub tool. |
 | `computer.enabled` | `false` | Desktop control. See [Desktop control](/docs/computer). |
 | `task.maxRecursionDepth` | `1` | How many generations of subagents may run. `0` turns subagents off. |
+| `openDesign.enabled` | `false` | Enable the `open_design` tool; operator layers only. See [Open Design](/docs/open-design). |
+| `openDesign.daemonUrl` | `""` | Local Open Design daemon URL; falls back to launch-shell `OD_DAEMON_URL`, then `http://127.0.0.1:7456`. |
+| `openDesign.apiToken` | unset | Open Design daemon token; falls back to launch-shell `OD_API_TOKEN`. Bearer except media waits, which use OD's HTTP Basic scheme. |
 
 ## Find any other setting
 

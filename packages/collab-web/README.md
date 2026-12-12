@@ -38,20 +38,20 @@ The package is intentionally standalone — no dependency on `@oh-my-pi/pi-codin
 
 ## Open Design
 
-Collab guests and static HTML exports render `open_design` tool results as read-only, offline-capable rich cards. This is not a guest-side setting: when the host's `omp` agent calls the `open_design` tool, its structured `details` travel with the normal encrypted transcript (or exported session HTML) and the shared tool renderer picks them up. Guests get no Open Design mutation controls — the only interactive affordances are local expand/collapse and preview toggles. There is no collab host proxy mount for the daemon, and the renderer never requests `/api/open-design` or any daemon endpoint.
+Collab guests and static HTML exports render `open_design` tool results as read-only, offline-capable rich cards. This is not a guest-side setting: when the host's `omp` agent calls the `open_design` tool, its structured `details` travel with the normal encrypted transcript (or exported session HTML) and the shared tool renderer picks them up. Guests get no Open Design mutation controls; interactive elements are limited to local expand/collapse, preview toggles, and external links when the producer reports a safe absolute `http(s)` URL. There is no collab host proxy mount for the daemon, and the renderer never requests `/api/open-design` or any daemon endpoint. Sessions shared after secret redaction have tool `details` removed, so those results fall back to plain result text instead of rich cards.
 
 All thirteen `details.kind` values are covered:
 
 | `kind` | Card |
 | --- | --- |
 | `status` | Daemon reachability badge, version, HTTP(S) endpoint and auth state. |
-| `project` | Project name, id, design system, status and file count (the producer's real total when it reports one, otherwise the number of embedded rows); optional thumbnail, preview link, and a file table (first 8 rows, expandable). |
+| `project` | Project name, id, design system, status and file count (the producer's real total when it reports one, otherwise the number of embedded rows); optional thumbnail, preview availability (a relative `previewUrl` is a host-only note; only an absolute `http(s)` URL becomes a link), and a file table (first 8 rows, expandable). |
 | `projectList` | Table of name, id, status and design system (first 8 rows, expandable). |
 | `run` | Run id, status badge, project id, artifact count, progress bar, last six events and an error note. |
 | `mediaTask` | Submission receipt or wait snapshot: task id, project, surface/model, progress lines, completed file name/size/MIME, explicit placeholder labels for stubs, and failure/interruption messages with the classified next step. |
 | `artifact` | Name/id and optional thumbnail, plus an inline preview only when the result carries inline content. |
 | `export` | Export file name, format badge and formatted byte size. |
-| `designSystem` | Title, status, category, surface, source, summary, up to 12 palette swatches (colored only for valid hex values) and up to 8 font names. |
+| `designSystem` | Title, status, category, surface, source, summary, up to 8 palette swatches (colored only for valid hex values) and up to 8 font names. |
 | `designSystemList` | Table of name, category, palette and source (first 8 rows, expandable). |
 | `skillList` | Table of skill, category, mode and description (first 8 rows, expandable). |
 | `pluginList` | Table of plugin, version, trust and description (first 8 rows, expandable). |
@@ -70,16 +70,16 @@ Safety and offline behavior:
 - Open Design cards and their inline previews make no daemon or proxy requests in static exports. Standard session exports retain their existing `marked`/`highlight.js` downloads; only an external link the user chooses to click adds another request.
 - Media task cards never submit generation or poll the daemon; they render only the receipt or wait snapshot stored in the tool result. Outputs flagged `intentionalStub` or `usedStubFallback` are labeled as placeholders and never presented as generated deliverables.
 
-To explore the cards without a daemon, run `bun run mock-host` and `bun run dev`: the scripted host includes a built-in gallery of captured reference-daemon-style results covering most kinds above. For visual verification, screenshots (light and dark, one per card kind) can be saved to `/fast/scratch/opendesign/collab/shots/`; those captures are development artifacts and are not shipped with the package.
+To explore the cards without a daemon, run `bun run mock-host` and `bun run dev`: the scripted host includes a built-in gallery of captured reference-daemon-style results covering most kinds above.
 
 To exercise the same renderers in a real exported session, keep `omp` on `PATH` and run:
 
 ```sh
 # Optional: verify a viewer build without touching the normal generated manifest.
-bun run gen:export-viewer -- --out-dir /fast/scratch/opendesign/collab/export-build
+bun run gen:export-viewer -- --out-dir ./build/collab/export-build
 
 # Export the fixture and inline the local viewer plus SRI-verified shared libraries.
-bun scripts/export-fixture.ts --offline /fast/scratch/opendesign/collab/collab-fixture-offline.html
+bun scripts/export-fixture.ts --offline ./build/collab/collab-fixture-offline.html
 ```
 
 The offline export makes no network requests when opened. Generation downloads the two pinned shared libraries once and verifies their existing SRI hashes before inlining them. The HTML, viewer build, and screenshots are development artifacts; do not commit them.
