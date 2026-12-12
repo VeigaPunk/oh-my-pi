@@ -9,6 +9,8 @@ import type { WorkerClient } from "../extension/panel/worker-client";
 
 const originalFetch = globalThis.fetch;
 const credential = "ephemeral-test-value";
+/** Preview scopes are 43-character capabilities; shorter test names fail core validation. */
+const SCOPE = "s".repeat(43);
 
 function credentialWorker(): WorkerClient {
 	return {
@@ -212,8 +214,8 @@ describe("createOpenDesignGateway", () => {
 			if (target.endsWith("/projects/project-one/preview-scope")) {
 				scopeBody = String(init?.body);
 				return Response.json({
-					scope: "scope-one",
-					url: "/api/open-design/preview/scope-one/index.html",
+					scope: SCOPE,
+					url: `/api/open-design/preview/${SCOPE}/index.html`,
 					expiresAt: 1_800_000_000_000,
 				});
 			}
@@ -223,7 +225,7 @@ describe("createOpenDesignGateway", () => {
 		const gateway = await createOpenDesignGateway(credentialWorker());
 		expect(await gateway.preview("project-one")).toEqual({
 			contentType: "text/html; charset=utf-8",
-			url: "http://127.0.0.1:43123/api/open-design/preview/scope-one/index.html",
+			url: `http://127.0.0.1:43123/api/open-design/preview/${SCOPE}/index.html`,
 			expiresAt: 1_800_000_000_000,
 		});
 		expect(JSON.parse(scopeBody)).toEqual({ entry: "index.html" });
@@ -233,7 +235,7 @@ describe("createOpenDesignGateway", () => {
 
 	it("refuses preview capabilities from another origin or outside the preview prefix", async () => {
 		for (const scoped of [
-			"https://evil.example/api/open-design/preview/scope-one/index.html",
+			`https://evil.example/api/open-design/preview/${SCOPE}/index.html`,
 			"//evil.example/preview",
 			"/api/open-design/files/index.html",
 		]) {
@@ -241,11 +243,11 @@ describe("createOpenDesignGateway", () => {
 				const target = String(input);
 				if (target.endsWith("/preview-url")) return Response.json({ file: "index.html" });
 				if (target.endsWith("/preview-scope"))
-					return Response.json({ scope: "scope-one", url: scoped, expiresAt: 1_800_000_000_000 });
+					return Response.json({ scope: SCOPE, url: scoped, expiresAt: 1_800_000_000_000 });
 				throw new Error(`Unexpected request: ${target}`);
 			});
 			const gateway = await createOpenDesignGateway(credentialWorker());
-			await expect(gateway.preview("project-one")).rejects.toThrow("untrusted preview URL");
+			await expect(gateway.preview("project-one")).rejects.toThrow("invalid preview scope");
 		}
 	});
 

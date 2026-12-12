@@ -1029,7 +1029,9 @@ export class RelayBridge {
 		try {
 			this.#openDesign?.revokedBearer?.(token);
 		} catch (error) {
-			this.#log("open design bearer revocation failed", { error: error instanceof Error ? error.name : typeof error });
+			this.#log("open design bearer revocation failed", {
+				error: error instanceof Error ? error.name : typeof error,
+			});
 		}
 	}
 

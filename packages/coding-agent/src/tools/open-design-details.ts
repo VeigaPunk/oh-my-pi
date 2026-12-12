@@ -1519,7 +1519,7 @@ function requestOptions(id: string | undefined, signal: AbortSignal | undefined)
 }
 
 /** One optional daemon read; failures mean the details omit this information. */
-async function optionalRequest<K extends Exclude<OpenDesignAction, "generateMedia" | "waitMediaTask">>(
+async function optionalRequest<K extends Exclude<OpenDesignAction, "generateMedia" | "waitMediaTask" | "mediaTasks">>(
 	client: OpenDesignClient,
 	action: K,
 	options: OpenDesignRequest,

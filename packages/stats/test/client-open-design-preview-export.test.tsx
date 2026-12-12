@@ -11,6 +11,9 @@ type FetchInit = RequestInit | BunFetchRequestInit;
 
 const API = "/api/open-design";
 const THIRTY_MINUTES = 30 * 60_000;
+/** The daemon mints 43-character capabilities; a shorter fixture is rejected before rendering. */
+const previewScope = (n: number): string => String(n).padStart(43, "0");
+const EXPIRED_SCOPE = "e".repeat(43);
 const LIVE_SYNC = {
 	phase: "idle",
 	current: 0,
@@ -181,10 +184,7 @@ async function mountDetail(projectId: string): Promise<Mounted> {
 			});
 		},
 		iframeSources() {
-			return Array.from(
-				domWindow.document.querySelectorAll("iframe"),
-				iframe => iframe.getAttribute("src") ?? "",
-			);
+			return Array.from(domWindow.document.querySelectorAll("iframe"), iframe => iframe.getAttribute("src") ?? "");
 		},
 		findButton(label: string) {
 			const button = Array.from(domWindow.document.querySelectorAll("button")).find(
@@ -253,9 +253,10 @@ describe("Open Design project preview scope", () => {
 				const body = jsonBody(init) as { entry?: string };
 				scopePosts.push(body);
 				scopeSeq += 1;
+				const scope = previewScope(scopeSeq);
 				return Response.json({
-					scope: `scope-${scopeSeq}`,
-					url: `${API}/preview/scope-${scopeSeq}/${body.entry ?? ""}`,
+					scope,
+					url: `${API}/preview/${scope}/${body.entry ?? ""}`,
 					expiresAt: now + THIRTY_MINUTES,
 				});
 			}
@@ -266,7 +267,7 @@ describe("Open Design project preview scope", () => {
 		await flush();
 
 		expect(scopePosts).toEqual([{ entry: "index.html" }]);
-		const mintedUrl = `${API}/preview/scope-1/index.html`;
+		const mintedUrl = `${API}/preview/${previewScope(1)}/index.html`;
 		expect(view.iframeSources()).toEqual([mintedUrl]);
 
 		// Let a live revalidation pass the query hook's 1.5 s throttle, then
@@ -305,9 +306,10 @@ describe("Open Design project preview scope", () => {
 				scopePosts.push(body);
 				scopeSeq += 1;
 				if (body.entry === "about.html") return aboutMint.promise;
+				const scope = previewScope(scopeSeq);
 				return Response.json({
-					scope: `scope-${scopeSeq}`,
-					url: `${API}/preview/scope-${scopeSeq}/${body.entry ?? ""}`,
+					scope,
+					url: `${API}/preview/${scope}/${body.entry ?? ""}`,
 					expiresAt: now + THIRTY_MINUTES,
 				});
 			}
@@ -318,7 +320,7 @@ describe("Open Design project preview scope", () => {
 		await flush();
 
 		expect(scopePosts).toEqual([{ entry: "index.html" }]);
-		expect(view.iframeSources()).toEqual([`${API}/preview/scope-1/index.html`]);
+		expect(view.iframeSources()).toEqual([`${API}/preview/${previewScope(1)}/index.html`]);
 
 		await view.selectPreviewFile("about.html");
 		await flush();
@@ -330,14 +332,14 @@ describe("Open Design project preview scope", () => {
 		await act(async () => {
 			aboutMint.resolve(
 				Response.json({
-					scope: "scope-2",
-					url: `${API}/preview/scope-2/about.html`,
+					scope: previewScope(2),
+					url: `${API}/preview/${previewScope(2)}/about.html`,
 					expiresAt: now + THIRTY_MINUTES,
 				}),
 			);
 		});
 		await flush();
-		expect(view.iframeSources()).toEqual([`${API}/preview/scope-2/about.html`]);
+		expect(view.iframeSources()).toEqual([`${API}/preview/${previewScope(2)}/about.html`]);
 
 		// The held scope is still inside its five-minute refresh window: the
 		// periodic check must not mint a third one.
@@ -353,7 +355,7 @@ describe("Open Design project preview scope", () => {
 		vi.spyOn(Date, "now").mockImplementation(() => now);
 
 		let scopePosts = 0;
-		const expiredUrl = `${API}/preview/expired/index.html`;
+		const expiredUrl = `${API}/preview/${EXPIRED_SCOPE}/index.html`;
 		// Every mint after the expired one stays pending: nothing may replace the
 		// dead scope on screen until the periodic check mints a new one.
 		const pendingMint = Promise.withResolvers<Response>().promise;
@@ -362,15 +364,14 @@ describe("Open Design project preview scope", () => {
 			const method = (init?.method ?? "GET").toUpperCase();
 			if (path === `${API}/session`) return Response.json({ token: "test-token" });
 			if (path === `${API}/projects/${projectId}`) return projectReply(projectId);
-			if (path === `${API}/projects/${projectId}/files`)
-				return Response.json({ files: [htmlFile("index.html")] });
+			if (path === `${API}/projects/${projectId}/files`) return Response.json({ files: [htmlFile("index.html")] });
 			if (path === `${API}/projects/${projectId}/conversations`) return Response.json({ conversations: [] });
 			if (path === `${API}/projects/${projectId}/deployments`) return Response.json({ deployments: [] });
 			if (path === `${API}/projects/${projectId}/media/tasks`) return Response.json({ tasks: [] });
 			if (path === `${API}/projects/${projectId}/preview-scope` && method === "POST") {
 				scopePosts += 1;
 				if (scopePosts === 1) {
-					return Response.json({ scope: "expired", url: expiredUrl, expiresAt: now + 1_000 });
+					return Response.json({ scope: EXPIRED_SCOPE, url: expiredUrl, expiresAt: now + 1_000 });
 				}
 				return pendingMint;
 			}
@@ -429,8 +430,8 @@ describe("Open Design project export", () => {
 			if (path === `${API}/projects/${projectId}/media/tasks`) return Response.json({ tasks: [] });
 			if (path === `${API}/projects/${projectId}/preview-scope` && method === "POST")
 				return Response.json({
-					scope: "scope-1",
-					url: `${API}/preview/scope-1/index.html`,
+					scope: previewScope(1),
+					url: `${API}/preview/${previewScope(1)}/index.html`,
 					expiresAt: Date.now() + THIRTY_MINUTES,
 				});
 			if (path === `${API}/projects/${projectId}/export` && method === "POST") {
