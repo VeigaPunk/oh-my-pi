@@ -1,7 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { MEDIA_FAILURE_NEXT_STEPS } from "@oh-my-pi/open-design/contract";
+import { parse as parseHtml } from "parse5";
 import {
 	MAX_IMAGE_DATA_URL_BYTES,
+	MAX_PREVIEW_HTML_CHARS,
+	PREVIEW_CSP,
 	formatByteSize,
 	isMediaTaskSnapshot,
 	mediaNextStep,
@@ -71,15 +74,18 @@ describe("safeExternalUrl", () => {
 });
 
 describe("safeImageDataUrl", () => {
-	it("accepts png/jpeg/webp/gif base64 payloads and preserves the input", () => {
+	it("accepts signature-checked png/jpeg/webp/gif base64 payloads and preserves the input", () => {
 		const png = "data:image/png;base64,iVBORw0KGgo=";
 		expect(safeImageDataUrl(png)).toBe(png);
-		for (const mime of ["jpeg", "webp", "gif"]) {
-			const url = `data:image/${mime};base64,AAAA`;
+		for (const url of [
+			"data:image/jpeg;base64,/9j/",
+			"data:image/webp;base64,UklGRgAAAABXRUJQ",
+			"data:image/gif;base64,R0lGODlh",
+		]) {
 			expect(safeImageDataUrl(url)).toBe(url);
 		}
 		expect(safeImageDataUrl("DATA:IMAGE/PNG;BASE64,iVBORw0KGgo=")).toBe("DATA:IMAGE/PNG;BASE64,iVBORw0KGgo=");
-		expect(safeImageDataUrl("data:image/png;base64,AA==")).toBe("data:image/png;base64,AA==");
+		expect(safeImageDataUrl("data:image/png;base64,AAAA")).toBeNull();
 	});
 
 	it("rejects SVG, AVIF, other schemes and malformed base64", () => {
@@ -106,10 +112,15 @@ describe("safeImageDataUrl", () => {
 		}
 	});
 
-	it("enforces the 64 KiB decoded-size boundary", () => {
-		const atLimit = `data:image/png;base64,${btoa("A".repeat(MAX_IMAGE_DATA_URL_BYTES))}`;
+	it("enforces the contract's 64 KiB total-data-URL boundary", () => {
+		const prefix = "data:image/png;base64,";
+		const payloadChars = Math.floor((MAX_IMAGE_DATA_URL_BYTES - prefix.length) / 4) * 4;
+		const decodedChars = (payloadChars / 4) * 3;
+		const atLimit = `${prefix}${btoa(`\x89PNG\r\n\x1a\n${"A".repeat(decodedChars - 8)}`)}`;
+		expect(atLimit.length).toBeLessThanOrEqual(MAX_IMAGE_DATA_URL_BYTES);
 		expect(safeImageDataUrl(atLimit)).toBe(atLimit);
-		const overLimit = `data:image/png;base64,${btoa("A".repeat(MAX_IMAGE_DATA_URL_BYTES + 1))}`;
+		const overLimit = `${prefix}${btoa(`\x89PNG\r\n\x1a\n${"A".repeat(decodedChars - 4)}`)}`;
+		expect(overLimit.length).toBeGreaterThan(MAX_IMAGE_DATA_URL_BYTES);
 		expect(safeImageDataUrl(overLimit)).toBeNull();
 	});
 });
@@ -119,13 +130,16 @@ describe("formatByteSize", () => {
 		expect(formatByteSize(0)).toBe("0 B");
 		expect(formatByteSize(512)).toBe("512 B");
 		expect(formatByteSize(1023)).toBe("1023 B");
-		expect(formatByteSize(1024)).toBe("1 KB");
-		expect(formatByteSize(1536)).toBe("1.5 KB");
-		expect(formatByteSize(10 * 1024)).toBe("10 KB");
-		expect(formatByteSize(1024 * 1024)).toBe("1 MB");
-		expect(formatByteSize(Math.round(2.3 * 1024 * 1024))).toBe("2.3 MB");
-		expect(formatByteSize(5 * 1024 ** 3)).toBe("5 GB");
-		expect(formatByteSize(2 * 1024 ** 4)).toBe("2 TB");
+		expect(formatByteSize(1024)).toBe("1 KiB");
+		expect(formatByteSize(1536)).toBe("1.5 KiB");
+		expect(formatByteSize(10 * 1024)).toBe("10 KiB");
+		expect(formatByteSize(1024 * 1024)).toBe("1 MiB");
+		expect(formatByteSize(Math.round(2.3 * 1024 * 1024))).toBe("2.3 MiB");
+		expect(formatByteSize(5 * 1024 ** 3)).toBe("5 GiB");
+		expect(formatByteSize(2 * 1024 ** 4)).toBe("2 TiB");
+		expect(formatByteSize(1023.6)).toBe("1 KiB");
+		expect(formatByteSize(1024 ** 2 - 1)).toBe("1 MiB");
+		expect(formatByteSize(1024 ** 3 - 1)).toBe("1 GiB");
 	});
 
 	it("rejects negative, non-finite and non-number input", () => {
@@ -135,154 +149,104 @@ describe("formatByteSize", () => {
 	});
 });
 
+interface ParsedNode {
+	nodeName: string;
+	attrs?: { name: string; value: string }[];
+	childNodes?: ParsedNode[];
+	content?: ParsedNode;
+}
+
+function parsedElements(root: ParsedNode): ParsedNode[] {
+	const elements: ParsedNode[] = [];
+	const visit = (node: ParsedNode) => {
+		elements.push(node);
+		for (const child of node.childNodes ?? []) visit(child);
+		if (node.content) visit(node.content);
+	};
+	visit(root);
+	return elements;
+}
+
+function attr(node: ParsedNode, name: string): string | null {
+	return node.attrs?.find(attribute => attribute.name === name)?.value ?? null;
+}
+
 describe("sandboxedPreviewDocument", () => {
-	it("injects the CSP meta immediately after an existing head", () => {
-		const input = '<html><head><title>T</title></head><body><img src="https://example.com/x.png"></body></html>';
-		const result = preview(input);
-		expect(result.startsWith('<html><head><meta http-equiv="Content-Security-Policy"')).toBe(true);
-		expect(result.endsWith('<title>T</title></head><body><img src="https://example.com/x.png"></body></html>')).toBe(
-			true,
+	it("puts exactly one full CSP meta in the parser's actual document head", () => {
+		const result = preview(
+			'<html><head><title>T</title></head><body><img src="https://example.com/x.png"></body></html>',
 		);
+		const tree = parseHtml(result) as unknown as ParsedNode;
+		const html = parsedElements(tree).find(node => node.nodeName === "html");
+		const head = html?.childNodes?.find(node => node.nodeName === "head");
+		const csp = parsedElements(tree).filter(
+			node => node.nodeName === "meta" && attr(node, "http-equiv")?.toLowerCase() === "content-security-policy",
+		);
+		expect(csp).toHaveLength(1);
+		expect(head?.childNodes).toContain(csp[0]);
+		expect(attr(csp[0], "content")).toBe(PREVIEW_CSP);
+		expect(cspOf(result)).toContain("object-src 'none'");
+		expect(cspOf(result)).toContain("base-uri 'none'");
+		expect(cspOf(result)).toContain("form-action 'none'");
 	});
 
-	it("writes a CSP that forbids every network source", () => {
-		const csp = cspOf(preview("<html><head></head><body></body></html>"));
-		for (const directive of [
-			"default-src 'none'",
-			"img-src data: blob:",
-			"media-src data: blob:",
-			"font-src data:",
-			"style-src 'unsafe-inline'",
-			"script-src 'unsafe-inline'",
-		]) {
-			expect(csp).toContain(directive);
+	it("removes every authored http-equiv meta while preserving charset and body content", () => {
+		const result = preview(
+			'<meta charset="utf-8"><meta http-equiv="refresh" content="0;url=https://example.com/">' +
+				'<meta HTTP-EQUIV=Content-Security-Policy content="default-src *"><meta http-equiv><p>x</p>',
+		);
+		const tree = parseHtml(result) as unknown as ParsedNode;
+		const pragmas = parsedElements(tree).filter(
+			node => node.nodeName === "meta" && attr(node, "http-equiv") !== null,
+		);
+		expect(pragmas).toHaveLength(1);
+		expect(attr(pragmas[0], "http-equiv")).toBe("Content-Security-Policy");
+		expect(result).toContain('<meta charset="utf-8">');
+		expect(result).toContain("<p>x</p>");
+		expect(result).not.toContain("example.com");
+	});
+
+	it("leaves no refresh navigation or network permission in hostile parse5 trees", () => {
+		const cases = [
+			'<!--><meta http-equiv="refresh" content="0;url=https://attacker.example/empty-comment">',
+			'<!--a--!><meta http-equiv="refresh" content="0;url=https://attacker.example/bang-comment">',
+			'<!x "> <meta http-equiv="refresh" content="0;url=https://attacker.example/bogus-comment">',
+			'<meta http-equiv="&#114efresh" content="0;url=https://attacker.example/decimal">',
+			'<meta http-equiv="re&#x66resh" content="0;url=https://attacker.example/hex">',
+			'<svg><title><meta http-equiv="refresh" content="0;url=https://attacker.example/foreign"></title></svg>',
+			'<!x "a><template>b" c><head><meta http-equiv="refresh" content="0;url=https://attacker.example/template">',
+			'<!x "a><body>b" c><head><meta http-equiv="refresh" content="0;url=https://attacker.example/body">',
+			'<img src="https://attacker.example/pixel.png"><form action="https://attacker.example/submit"><base href="https://attacker.example/">',
+		];
+		for (const input of cases) {
+			const tree = parseHtml(preview(input)) as unknown as ParsedNode;
+			const elements = parsedElements(tree);
+			const html = elements.find(node => node.nodeName === "html");
+			const head = html?.childNodes?.find(node => node.nodeName === "head");
+			const metas = elements.filter(node => node.nodeName === "meta" && attr(node, "http-equiv") !== null);
+			expect(metas).toHaveLength(1);
+			expect(attr(metas[0], "http-equiv")).toBe("Content-Security-Policy");
+			expect(attr(metas[0], "content")).toBe(PREVIEW_CSP);
+			expect(head?.childNodes).toContain(metas[0]);
+			expect(elements.some(node => node.nodeName === "meta" && attr(node, "http-equiv") === "refresh")).toBe(false);
 		}
-		expect(csp).not.toContain("http:");
-		expect(csp).not.toContain("https:");
-		expect(csp).not.toContain("*");
 	});
 
-	it("matches an uppercase head tag and keeps its attributes", () => {
-		const result = preview('<!doctype html><HEAD data-theme="dark"><title>x</title></HEAD><body>y</body>');
-		expect(result.startsWith('<!doctype html><HEAD data-theme="dark"><meta ')).toBe(true);
-		expect(result.endsWith("<title>x</title></HEAD><body>y</body>")).toBe(true);
+	it("keeps inert commented pragmas as comments, not live elements", () => {
+		const input = '<!-- <meta http-equiv="refresh" content="0;url=https://example.com/"> --><p>x</p>';
+		const tree = parseHtml(preview(input)) as unknown as ParsedNode;
+		expect(
+			parsedElements(tree).some(node => node.nodeName === "meta" && attr(node, "http-equiv") === "refresh"),
+		).toBe(false);
 	});
 
-	it("inserts a new head after html instead of treating header as head", () => {
-		const result = preview("<html><body><header>Nav</header></body></html>");
-		expect(result.startsWith("<html><head><meta ")).toBe(true);
-		expect(result).toContain("<body><header>Nav</header></body>");
-	});
-
-	it("does not confuse > inside an html attribute for the tag end", () => {
-		const result = preview('<html data-note="a>b"><body>x</body></html>');
-		expect(result.startsWith('<html data-note="a>b"><head><meta ')).toBe(true);
-		expect(result.endsWith("<body>x</body></html>")).toBe(true);
-	});
-
-	it("ignores head tags inside comments", () => {
-		const result = preview("<!-- <head><title>fake</title></head> --><html><body>x</body></html>");
-		expect(result.startsWith("<!-- <head><title>fake</title></head> --><html><head><meta ")).toBe(true);
-		expect(result).toContain("<body>x</body>");
-	});
-
-	it("prefixes fragments without head or html and leaves them intact", () => {
-		const input = '<p class="intro">Hello <strong>design</strong></p>';
-		const result = preview(input);
-		expect(result.startsWith('<meta http-equiv="Content-Security-Policy"')).toBe(true);
-		expect(result.endsWith(input)).toBe(true);
-		expect(cspOf(result)).toContain("default-src 'none'");
-	});
-
-	it("rejects empty and non-string documents", () => {
+	it("rejects empty, non-string and oversized documents", () => {
 		expect(sandboxedPreviewDocument("")).toBeNull();
 		expect(sandboxedPreviewDocument("   \n\t")).toBeNull();
 		expect(sandboxedPreviewDocument(null)).toBeNull();
 		expect(sandboxedPreviewDocument(42)).toBeNull();
-	});
-
-	it("never injects the meta into a script string, where it would be text and not a policy", () => {
-		const input = '<script>var h="<head>";</script><img src="https://example.com/b.png">';
-		const result = preview(input);
-		expect(result).toBe(`<meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">${input}`);
-		expect(cspOf(result)).toContain("default-src 'none'");
-	});
-
-	it("never injects the meta into a quoted attribute value", () => {
-		const input = '<div title="<head>"></div><img src="https://example.com/a.png">';
-		const result = preview(input);
-		expect(result).toBe(`<meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">${input}`);
-	});
-
-	it("skips head-like text in comments, style and textarea", () => {
-		const input =
-			'<!-- <head> --><style>.a::before{content:"<head>"}</style><textarea><head></textarea>' +
-			'<img src="https://example.com/e.png">';
-		const result = preview(input);
-		expect(result).toBe(`<meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">${input}`);
-	});
-
-	it("keeps the real head when a comment containing one precedes it", () => {
-		const input =
-			"<!-- <head><title>fake</title></head> --><!doctype html><html><head><title>T</title></head><body>x</body></html>";
-		const result = preview(input);
-		expect(result).toBe(
-			"<!-- <head><title>fake</title></head> -->" +
-				`<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">` +
-				"<title>T</title></head><body>x</body></html>",
-		);
-	});
-
-	it("finds the head after an attribute value that contains a closing bracket", () => {
-		const input = '<html data-note="a>b"><head data-x="c>d"><title>T</title></head><body>y</body></html>';
-		const result = preview(input);
-		expect(result).toBe(
-			`<html data-note="a>b"><head data-x="c>d"><meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">` +
-				"<title>T</title></head><body>y</body></html>",
-		);
-	});
-
-	it("puts the meta after the doctype when no head or html element exists", () => {
-		const input = '<!doctype html><body><img src="https://example.com/c.png"></body>';
-		const result = preview(input);
-		expect(result).toBe(
-			`<!doctype html><meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">` +
-				'<body><img src="https://example.com/c.png"></body>',
-		);
-	});
-
-	it("wraps the meta in a head after html, never inside a head-like attribute or comment", () => {
-		const input = '<!-- <html> --><html data-note="<head>"><body>x</body></html>';
-		const result = preview(input);
-		expect(result).toBe(
-			`<!-- <html> --><html data-note="<head>"><head><meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">` +
-				"</head><body>x</body></html>",
-		);
-	});
-
-	it("drops real refresh pragmas, including entity-spelled and unquoted ones", () => {
-		const input =
-			'<!doctype html><html><head><meta charset="utf-8">' +
-			'<meta http-equiv="refresh" content="0;url=https://example.com/">' +
-			"<META HTTP-EQUIV=refresh CONTENT='0;url=https://example.com/2'>" +
-			'<meta http-equiv="&#114;efresh" content="0;url=https://example.com/3">' +
-			"</head><body>x</body></html>";
-		const result = preview(input);
-		expect(result).not.toContain("example.com");
-		expect(result).not.toMatch(/http-equiv="?(?:&#114;)?refresh/i);
-		expect(result).toContain('<meta charset="utf-8">');
-		expect(result).toContain("<body>x</body>");
-		expect(result.startsWith('<!doctype html><html><head><meta http-equiv="Content-Security-Policy"')).toBe(true);
-	});
-
-	it("keeps refresh pragmas that are only text inside comments, scripts and attributes", () => {
-		const input =
-			'<!-- <meta http-equiv="refresh" content="0;url=https://example.com/1"> -->' +
-			'<script>var m=\'<meta http-equiv="refresh" content="0;url=https://example.com/2">\';</script>' +
-			'<div title="<meta http-equiv=refresh content=0;url=https://example.com/3>"></div><p>x</p>';
-		expect(preview(input)).toBe(
-			`<meta http-equiv="Content-Security-Policy" content="${cspOf(preview(input))}">${input}`,
-		);
+		expect(sandboxedPreviewDocument("x".repeat(MAX_PREVIEW_HTML_CHARS + 1))).toBeNull();
+		expect(sandboxedPreviewDocument("x".repeat(MAX_PREVIEW_HTML_CHARS))).not.toBeNull();
 	});
 });
 
@@ -350,7 +314,7 @@ describe("mediaNextStep", () => {
 	it("classifies a paid resubmission as a manual confirmation and rejects unknown codes", () => {
 		const view = mediaNextStep("confirm-paid-resubmission");
 		expect(view?.label).toBe("Confirm paid resubmission");
-		expect(view?.guidance).toContain("charges");
+		expect(view?.guidance).toContain("paid resubmission");
 		expect(mediaNextStep("auto-retry")).toBeNull();
 		expect(mediaNextStep(null)).toBeNull();
 	});

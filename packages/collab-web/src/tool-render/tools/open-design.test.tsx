@@ -1,24 +1,28 @@
 import { describe, expect, it } from "bun:test";
+import type { OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
 import type { SessionEntry, ToolResultMessage } from "@oh-my-pi/pi-wire";
 import { renderToStaticMarkup } from "react-dom/server";
 import { makeOpenDesignFixtureEntries } from "../../../scripts/open-design-fixture";
 import type { ToolResultLike } from "../types";
 import { ToolView } from "../ToolView";
+import { ArtifactBody, CompactTable, FileTable } from "./open-design";
 
-const EXPECTED_KINDS = [
-	"status",
-	"project",
-	"projectList",
-	"run",
-	"artifact",
-	"export",
-	"designSystem",
-	"designSystemList",
-	"skillList",
-	"pluginList",
-	"deploy",
-	"error",
-] as const;
+const EXPECTED_KINDS = {
+	status: true,
+	project: true,
+	projectList: true,
+	run: true,
+	mediaTask: true,
+	artifact: true,
+	export: true,
+	designSystem: true,
+	designSystemList: true,
+	skillList: true,
+	pluginList: true,
+	deploy: true,
+	error: true,
+} satisfies Record<OpenDesignToolDetails["kind"], true>;
+const KIND_NAMES = Object.keys(EXPECTED_KINDS);
 
 const FIXTURE_ENTRIES = makeOpenDesignFixtureEntries("open-design-test", 1_797_027_766_477, "test/model");
 
@@ -63,12 +67,11 @@ function card(kind: string): string {
 
 describe("open_design fixture gallery", () => {
 	it("dispatches every details kind to a dedicated card instead of the generic JSON body", () => {
-		expect([...CARDS.keys()].sort()).toEqual([...EXPECTED_KINDS].sort());
-		for (const kind of EXPECTED_KINDS) {
+		expect([...CARDS.keys()].sort()).toEqual(KIND_NAMES.sort());
+		for (const kind of KIND_NAMES) {
 			const html = card(kind);
 			expect(html).toContain('class="tv-body"');
-			// The generic fallback prints the args as a titled JSON block.
-			expect(html).not.toContain('class="tv-out-title"');
+			expect(html).toMatch(/tv-(?:od|kv|badge)/);
 		}
 	});
 
@@ -78,48 +81,46 @@ describe("open_design fixture gallery", () => {
 		expect(html).toContain('<span class="tv-badge tv-badge--ok">reachable</span>');
 		expect(html).toContain('<span class="tv-kv-key">version</span><span class="tv-kv-val">0.27.4</span>');
 		expect(html).toContain('<span class="tv-kv-val">http://127.0.0.1:7456/</span>');
-		expect(html).toContain('<span class="tv-kv-key">auth</span><span class="tv-kv-val">configured=no</span>');
+		expect(html).toContain('<span class="tv-kv-key">auth</span><span class="tv-kv-val">none</span>');
 		expect(html).toContain("Open Design 0.27.4 is reachable on the host.");
 	});
 
-	it("renders a project with its files, thumbnail and safe https preview link", () => {
+	it("renders a producer-shaped project with files, thumbnail and host-only preview path", () => {
 		const html = card("project");
 		expect(html).toContain("<strong>OMP Collab Fixture</strong>");
 		expect(html).toContain('<span class="tv-kv-key">project</span><span class="tv-kv-val">omp-collab-fixture</span>');
 		expect(html).toContain('<span class="tv-kv-key">design system</span><span class="tv-kv-val">airbnb</span>');
 		expect(html).toContain("Files · 4");
-		expect(html).toContain('<span class="tv-od-file-name" role="cell" title="index.html">index.html</span>');
-		expect(html).toContain('<span class="tv-od-file-meta" role="cell">html · 13 KB</span>');
-		expect(html).toContain(
-			'<span class="tv-od-file-name" role="cell" title="assets/hero.png">assets/hero.png</span>',
-		);
-		expect(html).toContain('<span class="tv-od-file-meta" role="cell">image · 180 KB</span>');
+		expect(html).toContain('<th scope="col">Name</th><th scope="col">Type / size</th>');
+		expect(html).toContain('<td class="tv-od-file-name" title="index.html">index.html</td>');
+		expect(html).toContain('<td class="tv-od-file-meta">html · 13 KiB</td>');
+		expect(html).toContain('<td class="tv-od-file-name" title="assets/hero.png">assets/hero.png</td>');
+		expect(html).toContain('<td class="tv-od-file-meta">image · 180 KiB</td>');
 		expect(html).toContain('<img class="tv-od-thumbnail" src="data:image/png;base64,');
 		expect(html).toContain('alt="OMP Collab Fixture thumbnail"');
-		expect(html).toContain(
-			'<a class="tv-od-link" href="https://preview.open-design.test/omp-collab-fixture" target="_blank" rel="noopener noreferrer">',
-		);
-		expect(html).toContain("Open preview");
+		expect(html).toContain("Preview is available from the host; guests never call the daemon proxy.");
+		expect(html).not.toContain("https://preview.open-design.test");
+		expect(html).toContain('<span class="tv-badge tv-badge--accent">running</span>');
 	});
 
 	it("renders the project table with all three rows", () => {
 		const html = card("projectList");
-		expect(html).toContain("<caption>3 projects</caption>");
+		expect(html).toContain("<caption>3 projects shown</caption>");
 		expect(html).toContain(
-			"<tr><td>OMP Collab Fixture</td><td>omp-collab-fixture</td><td>running</td><td>airbnb</td></tr>",
+			'<tr><td title="OMP Collab Fixture">OMP Collab Fixture</td><td title="omp-collab-fixture">omp-collab-fixture</td><td title="running">running</td><td title="airbnb">airbnb</td></tr>',
 		);
 		expect(html).toContain(
-			"<tr><td>Airbnb launch deck</td><td>airbnb-launch-deck</td><td>succeeded</td><td>airbnb</td></tr>",
+			'<tr><td title="Airbnb launch deck">Airbnb launch deck</td><td title="airbnb-launch-deck">airbnb-launch-deck</td><td title="succeeded">succeeded</td><td title="airbnb">airbnb</td></tr>',
 		);
 		expect(html).toContain(
-			"<tr><td>Agentic operations dashboard</td><td>agentic-dashboard</td><td>awaiting_input</td><td>agentic</td></tr>",
+			'<tr><td title="Agentic operations dashboard">Agentic operations dashboard</td><td title="agentic-dashboard">agentic-dashboard</td><td title="awaiting input">awaiting input</td><td title="agentic">agentic</td></tr>',
 		);
 	});
 
 	it("renders run progress, status and recent events", () => {
 		const html = card("run");
 		expect(html).toContain("<strong>run_01KCEXAMPLECOLLAB</strong>");
-		expect(html).toContain('<span class="tv-badge tv-badge--warn">running</span>');
+		expect(html).toContain('<span class="tv-badge tv-badge--accent">running</span>');
 		expect(html).toContain("<span>Progress</span><span>68%</span>");
 		expect(html).toContain('aria-valuenow="68"');
 		expect(html).toContain('<span style="width:68%"></span>');
@@ -135,9 +136,28 @@ describe("open_design fixture gallery", () => {
 		expect(html).toContain('<span class="tv-kv-val">omp-collab-fixture/index.html</span>');
 		expect(html).toContain('<img class="tv-od-thumbnail" src="data:image/png;base64,');
 		expect(html).toContain('alt="index.html thumbnail"');
-		expect(html).toContain('<button type="button" class="tv-od-preview-toggle">Show inline preview</button>');
-		expect(html).toContain("Scripts are isolated; network access is blocked.");
+		expect(html).toContain('class="tv-od-preview-toggle" aria-expanded="false"');
+		expect(html).toContain("Scripts run in an opaque origin; subresource requests are blocked.");
 		expect(html).not.toContain("<iframe");
+	});
+
+	it("renders an expanded artifact with an opaque-origin sandbox and CSP srcDoc", () => {
+		const html = renderToStaticMarkup(
+			<ArtifactBody
+				details={{ kind: "artifact", id: "p/index.html", name: "index.html", content: "<p>Safe</p>" }}
+				initialPreviewOpen
+			/>,
+		);
+		expect(html).toContain('aria-expanded="true"');
+		expect(html).toContain('sandbox="allow-scripts"');
+		expect(html).not.toContain("allow-same-origin");
+		expect(html).toContain('referrerPolicy="no-referrer"');
+		expect(html).toContain('loading="lazy"');
+		expect(html).toContain("srcDoc=");
+		expect(html).toContain(
+			"&lt;!doctype html&gt;&lt;head&gt;&lt;meta http-equiv=&quot;Content-Security-Policy&quot;",
+		);
+		expect(html).toContain("default-src &#x27;none&#x27;");
 	});
 
 	it("renders export file name, format and human-readable size", () => {
@@ -146,7 +166,7 @@ describe("open_design fixture gallery", () => {
 			'<span class="tv-kv-key">file</span><span class="tv-kv-val">omp-collab-fixture.html</span>',
 		);
 		expect(html).toContain('<span class="tv-badge tv-badge--accent">html</span>');
-		expect(html).toContain('<span class="tv-kv-key">size</span><span class="tv-kv-val">180 KB</span>');
+		expect(html).toContain('<span class="tv-kv-key">size</span><span class="tv-kv-val">180 KiB</span>');
 		expect(html).toContain("Standalone HTML export completed.");
 	});
 
@@ -156,8 +176,9 @@ describe("open_design fixture gallery", () => {
 		expect(html).toContain('<span class="tv-badge tv-badge--ok">published</span>');
 		expect(html).toContain('<span class="tv-kv-val">E-Commerce &amp; Retail</span>');
 		expect(html).toContain('<span class="tv-od-section-title">Palette</span>');
-		expect(html).toContain('aria-label="Palette color #ff385c" style="background-color:#ff385c"');
-		expect(html).toContain('aria-label="Palette color #ffffff" style="background-color:#ffffff"');
+		expect(html).toContain('role="list" aria-label="Design system palette"');
+		expect(html).toContain('role="img" aria-label="Palette color #ff385c" style="background-color:#ff385c"');
+		expect(html).toContain('<span class="tv-od-swatch-value">#ffffff</span>');
 		expect(html).toContain(
 			'<span class="tv-od-section-title">Fonts</span><span>Airbnb Cereal · Inter · system-ui</span>',
 		);
@@ -167,27 +188,41 @@ describe("open_design fixture gallery", () => {
 
 	it("renders the design system table with per-row palettes", () => {
 		const html = card("designSystemList");
-		expect(html).toContain("<caption>3 design systems</caption>");
-		expect(html).toContain("<td>Agentic</td><td>Themed &amp; Unique</td>");
+		expect(html).toContain("<caption>3 design systems shown</caption>");
+		expect(html).toContain(
+			'<td title="Agentic">Agentic</td><td title="Themed &amp; Unique">Themed &amp; Unique</td>',
+		);
 		expect(html).toContain('aria-label="Palette color #ff5701"');
-		expect(html).toContain("<td>Airbnb</td><td>E-Commerce &amp; Retail</td>");
-		expect(html).toContain("<td>Airtable</td><td>Design &amp; Creative</td>");
+		expect(html).toContain(
+			'<td title="Airbnb">Airbnb</td><td title="E-Commerce &amp; Retail">E-Commerce &amp; Retail</td>',
+		);
+		expect(html).toContain(
+			'<td title="Airtable">Airtable</td><td title="Design &amp; Creative">Design &amp; Creative</td>',
+		);
 		expect(html).toContain('aria-label="Palette color #1b61c9"');
 	});
 
 	it("renders the skill table with all three skills", () => {
 		const html = card("skillList");
-		expect(html).toContain("<caption>3 skills</caption>");
-		expect(html).toContain("<td>motion-design</td><td>animation-motion</td><td>utility</td>");
+		expect(html).toContain("<caption>3 skills shown</caption>");
+		expect(html).toContain(
+			'<td title="motion-design">motion-design</td><td title="animation-motion">animation-motion</td><td title="utility">utility</td>',
+		);
 		expect(html).toContain("Apply motion craft to an active task: refine a brief, beat map");
-		expect(html).toContain("<td>deck-swiss-international</td><td>marketing</td><td>deck</td>");
-		expect(html).toContain("<td>deck-guizang-editorial</td><td>marketing</td><td>deck</td>");
+		expect(html).toContain(
+			'<td title="deck-swiss-international">deck-swiss-international</td><td title="—">—</td><td title="deck">deck</td>',
+		);
+		expect(html).toContain(
+			'<td title="deck-guizang-editorial">deck-guizang-editorial</td><td title="—">—</td><td title="deck">deck</td>',
+		);
 	});
 
 	it("renders the plugin table with title, version, trust and description", () => {
 		const html = card("pluginList");
-		expect(html).toContain("<caption>3 plugins</caption>");
-		expect(html).toContain("<td>3D Animated Boy Building Lego</td><td>0.1.0</td><td>bundled</td>");
+		expect(html).toContain("<caption>3 plugins shown</caption>");
+		expect(html).toContain(
+			'<td title="3D Animated Boy Building Lego">3D Animated Boy Building Lego</td><td title="0.1.0">0.1.0</td><td title="bundled">bundled</td>',
+		);
 		expect(html).toContain("A multi-shot video prompt in 3D animation style");
 		expect(html).toContain("Travel marketplace. Warm coral accent, photography-driven, rounded UI.");
 		expect(html).toContain("Conversational AI-first interface with minimal controls");
@@ -224,7 +259,7 @@ describe("open_design hostile details", () => {
 		expect(html).not.toContain("javascript:alert(1)");
 		expect(html).not.toContain("href=");
 		expect(html).not.toContain("data:image/svg+xml");
-		expect(html).toContain("Preview is available from the host; guests never call the daemon proxy.");
+		expect(html).toContain("The preview URL is not a safe absolute HTTP(S) link.");
 	});
 
 	it("reports an explicitly empty project file list as zero", () => {
@@ -252,23 +287,6 @@ describe("open_design hostile details", () => {
 		expect(html).toContain("show all 50 of 120 files");
 		expect(html).not.toContain("show all 50 files");
 		expect(html).not.toContain("Files · 50");
-	});
-
-	it("reports the total the producer sets on the files action's project result", () => {
-		// `open_design {action:"files"}` answers with a project details payload: capped rows plus the total.
-		const files = Array.from({ length: 50 }, (_, index) => ({ name: `page-${index}.html` }));
-		const html = render(
-			detailsResult({
-				kind: "project",
-				project: { id: "big", name: "Big" },
-				files,
-				fileCount: 120,
-				summary: "Big · 120 files · showing 50",
-			}),
-		);
-		expect(html).toContain('<span class="tv-kv-key">files</span><span class="tv-kv-val">120</span>');
-		expect(html).toContain("Files · 120");
-		expect(html).toContain("show all 50 of 120 files");
 	});
 
 	it("ignores a fileCount that is not a plausible total for the rows it describes", () => {
@@ -346,6 +364,59 @@ describe("open_design pending results", () => {
 		const html = render({ content: [] });
 		expect(html).toContain('<span class="tv-pattern">status</span>');
 	});
+
+	it("falls back to result text for an unknown future details kind", () => {
+		const html = render({
+			content: [{ type: "text", text: "Future daemon result" }],
+			details: { kind: "futureKind" },
+		});
+		expect(html).toContain("Future daemon result");
+		expect(html).not.toContain("Future daemon result</span></span>");
+	});
+
+	it("renders eight file rows initially and every row when expanded", () => {
+		const files = Array.from({ length: 50 }, (_, index) => ({ name: `page-${index}.html` }));
+		const collapsed = renderToStaticMarkup(<FileTable files={files} total={50} />);
+		expect(collapsed.match(/<tr class="tv-od-file-row"/g)).toHaveLength(8);
+		expect(collapsed).toContain("show all 50 files");
+		const expanded = renderToStaticMarkup(<FileTable files={files} total={50} initialExpanded />);
+		expect(expanded.match(/<tr class="tv-od-file-row"/g)).toHaveLength(50);
+		expect(expanded).toContain("show fewer files");
+	});
+
+	it("caps compact tables at eight rows and expands all rows", () => {
+		const items = Array.from({ length: 9 }, (_, index) => ({ id: `p${index}`, name: `Project ${index}` }));
+		const props = {
+			label: "project",
+			columns: ["Name", "ID"],
+			items,
+			rowKey: (item: { id: string }) => item.id,
+			row: (item: { id: string; name: string }) => [item.name, item.id],
+		};
+		const collapsed = renderToStaticMarkup(<CompactTable {...props} />);
+		expect(collapsed.match(/<tr><td/g)).toHaveLength(8);
+		expect(collapsed).toContain("show all 9");
+		const expanded = renderToStaticMarkup(<CompactTable {...props} initialExpanded />);
+		expect(expanded.match(/<tr><td/g)).toHaveLength(9);
+		expect(expanded).toContain("show fewer");
+		expect(renderToStaticMarkup(<CompactTable {...props} items={[]} />)).toContain("No projects available.");
+	});
+
+	it("renders functional CSS swatches with visible values and hides an empty palette", () => {
+		const functional = render(
+			detailsResult({
+				kind: "designSystem",
+				designSystem: { id: "css", title: "CSS", swatches: ["oklch(60% 0.2 30)", "not a color"] },
+			}),
+		);
+		expect(functional).toContain(
+			'aria-label="Palette color oklch(60% 0.2 30)" style="background-color:oklch(60% 0.2 30)"',
+		);
+		expect(functional).toContain('<span class="tv-od-swatch-value">not a color</span>');
+		expect(functional).not.toContain('aria-label="Palette color not a color" style=');
+		const empty = render(detailsResult({ kind: "designSystem", designSystem: { id: "empty", title: "Empty" } }));
+		expect(empty).not.toContain(">Palette</span>");
+	});
 });
 
 describe("open_design media tasks", () => {
@@ -372,7 +443,7 @@ describe("open_design media tasks", () => {
 		const html = render(
 			detailsResult({
 				kind: "mediaTask",
-				projectId: "omp-collab-fixture",
+				projectId: "task_running_02",
 				summary: "Waiting for the provider to finish.",
 				task: {
 					taskId: "task_running_02",
@@ -386,6 +457,8 @@ describe("open_design media tasks", () => {
 		);
 		expect(html).toContain("<strong>task_running_02</strong>");
 		expect(html).toContain('<span class="tv-badge tv-badge--warn">running</span>');
+		expect(html).not.toContain('<span class="tv-kv-key">project</span>');
+		expect(html).not.toContain(">task_running_02</span></span>");
 		expect(html).toContain("The task is still queued or running; no output file exists yet.");
 		expect(html).toContain('<div class="tv-od-section-title">Progress · 3 lines</div>');
 		expect(html).toContain('<span class="tv-row-val">Provider accepted the job</span>');
@@ -423,7 +496,7 @@ describe("open_design media tasks", () => {
 		expect(html).toContain('<span class="tv-kv-key">model</span><span class="tv-kv-val">flux-pro-1.1</span>');
 		expect(html).toContain('<span class="tv-kv-key">provider</span><span class="tv-kv-val">vela</span>');
 		expect(html).toContain('<span class="tv-kv-key">file</span><span class="tv-kv-val">media/run-01.png</span>');
-		expect(html).toContain('<span class="tv-kv-key">size</span><span class="tv-kv-val">180 KB</span>');
+		expect(html).toContain('<span class="tv-kv-key">size</span><span class="tv-kv-val">180 KiB</span>');
 		expect(html).toContain('<span class="tv-kv-key">mime</span><span class="tv-kv-val">image/png</span>');
 		expect(html).not.toContain("placeholder");
 	});
@@ -494,7 +567,7 @@ describe("open_design media tasks", () => {
 		expect(html).toContain('<span class="tv-kv-key">retryable</span><span class="tv-kv-val">no</span>');
 		expect(html).toContain('<div class="tv-od-section-title">Next step · revise-request</div>');
 		expect(html).toContain("<strong>Revise request</strong>");
-		expect(html).toContain("Adjust the prompt or references, then submit a new generation.");
+		expect(html).toContain("Revise the prompt or references, then submit a new generation.");
 		expect(html).toContain('<span class="tv-row-val">Provider rejected the prompt</span>');
 	});
 
@@ -520,7 +593,43 @@ describe("open_design media tasks", () => {
 		expect(html).toContain("The wait was interrupted before the provider finished.");
 		expect(html).toContain('<div class="tv-od-section-title">Next step · retry-later</div>');
 		expect(html).toContain("<strong>Retry later</strong>");
-		expect(html).toContain("The provider is temporarily unavailable; retry later.");
+		expect(html).toContain("The provider is busy; submit a new generation later.");
+	});
+
+	it("shows producer warnings with placeholder output", () => {
+		const html = render(
+			detailsResult({
+				kind: "mediaTask",
+				task: {
+					taskId: "task_warning",
+					status: "done",
+					startedAt: 1,
+					endedAt: 2,
+					progress: [],
+					nextSince: 0,
+					file: { name: "placeholder.png", intentionalStub: true, warnings: ["Provider output was unavailable."] },
+				},
+			}),
+		);
+		expect(html).toContain("Provider output was unavailable.");
+	});
+
+	it("caps hostile progress windows at twelve lines", () => {
+		const html = render(
+			detailsResult({
+				kind: "mediaTask",
+				task: {
+					taskId: "task_progress",
+					status: "running",
+					startedAt: 1,
+					progress: Array.from({ length: 13 }, (_, index) => `line ${index}`),
+					nextSince: 13,
+				},
+			}),
+		);
+		expect(html.match(/<div class="tv-row">/g)).toHaveLength(12);
+		expect(html).toContain("Showing the last 12 of 13 progress lines.");
+		expect(html).not.toContain("line 0</span>");
 	});
 
 	it("treats an isError result without a structured error as a failure, not a pending task", () => {

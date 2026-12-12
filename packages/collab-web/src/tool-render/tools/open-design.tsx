@@ -7,10 +7,10 @@
  */
 import type { OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { Badge, Kv, KvGrid, Note, ResultText, Row, type Tone } from "../parts";
 import type { ToolRenderer, ToolRenderProps, ToolResultLike } from "../types";
-import { detailsRecord, isRecord, normalizeWs, num, str, truncate } from "../util";
+import { detailsRecord, isRecord, normalizeWs, num, str, stripAnsi, truncate } from "../util";
 import {
 	formatByteSize,
 	isMediaTaskSnapshot,
@@ -26,22 +26,6 @@ import {
 
 type DetailsKind = OpenDesignToolDetails["kind"];
 type Details = Record<string, unknown> & { kind: DetailsKind };
-
-const DETAILS_KINDS: readonly DetailsKind[] = [
-	"status",
-	"project",
-	"projectList",
-	"run",
-	"mediaTask",
-	"artifact",
-	"export",
-	"designSystem",
-	"designSystemList",
-	"skillList",
-	"pluginList",
-	"deploy",
-	"error",
-];
 
 const KIND_LABELS: Record<DetailsKind, string> = {
 	status: "daemon status",
@@ -60,7 +44,7 @@ const KIND_LABELS: Record<DetailsKind, string> = {
 };
 
 function isDetailsKind(value: string | null): value is DetailsKind {
-	return value !== null && (DETAILS_KINDS as readonly string[]).includes(value);
+	return value !== null && Object.hasOwn(KIND_LABELS, value);
 }
 
 function detailsOf(result: ToolResultLike | undefined): Details | null {
@@ -90,12 +74,22 @@ function statusText(value: unknown): string | null {
 
 function statusTone(value: string | null): Tone | undefined {
 	const status = value?.toLowerCase() ?? "";
-	if (["succeeded", "success", "ready", "published", "reachable", "deployed", "completed"].includes(status)) {
+	if (
+		["succeeded", "success", "ready", "live", "published", "reachable", "deployed", "completed", "done"].includes(
+			status,
+		)
+	) {
 		return "ok";
 	}
-	if (["failed", "failure", "error", "unreachable", "canceled", "cancelled"].includes(status)) return "err";
-	if (["running", "queued", "pending", "in_progress", "deploying", "building"].includes(status)) return "warn";
-	return status ? "accent" : undefined;
+	if (["failed", "failure", "error", "unreachable"].includes(status)) return "err";
+	if (["running", "queued", "pending", "in_progress", "deploying", "building"].includes(status)) return "accent";
+	if (["canceled", "cancelled", "interrupted", "paused", "awaiting_input", "incomplete"].includes(status))
+		return "warn";
+	return undefined;
+}
+
+function displayStatus(value: string): string {
+	return value.replaceAll("_", " ");
 }
 
 function countLabel(count: number, singular: string): string {
@@ -112,10 +106,10 @@ function displaySummary(details: Details | null): string | null {
 		}
 		case "project": {
 			const project = isRecord(details.project) ? details.project : {};
-			return firstText(project, ["name", "title", "id"]);
+			return firstText(project, ["name", "id"]);
 		}
 		case "projectList":
-			return countLabel(records(details.projects).length, "project");
+			return `${countLabel(records(details.projects).length, "project")} shown`;
 		case "run": {
 			const run = isRecord(details.run) ? details.run : {};
 			return [firstText(run, ["id"]), statusText(run.status)].filter(Boolean).join(" · ") || null;
@@ -132,17 +126,17 @@ function displaySummary(details: Details | null): string | null {
 		case "artifact":
 			return firstText(details, ["name", "id"]);
 		case "export":
-			return [str(details.format), firstText(details, ["fileName", "filename"])].filter(Boolean).join(" · ") || null;
+			return [str(details.format), str(details.fileName)].filter(Boolean).join(" · ") || null;
 		case "designSystem": {
 			const designSystem = isRecord(details.designSystem) ? details.designSystem : {};
-			return firstText(designSystem, ["title", "name", "id"]);
+			return firstText(designSystem, ["title", "id"]);
 		}
 		case "designSystemList":
-			return countLabel(records(details.designSystems).length, "design system");
+			return `${countLabel(records(details.designSystems).length, "design system")} shown`;
 		case "skillList":
-			return countLabel(records(details.skills).length, "skill");
+			return `${countLabel(records(details.skills).length, "skill")} shown`;
 		case "pluginList":
-			return countLabel(records(details.plugins).length, "plugin");
+			return `${countLabel(records(details.plugins).length, "plugin")} shown`;
 		case "deploy":
 			return (
 				[statusText(details.status), str(details.url) ?? str(details.projectId)].filter(Boolean).join(" · ") || null
@@ -171,9 +165,20 @@ function DetailSummary({ details }: { details: Details }): ReactNode {
 }
 
 function Thumbnail({ details, name }: { details: Details; name: string }): ReactNode {
-	const src = safeImageDataUrl(details.thumbnailDataUrl);
-	if (!src) return null;
-	return <img className="tv-od-thumbnail" src={src} alt={`${name} thumbnail`} loading="lazy" />;
+	const src = useMemo(() => safeImageDataUrl(details.thumbnailDataUrl), [details.thumbnailDataUrl]);
+	const [failedSrc, setFailedSrc] = useState<string | null>(null);
+	if (!src || failedSrc === src) return null;
+	return (
+		<img
+			className="tv-od-thumbnail"
+			src={src}
+			alt={`${name} thumbnail`}
+			loading="lazy"
+			width={480}
+			height={270}
+			onError={() => setFailedSrc(src)}
+		/>
+	);
 }
 
 function ExternalPreviewLink({ value }: { value: unknown }): ReactNode {
@@ -185,18 +190,33 @@ function ExternalPreviewLink({ value }: { value: unknown }): ReactNode {
 			</a>
 		);
 	}
-	if (typeof value === "string" && value.trim()) {
-		return (
-			<span className="tv-od-host-only">
-				Preview is available from the host; guests never call the daemon proxy.
-			</span>
-		);
+	if (typeof value !== "string" || !value.trim()) return null;
+	const text = value.trim();
+	let absolute = text.startsWith("//");
+	try {
+		new URL(text);
+		absolute = true;
+	} catch {
+		// Relative daemon proxy paths are deliberately host-only.
 	}
-	return null;
+	return absolute ? (
+		<Note tone="warn">The preview URL is not a safe absolute HTTP(S) link.</Note>
+	) : (
+		<span className="tv-od-host-only">Preview is available from the host; guests never call the daemon proxy.</span>
+	);
 }
 
-function FileTable({ files, total }: { files: Record<string, unknown>[]; total: number | null }): ReactNode {
-	const [expanded, setExpanded] = useState(false);
+export function FileTable({
+	files,
+	total,
+	initialExpanded = false,
+}: {
+	files: Record<string, unknown>[];
+	total: number | null;
+	initialExpanded?: boolean;
+}): ReactNode {
+	const [expanded, setExpanded] = useState(initialExpanded);
+	const tableId = useId();
 	if (files.length === 0) {
 		return total !== null && total > 0 ? (
 			<div className="tv-od-host-only">{countLabel(total, "file")}; file names are available on the host.</div>
@@ -211,25 +231,39 @@ function FileTable({ files, total }: { files: Record<string, unknown>[]; total: 
 	return (
 		<div className="tv-od-section">
 			<div className="tv-od-section-title">Files · {total ?? files.length}</div>
-			<div className="tv-od-table" role="table" aria-label="Project files">
-				{shown.map((file, index) => {
-					const name = firstText(file, ["name", "fileName", "path"]) ?? `file ${index + 1}`;
-					const kind = firstText(file, ["kind", "type"]);
-					const size = formatByteSize(file.bytes ?? file.size ?? file.sizeBytes);
-					return (
-						<div className="tv-od-file-row" role="row" key={`${name}-${index}`}>
-							<span className="tv-od-file-name" role="cell" title={name}>
-								{name}
-							</span>
-							<span className="tv-od-file-meta" role="cell">
-								{[kind, size].filter(Boolean).join(" · ")}
-							</span>
-						</div>
-					);
-				})}
+			<div className="tv-od-table-wrap">
+				<table id={tableId} className="tv-od-data-table tv-od-file-table" aria-label="Project files">
+					<thead>
+						<tr>
+							<th scope="col">Name</th>
+							<th scope="col">Type / size</th>
+						</tr>
+					</thead>
+					<tbody>
+						{shown.map((file, index) => {
+							const name = str(file.name) ?? `file ${index + 1}`;
+							const kind = str(file.kind);
+							const size = formatByteSize(file.bytes);
+							return (
+								<tr className="tv-od-file-row" key={`${name}-${index}`}>
+									<td className="tv-od-file-name" title={name}>
+										{name}
+									</td>
+									<td className="tv-od-file-meta">{[kind, size].filter(Boolean).join(" · ")}</td>
+								</tr>
+							);
+						})}
+					</tbody>
+				</table>
 			</div>
 			{files.length > 8 && (
-				<button type="button" className="tv-expand" onClick={() => setExpanded(value => !value)}>
+				<button
+					type="button"
+					className="tv-expand"
+					aria-expanded={expanded}
+					aria-controls={tableId}
+					onClick={() => setExpanded(value => !value)}
+				>
 					{expanded ? "show fewer files" : expandLabel}
 				</button>
 			)}
@@ -239,14 +273,13 @@ function FileTable({ files, total }: { files: Record<string, unknown>[]; total: 
 
 function ProjectBody({ details }: { details: Details }): ReactNode {
 	const project = isRecord(details.project) ? details.project : {};
-	const name = firstText(project, ["name", "title", "id"]) ?? "Untitled project";
+	const name = firstText(project, ["name", "id"]) ?? "Untitled project";
 	const id = str(project.id);
 	const designSystemId = str(project.designSystemId);
-	const status = statusText(project.status) ?? statusText(details.status);
-	const detailFiles = records(details.files);
-	const files = detailFiles.length > 0 ? detailFiles : records(project.files);
+	const status = statusText(project.status);
+	const files = records(details.files);
 	// The producer caps the embedded list at 50 and reports the real total in `fileCount`.
-	const embeddedFileCount = Array.isArray(details.files) || Array.isArray(project.files) ? files.length : null;
+	const embeddedFileCount = Array.isArray(details.files) ? files.length : null;
 	const reportedFileCount = num(details.fileCount);
 	// A total below the rows it describes is impossible: keep the rows' own count.
 	const fileCount =
@@ -258,7 +291,7 @@ function ProjectBody({ details }: { details: Details }): ReactNode {
 			<DetailSummary details={details} />
 			<div className="tv-od-project-heading">
 				<strong>{name}</strong>
-				{status && <Badge tone={statusTone(status)}>{status}</Badge>}
+				{status && <Badge tone={statusTone(status)}>{displayStatus(status)}</Badge>}
 			</div>
 			<KvGrid>
 				{id && <Kv k="project">{id}</Kv>}
@@ -272,15 +305,8 @@ function ProjectBody({ details }: { details: Details }): ReactNode {
 	);
 }
 
-function runProgress(run: Record<string, unknown>, details: Details): number | null {
-	const raw = details.progress ?? run.progress;
-	if (isRecord(raw)) {
-		const completed = num(raw.completed) ?? num(raw.current);
-		const total = num(raw.total);
-		if (completed !== null && total !== null && total > 0)
-			return Math.max(0, Math.min(100, (completed / total) * 100));
-	}
-	const value = num(raw);
+function runProgress(details: Details): number | null {
+	const value = num(details.progress);
 	if (value === null || value < 0) return null;
 	return Math.max(0, Math.min(100, value <= 1 ? value * 100 : value));
 }
@@ -290,35 +316,29 @@ interface EventView {
 	message: string | null;
 }
 
-function runEvents(run: Record<string, unknown>, details: Details): EventView[] {
-	const source = Array.isArray(details.events) ? details.events : run.events;
-	if (!Array.isArray(source)) return [];
-	const events: EventView[] = [];
-	for (const item of source) {
-		if (typeof item === "string" && item.trim()) events.push({ label: "event", message: item });
-		if (!isRecord(item)) continue;
-		const label = firstText(item, ["type", "kind", "event", "name"]) ?? "event";
-		const message = firstText(item, ["message", "summary", "text", "detail"]);
-		events.push({ label, message });
-	}
-	return events.slice(-6);
+function runEvents(details: Details): EventView[] {
+	if (!Array.isArray(details.events)) return [];
+	return details.events
+		.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+		.slice(-6)
+		.map(item => ({ label: "event", message: truncate(normalizeWs(stripAnsi(item)), 300) }));
 }
 
 function RunBody({ details }: { details: Details }): ReactNode {
 	const run = isRecord(details.run) ? details.run : {};
-	const id = firstText(run, ["id", "runId"]) ?? "Run";
-	const status = statusText(run.status) ?? statusText(details.status);
-	const progress = runProgress(run, details);
-	const events = runEvents(run, details);
-	const artifactCount = num(run.artifactCount) ?? num(details.artifactCount);
+	const id = str(run.id) ?? "Run";
+	const status = statusText(run.status);
+	const progress = runProgress(details);
+	const events = runEvents(details);
+	const artifactCount = num(run.artifactCount);
 	const projectId = str(run.projectId);
-	const error = firstText(run, ["error", "errorCode"]) ?? str(details.error);
+	const error = firstText(run, ["error", "errorCode"]);
 	return (
 		<>
 			<DetailSummary details={details} />
 			<div className="tv-od-project-heading">
 				<strong>{id}</strong>
-				{status && <Badge tone={statusTone(status)}>{status}</Badge>}
+				{status && <Badge tone={statusTone(status)}>{displayStatus(status)}</Badge>}
 			</div>
 			<KvGrid>
 				{projectId && <Kv k="project">{projectId}</Kv>}
@@ -355,7 +375,7 @@ function RunBody({ details }: { details: Details }): ReactNode {
 					</div>
 				</div>
 			)}
-			{error && <Note tone="err">{error}</Note>}
+			{error && <Note tone="err">{truncate(normalizeWs(stripAnsi(error)), 300)}</Note>}
 		</>
 	);
 }
@@ -371,15 +391,17 @@ function MediaTaskBody({ details, isError }: { details: Details; isError: boolea
 	const status = statusText(task.status);
 	const state = mediaTaskState(status, isError);
 	const snapshot = isMediaTaskSnapshot(task);
-	const projectId = str(details.projectId) ?? str(task.projectId);
-	const surface = (file && str(file.surface)) ?? str(task.surface);
-	const model = (file && str(file.model)) ?? str(task.model);
+	// wait_media_task snapshots do not carry a project id; details.projectId on a receipt does.
+	const projectId = snapshot ? null : str(details.projectId);
+	const surface = file && str(file.surface);
+	const model = file && str(file.model);
 	const providerId = file ? str(file.providerId) : null;
 	const progress = mediaProgressLines(task.progress);
 	const shownProgress = progress.slice(-MEDIA_PROGRESS_LINE_LIMIT);
 	const stubLabels = mediaStubLabels(file);
-	const fileName = file ? firstText(file, ["name", "fileName"]) : null;
-	const fileSize = file ? formatByteSize(file.size ?? file.bytes) : null;
+	const fileName = file ? str(file.name) : null;
+	const fileSize = file ? formatByteSize(file.size) : null;
+	const fileWarnings = file ? stringList(file.warnings, 8) : [];
 	const fileMime = file ? str(file.mime) : null;
 	const errorMessage = error ? firstText(error, ["message"]) : null;
 	const errorCode = error ? firstText(error, ["code"]) : null;
@@ -416,6 +438,7 @@ function MediaTaskBody({ details, isError }: { details: Details; isError: boolea
 			{state === "done" && stubLabels.length > 0 && (
 				<Note tone="warn">
 					{`Placeholder output (${stubLabels.join(" · ")}): this file is not a generated deliverable.`}
+					{fileWarnings.length > 0 && ` ${fileWarnings.join(" ")}`}
 				</Note>
 			)}
 			{(state === "failed" || state === "interrupted") && (
@@ -442,7 +465,7 @@ function MediaTaskBody({ details, isError }: { details: Details; isError: boolea
 							</div>
 						</div>
 					) : (
-						<div className="tv-od-host-only">No next-step guidance was recorded.</div>
+						<div className="tv-od-hint">No next-step guidance was recorded.</div>
 					)}
 				</>
 			)}
@@ -455,7 +478,7 @@ function MediaTaskBody({ details, isError }: { details: Details; isError: boolea
 						))}
 					</div>
 					{progress.length > shownProgress.length && (
-						<div className="tv-od-host-only">
+						<div className="tv-od-hint">
 							Showing the last {shownProgress.length} of {progress.length} progress lines.
 						</div>
 					)}
@@ -465,12 +488,19 @@ function MediaTaskBody({ details, isError }: { details: Details; isError: boolea
 	);
 }
 
-function ArtifactBody({ details }: { details: Details }): ReactNode {
-	const [previewOpen, setPreviewOpen] = useState(false);
+export function ArtifactBody({
+	details,
+	initialPreviewOpen = false,
+}: {
+	details: Details;
+	initialPreviewOpen?: boolean;
+}): ReactNode {
+	const [previewOpen, setPreviewOpen] = useState(initialPreviewOpen);
+	const previewId = useId();
 	const name = firstText(details, ["name", "id"]) ?? "Artifact";
 	const id = str(details.id);
-	const source = details.content ?? details.inlineContent;
-	const preview = sandboxedPreviewDocument(source);
+	const source = details.content;
+	const preview = useMemo(() => sandboxedPreviewDocument(source), [source]);
 	return (
 		<>
 			<DetailSummary details={details} />
@@ -481,21 +511,32 @@ function ArtifactBody({ details }: { details: Details }): ReactNode {
 			<Thumbnail details={details} name={name} />
 			{preview ? (
 				<div className="tv-od-preview">
-					<button type="button" className="tv-od-preview-toggle" onClick={() => setPreviewOpen(value => !value)}>
+					<button
+						type="button"
+						className="tv-od-preview-toggle"
+						aria-expanded={previewOpen}
+						aria-controls={previewId}
+						onClick={() => setPreviewOpen(value => !value)}
+					>
 						{previewOpen ? "Hide inline preview" : "Show inline preview"}
 					</button>
-					<span className="tv-od-host-only">Scripts are isolated; network access is blocked.</span>
+					<span className="tv-od-host-only">
+						Scripts run in an opaque origin; subresource requests are blocked.
+					</span>
 					{previewOpen && (
 						<iframe
+							id={previewId}
 							className="tv-od-frame"
 							title={`${name} inline preview`}
 							srcDoc={preview}
 							sandbox="allow-scripts"
+							referrerPolicy="no-referrer"
+							loading="lazy"
 						/>
 					)}
 				</div>
 			) : (
-				<div className="tv-od-host-only">No inline preview was captured. Open this artifact from the host.</div>
+				<div className="tv-od-hint">No inline preview was captured. Open this artifact from the host.</div>
 			)}
 		</>
 	);
@@ -503,8 +544,8 @@ function ArtifactBody({ details }: { details: Details }): ReactNode {
 
 function ExportBody({ details }: { details: Details }): ReactNode {
 	const format = str(details.format) ?? "unknown";
-	const fileName = firstText(details, ["fileName", "filename"]) ?? "export";
-	const bytes = formatByteSize(details.bytes ?? details.size ?? details.sizeBytes);
+	const fileName = str(details.fileName) ?? "export";
+	const bytes = formatByteSize(details.bytes);
 	return (
 		<>
 			<DetailSummary details={details} />
@@ -522,64 +563,55 @@ function ExportBody({ details }: { details: Details }): ReactNode {
 function safeSwatch(value: unknown): string | null {
 	if (typeof value !== "string") return null;
 	const color = value.trim();
-	return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(color) ? color : null;
+	if (/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(color)) return color;
+	if (
+		/^(?:rgba?|hsla?|oklch|oklab|lab|lch)\(\s*[-0-9.%\s,/a-z]*\)$/i.test(color) &&
+		!/url|var|expression/i.test(color)
+	) {
+		return color;
+	}
+	return /^[a-z]{3,20}$/i.test(color) ? color : null;
 }
 
 function Swatches({ value }: { value: unknown }): ReactNode {
-	const colors = Array.isArray(value) ? value.filter(item => typeof item === "string").slice(0, 12) : [];
+	const colors = stringList(value, 12);
 	if (colors.length === 0) return null;
 	return (
-		<span className="tv-od-swatches" aria-label="Design system palette">
-			{colors.map((item, index) => {
-				const raw = str(item) ?? "";
-				const color = safeSwatch(item);
+		<span className="tv-od-swatches" role="list" aria-label="Design system palette">
+			{colors.map(raw => {
+				const color = safeSwatch(raw);
 				return (
-					<span
-						className="tv-od-swatch"
-						key={`${raw}-${index}`}
-						title={raw}
-						aria-label={`Palette color ${raw}`}
-						style={color ? { backgroundColor: color } : undefined}
-					/>
+					<span className="tv-od-swatch-item" role="listitem" key={raw} title={raw}>
+						<span
+							className="tv-od-swatch"
+							role="img"
+							aria-label={`Palette color ${raw}`}
+							style={color ? { backgroundColor: color } : undefined}
+						/>
+						<span className="tv-od-swatch-value">{raw}</span>
+					</span>
 				);
 			})}
 		</span>
 	);
 }
 
-function fontNames(designSystem: Record<string, unknown>): string[] {
-	const typography = isRecord(designSystem.typography) ? designSystem.typography : null;
-	const packageInfo = isRecord(designSystem.packageInfo) ? designSystem.packageInfo : null;
-	const manifest = packageInfo && isRecord(packageInfo.manifest) ? packageInfo.manifest : null;
-	const raw = designSystem.fonts ?? typography?.fonts ?? manifest?.fonts;
-	const direct = stringList(raw, 8);
-	if (direct.length > 0 || !Array.isArray(raw)) return direct;
-	const names: string[] = [];
-	for (const font of raw) {
-		if (!isRecord(font)) continue;
-		const name = firstText(font, ["family", "name", "fontFamily"]);
-		if (name && !names.includes(name)) names.push(name);
-		if (names.length === 8) break;
-	}
-	return names;
-}
-
 function DesignSystemBody({ details }: { details: Details }): ReactNode {
 	const designSystem = isRecord(details.designSystem) ? details.designSystem : {};
-	const name = firstText(designSystem, ["title", "name", "id"]) ?? "Design system";
-	const summary = firstText(designSystem, ["summary", "description"]);
+	const name = firstText(designSystem, ["title", "id"]) ?? "Design system";
+	const summary = str(designSystem.summary);
 	const category = str(designSystem.category);
 	const surface = str(designSystem.surface);
 	const source = str(designSystem.source);
 	const status = statusText(designSystem.status);
-	const detailFonts = stringList(details.fonts, 8);
-	const fonts = detailFonts.length > 0 ? detailFonts : fontNames(designSystem);
+	const fonts = stringList(details.fonts, 8);
+	const colors = stringList(designSystem.swatches, 12);
 	return (
 		<>
 			<DetailSummary details={details} />
 			<div className="tv-od-project-heading">
 				<strong>{name}</strong>
-				{status && <Badge tone={statusTone(status)}>{status}</Badge>}
+				{status && <Badge tone={statusTone(status)}>{displayStatus(status)}</Badge>}
 			</div>
 			{(category || surface || source) && (
 				<KvGrid>
@@ -591,10 +623,12 @@ function DesignSystemBody({ details }: { details: Details }): ReactNode {
 			{summary && <div className="tv-od-summary">{summary}</div>}
 			<Thumbnail details={details} name={name} />
 			<ExternalPreviewLink value={details.previewUrl} />
-			<div className="tv-od-palette-row">
-				<span className="tv-od-section-title">Palette</span>
-				<Swatches value={designSystem.swatches ?? designSystem.palette} />
-			</div>
+			{colors.length > 0 && (
+				<div className="tv-od-palette-row">
+					<span className="tv-od-section-title">Palette</span>
+					<Swatches value={colors} />
+				</div>
+			)}
 			{fonts.length > 0 && (
 				<div className="tv-od-palette-row">
 					<span className="tv-od-section-title">Fonts</span>
@@ -609,23 +643,35 @@ interface CompactTableProps<T> {
 	label: string;
 	columns: readonly string[];
 	items: readonly T[];
+	initialExpanded?: boolean;
 	rowKey(item: T, index: number): string;
 	row(item: T, index: number): ReactNode[];
 }
 
-function CompactTable<T>({ label, columns, items, rowKey, row }: CompactTableProps<T>): ReactNode {
-	const [expanded, setExpanded] = useState(false);
+export function CompactTable<T>({
+	label,
+	columns,
+	items,
+	initialExpanded = false,
+	rowKey,
+	row,
+}: CompactTableProps<T>): ReactNode {
+	const [expanded, setExpanded] = useState(initialExpanded);
+	const tableId = useId();
+	if (items.length === 0) return <Note>No {label}s available.</Note>;
 	const limit = expanded ? items.length : 8;
 	const shown = items.slice(0, limit);
 	return (
 		<div className="tv-od-section">
 			<div className="tv-od-table-wrap">
-				<table className="tv-od-data-table">
-					<caption>{countLabel(items.length, label)}</caption>
+				<table id={tableId} className="tv-od-data-table">
+					<caption>{countLabel(items.length, label)} shown</caption>
 					<thead>
 						<tr>
 							{columns.map(column => (
-								<th key={column}>{column}</th>
+								<th scope="col" key={column}>
+									{column}
+								</th>
 							))}
 						</tr>
 					</thead>
@@ -633,7 +679,12 @@ function CompactTable<T>({ label, columns, items, rowKey, row }: CompactTablePro
 						{shown.map((item, index) => (
 							<tr key={rowKey(item, index)}>
 								{row(item, index).map((cell, cellIndex) => (
-									<td key={cellIndex}>{cell}</td>
+									<td
+										key={cellIndex}
+										title={typeof cell === "string" || typeof cell === "number" ? String(cell) : undefined}
+									>
+										{cell}
+									</td>
 								))}
 							</tr>
 						))}
@@ -641,7 +692,13 @@ function CompactTable<T>({ label, columns, items, rowKey, row }: CompactTablePro
 				</table>
 			</div>
 			{items.length > 8 && (
-				<button type="button" className="tv-expand" onClick={() => setExpanded(value => !value)}>
+				<button
+					type="button"
+					className="tv-expand"
+					aria-expanded={expanded}
+					aria-controls={tableId}
+					onClick={() => setExpanded(value => !value)}
+				>
 					{expanded ? "show fewer" : `show all ${items.length}`}
 				</button>
 			)}
@@ -659,12 +716,15 @@ function ProjectListBody({ details }: { details: Details }): ReactNode {
 				columns={["Name", "ID", "Status", "Design system"]}
 				items={projects}
 				rowKey={(project, index) => str(project.id) ?? `project-${index}`}
-				row={project => [
-					firstText(project, ["name", "title"]) ?? "Untitled",
-					str(project.id) ?? "—",
-					statusText(project.status) ?? "—",
-					str(project.designSystemId) ?? "—",
-				]}
+				row={project => {
+					const status = statusText(project.status);
+					return [
+						str(project.name) ?? "Untitled",
+						str(project.id) ?? "—",
+						status ? displayStatus(status) : "—",
+						str(project.designSystemId) ?? "—",
+					];
+				}}
 			/>
 		</>
 	);
@@ -681,10 +741,10 @@ function DesignSystemListBody({ details }: { details: Details }): ReactNode {
 				items={designSystems}
 				rowKey={(designSystem, index) => str(designSystem.id) ?? `design-system-${index}`}
 				row={designSystem => [
-					firstText(designSystem, ["title", "name", "id"]) ?? "Untitled",
+					firstText(designSystem, ["title", "id"]) ?? "Untitled",
 					str(designSystem.category) ?? "—",
-					<Swatches value={designSystem.swatches ?? designSystem.palette} />,
-					str(designSystem.source) ?? statusText(designSystem.status) ?? "—",
+					<Swatches value={designSystem.swatches} />,
+					str(designSystem.source) ?? "—",
 				]}
 			/>
 		</>
@@ -702,10 +762,10 @@ function SkillListBody({ details }: { details: Details }): ReactNode {
 				items={skills}
 				rowKey={(skill, index) => str(skill.id) ?? `skill-${index}`}
 				row={skill => {
-					const description = firstText(skill, ["description", "summary"]);
+					const description = str(skill.description);
 					return [
-						firstText(skill, ["name", "title", "id"]) ?? "Unnamed skill",
-						str(skill.category) ?? str(skill.scenario) ?? "—",
+						firstText(skill, ["name", "id"]) ?? "Unnamed skill",
+						str(skill.category) ?? "—",
 						str(skill.mode) ?? "—",
 						description ? (
 							<span className="tv-od-description" title={description}>
@@ -733,13 +793,11 @@ function PluginListBody({ details }: { details: Details }): ReactNode {
 				rowKey={(plugin, index) => str(plugin.id) ?? `plugin-${index}`}
 				row={plugin => {
 					const manifest = isRecord(plugin.manifest) ? plugin.manifest : null;
-					const description =
-						firstText(plugin, ["description", "summary"]) ??
-						(manifest ? firstText(manifest, ["description", "summary"]) : null);
+					const description = manifest ? str(manifest.description) : null;
 					return [
-						firstText(plugin, ["title", "name", "id"]) ?? "Unnamed plugin",
-						str(plugin.version) ?? str(plugin.sourceMarketplaceEntryVersion) ?? "—",
-						str(plugin.trust) ?? str(plugin.marketplaceTrust) ?? str(plugin.sourceKind) ?? "—",
+						firstText(plugin, ["title", "id"]) ?? "Unnamed plugin",
+						str(plugin.version) ?? "—",
+						str(plugin.trust) ?? str(plugin.sourceKind) ?? "—",
 						description ? (
 							<span className="tv-od-description" title={description}>
 								{description}
@@ -763,7 +821,7 @@ function DeployBody({ details }: { details: Details }): ReactNode {
 			<DetailSummary details={details} />
 			<div className="tv-od-project-heading">
 				<strong>{projectId ?? "Deployment"}</strong>
-				{status && <Badge tone={statusTone(status)}>{status}</Badge>}
+				{status && <Badge tone={statusTone(status)}>{displayStatus(status)}</Badge>}
 			</div>
 			{url ? (
 				<a className="tv-od-link" href={url} target="_blank" rel="noopener noreferrer">
@@ -790,18 +848,9 @@ function endpointLabel(value: unknown): string | null {
 function StatusBody({ details }: { details: Details }): ReactNode {
 	const status = isRecord(details.status) ? details.status : {};
 	const reachable = status.reachable === true ? "reachable" : status.reachable === false ? "unreachable" : null;
-	const version = str(status.version) ?? (isRecord(status.version) ? str(status.version.version) : null);
+	const version = str(status.version);
 	const daemonUrl = endpointLabel(status.daemonUrl);
-	const auth = isRecord(status.auth) ? status.auth : null;
-	const authParts: string[] = [];
-	if (typeof status.auth === "boolean") authParts.push(`configured=${status.auth ? "yes" : "no"}`);
-	if (auth) {
-		for (const key of ["required", "configured", "enabled"] as const) {
-			if (typeof auth[key] === "boolean") authParts.push(`${key}=${auth[key] ? "yes" : "no"}`);
-		}
-		const method = str(auth.method);
-		if (method) authParts.push(method);
-	}
+	const auth = typeof status.auth === "boolean" ? (status.auth ? "token" : "none") : null;
 	return (
 		<>
 			<DetailSummary details={details} />
@@ -812,7 +861,7 @@ function StatusBody({ details }: { details: Details }): ReactNode {
 			<KvGrid>
 				{version && <Kv k="version">{version}</Kv>}
 				{daemonUrl && <Kv k="endpoint">{daemonUrl}</Kv>}
-				{authParts.length > 0 && <Kv k="auth">{authParts.join(" · ")}</Kv>}
+				{auth && <Kv k="auth">{auth}</Kv>}
 			</KvGrid>
 		</>
 	);

@@ -29,10 +29,25 @@ export interface ExportViewerBuildOptions {
 	outDir?: string;
 }
 
+export function resolveExportViewerPaths(outDir?: string): { outDir: string; metadataPath: string } {
+	const defaultOutDir = path.join(agentDir, "export-assets");
+	const resolved = path.resolve(outDir ?? defaultOutDir);
+	const metadataDir = resolved === defaultOutDir ? htmlDir : resolved;
+	return { outDir: resolved, metadataPath: path.join(metadataDir, "viewer.generated.json") };
+}
+
+export function parseBuildExportViewerArgs(args: readonly string[]): string | undefined {
+	if (args.length === 0) return undefined;
+	const outDir = args[1];
+	if (args.length !== 2 || args[0] !== "--out-dir" || !outDir || outDir.startsWith("-")) {
+		throw new Error("Usage: bun scripts/build-export-viewer.ts [--out-dir <directory>]");
+	}
+	return path.resolve(outDir);
+}
+
 /** Generate one exact-byte-hashed viewer asset and its small runtime manifest. */
 export async function buildExportViewer(options: ExportViewerBuildOptions = {}): Promise<ExportViewerMetadata> {
-	const outDir = options.outDir ?? path.join(agentDir, "export-assets");
-	const metadataPath = path.join(options.outDir ?? htmlDir, "viewer.generated.json");
+	const { outDir, metadataPath } = resolveExportViewerPaths(options.outDir);
 	const result = await Bun.build({
 		entrypoints: [path.join(collabDir, "src/export-standalone.ts")],
 		root: collabDir,
@@ -122,12 +137,7 @@ export async function buildExportViewer(options: ExportViewerBuildOptions = {}):
 }
 
 if (import.meta.main) {
-	const args = Bun.argv.slice(2);
-	const outDirIndex = args.indexOf("--out-dir");
-	const outDir = outDirIndex >= 0 ? args[outDirIndex + 1] : undefined;
-	if (args.length !== 0 && (args.length !== 2 || outDirIndex !== 0 || !outDir)) {
-		throw new Error("Usage: bun scripts/build-export-viewer.ts [--out-dir <directory>]");
-	}
-	const metadata = await buildExportViewer(outDir ? { outDir: path.resolve(outDir) } : {});
+	const outDir = parseBuildExportViewerArgs(Bun.argv.slice(2));
+	const metadata = await buildExportViewer(outDir ? { outDir } : {});
 	console.log(`Generated ${metadata.file} (${(metadata.size / 1024).toFixed(1)} KiB)`);
 }
