@@ -45,7 +45,7 @@ All thirteen `details.kind` values are covered:
 | `kind` | Card |
 | --- | --- |
 | `status` | Daemon reachability badge, version, HTTP(S) endpoint and auth state. |
-| `project` | Project name, id, design system, status and file count; optional thumbnail, preview link, and a file table (first 8 rows, expandable). |
+| `project` | Project name, id, design system, status and file count (the producer's real total when it reports one, otherwise the number of embedded rows); optional thumbnail, preview link, and a file table (first 8 rows, expandable). |
 | `projectList` | Table of name, id, status and design system (first 8 rows, expandable). |
 | `run` | Run id, status badge, project id, artifact count, progress bar, last six events and an error note. |
 | `mediaTask` | Submission receipt or wait snapshot: task id, project, surface/model, progress lines, completed file name/size/MIME, explicit placeholder labels for stubs, and failure/interruption messages with the classified next step. |
@@ -64,8 +64,9 @@ Safety and offline behavior:
 
 - Card text is rendered by React and therefore escaped; model-authored HTML appears only inside the sandboxed artifact iframe.
 - Only absolute `http(s)` URLs without userinfo become links. They open in a new tab with `rel="noopener noreferrer"`. A relative `previewUrl` is host-only: the guest shows a note instead of linking to it or fetching it.
-- Thumbnails are limited to inline `data:image/(png|jpeg|webp|gif);base64,` payloads whose decoded size is at most 64 KiB. SVG, remote URLs and every other MIME type or scheme are rejected.
+- Thumbnails are limited to inline `data:image/(png|jpeg|webp|gif);base64,` payloads whose decoded size is at most 64 KiB — the raster types the host thumbnail producer emits. SVG, AVIF, remote URLs and every other MIME type or scheme are rejected.
 - An `artifact` card shows an inline preview only when inline content was captured. The preview is a manually expanded `<iframe sandbox="allow-scripts">` — never `allow-same-origin` — whose document is prefixed with a CSP that denies network access, forms, `<base>` and objects, allowing only inline scripts and styles, `data:` fonts, and `data:`/`blob:` images and media.
+- The CSP is inserted where a browser honors it: right after a real `<head …>`, else in a new `<head>` after a real `<html …>`, else after the doctype, else before the fragment. Head-like text inside comments, `<script>`/`<style>`/`<textarea>` bodies and quoted attribute values is never treated as an element. Real `<meta http-equiv="refresh">` pragmas are removed, because a refresh navigates the frame regardless of CSP.
 - Open Design cards and their inline previews make no daemon or proxy requests in static exports. Standard session exports retain their existing `marked`/`highlight.js` downloads; only an external link the user chooses to click adds another request.
 - Media task cards never submit generation or poll the daemon; they render only the receipt or wait snapshot stored in the tool result. Outputs flagged `intentionalStub` or `usedStubFallback` are labeled as placeholders and never presented as generated deliverables.
 
