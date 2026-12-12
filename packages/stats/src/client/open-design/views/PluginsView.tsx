@@ -1,6 +1,6 @@
 import { toError } from "@oh-my-pi/pi-utils/type-guards";
 import { ArrowLeft } from "lucide-react";
-import { type FormEvent, useDeferredValue, useMemo, useState } from "react";
+import { type FormEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { formatInteger, formatRelativeTime, formatTimestamp } from "../../data/formatters";
 import { useQuery } from "../../data/query";
 import {
@@ -27,7 +27,7 @@ import {
 	startOdRun,
 	uninstallOdPlugin,
 } from "../api";
-import { useOdGeneration } from "../invalidate";
+import { invalidateOdQueries, useOdGeneration } from "../invalidate";
 import { distinctValues, matchesQuery, toMillis } from "../model";
 import { ActionStatus, Field, MetaChips, type OdViewProps, useAction } from "../shared";
 import type { OdPlugin, OdPluginApplyResult } from "../types";
@@ -67,7 +67,7 @@ const PLUGIN_COLUMNS: readonly Column<OdPlugin>[] = [
 		sort: plugin => plugin.trust ?? "",
 		render: plugin =>
 			plugin.trust ? (
-				<Badge tone={plugin.trust === "official" || plugin.trust === "bundled" ? "ok" : "neutral"}>
+				<Badge tone={plugin.trust === "bundled" || plugin.trust === "trusted" ? "ok" : "warn"}>
 					{plugin.trust}
 				</Badge>
 			) : (
@@ -84,7 +84,7 @@ const PLUGIN_COLUMNS: readonly Column<OdPlugin>[] = [
 	{
 		key: "installed",
 		header: "Installed",
-		sort: plugin => plugin.installedAt ?? 0,
+		sort: plugin => toMillis(plugin.installedAt) ?? 0,
 		render: plugin => {
 			const installedAt = toMillis(plugin.installedAt);
 			return installedAt === null ? "—" : formatRelativeTime(installedAt);
@@ -104,11 +104,19 @@ export function PluginsView({ active, id, navigate }: OdViewProps) {
 	const [source, setSource] = useState("");
 	const [progress, setProgress] = useState<string | null>(null);
 	const install = useAction();
+	const installController = useRef<AbortController | null>(null);
 	const query = useDeferredValue(search);
 
 	const items = plugins.data;
 	const sourceKinds = useMemo(() => distinctValues(items ?? [], plugin => plugin.sourceKind), [items]);
 	const trusts = useMemo(() => distinctValues(items ?? [], plugin => plugin.trust), [items]);
+	useEffect(() => {
+		if (sourceKind !== ANY && !sourceKinds.includes(sourceKind)) setSourceKind(ANY);
+		if (trust !== ANY && !trusts.includes(trust)) setTrust(ANY);
+	}, [sourceKinds, sourceKind, trust, trusts]);
+
+	useEffect(() => () => installController.current?.abort(), []);
+
 	const filtered = useMemo(
 		() =>
 			(items ?? []).filter(
@@ -132,13 +140,22 @@ export function PluginsView({ active, id, navigate }: OdViewProps) {
 		const value = source.trim();
 		if (!value) return;
 		setProgress(null);
-		void install.run(async () => {
+		installController.current?.abort();
+		const controller = new AbortController();
+		installController.current = controller;
+		void install.run(async ({ isMounted }) => {
 			try {
-				await installOdPlugin(value, setProgress);
+				await installOdPlugin(
+					value,
+					message => {
+						if (isMounted()) setProgress(message);
+					},
+					controller.signal,
+				);
 			} finally {
-				setProgress(null);
+				if (isMounted()) setProgress(null);
 			}
-			setSource("");
+			if (isMounted()) setSource(previous => (previous.trim() === value ? "" : previous));
 			return `Installed ${value}`;
 		});
 	};
@@ -226,6 +243,7 @@ export function PluginsView({ active, id, navigate }: OdViewProps) {
 							className="btn"
 							data-variant="ghost"
 							data-size="sm"
+							disabled={install.pending}
 							onClick={() => setInstallOpen(false)}
 						>
 							Hide
@@ -335,7 +353,7 @@ function PluginDetailBody({ plugin, navigate }: { plugin: OdPlugin; navigate: Od
 	 */
 	const startWithPlugin = () => {
 		setStarted(null);
-		void apply.run(async () => {
+		void apply.run(async ({ isMounted }) => {
 			const result = await applyOdPlugin(plugin.id);
 			setApplyResult(result);
 			const brief = typeof result.query === "string" ? result.query.trim() : "";
@@ -348,6 +366,7 @@ function PluginDetailBody({ plugin, navigate }: { plugin: OdPlugin; navigate: Od
 				pluginId: plugin.id,
 			});
 			// The project exists from here on, so its shortcut stays even if the run fails.
+			invalidateOdQueries();
 			setStarted({ projectId: project.id, projectName: project.name, runId: null });
 			let runId: string;
 			try {
@@ -355,16 +374,16 @@ function PluginDetailBody({ plugin, navigate }: { plugin: OdPlugin; navigate: Od
 			} catch (error) {
 				throw new Error(`Created ${project.name}, but its run did not start: ${toError(error).message}`);
 			}
-			setStarted({ projectId: project.id, projectName: project.name, runId });
+			if (isMounted()) setStarted({ projectId: project.id, projectName: project.name, runId });
 			return `Created ${project.name} and started its run`;
 		});
 	};
 
 	const uninstallNow = () => {
 		setConfirming(false);
-		void uninstall.run(async () => {
+		void uninstall.run(async ({ isMounted }) => {
 			await uninstallOdPlugin(plugin.id);
-			navigate({ tab: "plugins", id: null });
+			if (isMounted()) navigate({ tab: "plugins", id: null });
 			return "Plugin uninstalled.";
 		});
 	};
@@ -385,7 +404,7 @@ function PluginDetailBody({ plugin, navigate }: { plugin: OdPlugin; navigate: Od
 								key: "trust",
 								label: "Trust",
 								value: plugin.trust ? (
-									<Badge tone={plugin.trust === "official" || plugin.trust === "bundled" ? "ok" : "neutral"}>
+									<Badge tone={plugin.trust === "bundled" || plugin.trust === "trusted" ? "ok" : "warn"}>
 										{plugin.trust}
 									</Badge>
 								) : (
@@ -429,7 +448,7 @@ function PluginDetailBody({ plugin, navigate }: { plugin: OdPlugin; navigate: Od
 						className="btn"
 						data-variant="primary"
 						data-size="sm"
-						disabled={apply.pending}
+						disabled={apply.pending || uninstall.pending}
 						onClick={startWithPlugin}
 					>
 						{apply.pending ? "Starting…" : "Create project and run"}
@@ -484,6 +503,7 @@ function PluginDetailBody({ plugin, navigate }: { plugin: OdPlugin; navigate: Od
 						className="btn"
 						data-variant="danger"
 						data-size="sm"
+						disabled={apply.pending || uninstall.pending}
 						onClick={() => setConfirming(true)}
 					>
 						Uninstall plugin

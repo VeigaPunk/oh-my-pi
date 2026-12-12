@@ -26,7 +26,7 @@ export interface OpenDesignRouteProps {
 	active: boolean;
 	/** `od` hash parameter: `<tab>[/<id>]`. */
 	path: string | null;
-	onPathChange: (path: string | null) => void;
+	onPathChange: (path: string | null, replace?: boolean) => void;
 }
 
 /** Status refresh cadence while the page is open. */
@@ -46,12 +46,22 @@ export function OpenDesignRoute({ active, path, onPathChange }: OpenDesignRouteP
 	const [writable, setWritable] = useState<boolean | null>(null);
 	useEffect(() => {
 		if (!active) return;
-		void canWriteOpenDesign().then(setWritable);
+		let cancelled = false;
+		void canWriteOpenDesign().then(value => {
+			if (!cancelled) setWritable(value);
+		});
 		// Every write reports whether it could get a token, so the read-only
 		// notice follows a dashboard that came back (or went away) while open.
-		return onOdSessionChange(setWritable);
+		const unsubscribe = onOdSessionChange(setWritable);
+		return () => {
+			cancelled = true;
+			unsubscribe();
+		};
 	}, [active]);
-	const navigate = useCallback((next: OdLocation) => onPathChange(buildOdPath(next)), [onPathChange]);
+	const navigate = useCallback(
+		(next: OdLocation, replace = false) => onPathChange(buildOdPath(next), replace),
+		[onPathChange],
+	);
 	const selectTab = useCallback((tab: OdTab) => navigate({ tab, id: null }), [navigate]);
 
 	useEffect(() => {
@@ -116,7 +126,7 @@ export function OpenDesignRoute({ active, path, onPathChange }: OpenDesignRouteP
 					<span className="kbd">[</span> <span className="kbd">]</span>
 				</span>
 			</nav>
-			{renderTab(location.tab, viewProps(location.tab), status.data ?? null, status.refetch)}
+			{renderTab(location.tab, viewProps(location.tab), status.data ?? null, status.error, status.refetch)}
 		</div>
 	);
 }
@@ -125,11 +135,12 @@ function renderTab(
 	tab: OdTab,
 	props: OdViewProps,
 	status: Parameters<typeof OverviewView>[0]["status"],
+	statusError: Error | null,
 	refetchStatus: () => void,
 ) {
 	switch (tab) {
 		case "overview":
-			return <OverviewView {...props} status={status} onRetry={refetchStatus} />;
+			return <OverviewView {...props} status={status} statusError={statusError} onRetry={refetchStatus} />;
 		case "projects":
 			return <ProjectsView {...props} />;
 		case "runs":

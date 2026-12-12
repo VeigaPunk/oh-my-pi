@@ -1,6 +1,6 @@
 import { toError } from "@oh-my-pi/pi-utils/type-guards";
 import { LoaderCircle } from "lucide-react";
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { invalidateOdQueries } from "./invalidate";
 import type { OdLocation } from "./model";
 
@@ -11,7 +11,7 @@ export interface OdViewProps {
 	/** Selected item within the tab, from the URL. */
 	id: string | null;
 	/** Move within the Open Design page (pushes a history entry). */
-	navigate: (location: OdLocation) => void;
+	navigate: (location: OdLocation, replace?: boolean) => void;
 }
 
 export interface SandboxFrameProps {
@@ -44,12 +44,20 @@ export function SandboxFrame({ src, title, height = 480, className }: SandboxFra
 	);
 }
 
+export interface ActionRunContext {
+	/** False after the view that started the action unmounts. */
+	isMounted: () => boolean;
+}
+
 export interface ActionState {
 	pending: boolean;
 	error: Error | null;
 	/** Last success message, cleared on the next run. */
 	notice: string | null;
-	run: (fn: () => Promise<string | void>) => Promise<boolean>;
+	run: (
+		fn: (context: ActionRunContext) => Promise<string | void>,
+		options?: { invalidate?: boolean },
+	) => Promise<boolean>;
 	reset: () => void;
 }
 
@@ -61,23 +69,39 @@ export function useAction(): ActionState {
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<Error | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
-	const run = useCallback(async (fn: () => Promise<string | void>) => {
-		setPending(true);
-		setError(null);
-		setNotice(null);
-		try {
-			const message = await fn();
-			if (message) setNotice(message);
-			invalidateOdQueries();
-			return true;
-		} catch (err) {
-			setError(toError(err));
-			return false;
-		} finally {
-			setPending(false);
-		}
-	}, []);
+	const mounted = useRef(true);
+	const running = useRef(false);
+	useEffect(
+		() => () => {
+			mounted.current = false;
+			running.current = false;
+		},
+		[],
+	);
+	const run = useCallback(
+		async (fn: (context: ActionRunContext) => Promise<string | void>, options?: { invalidate?: boolean }) => {
+			if (running.current || !mounted.current) return false;
+			running.current = true;
+			setPending(true);
+			setError(null);
+			setNotice(null);
+			try {
+				const message = await fn({ isMounted: () => mounted.current });
+				if (mounted.current && message) setNotice(message);
+				if (options?.invalidate !== false) invalidateOdQueries();
+				return true;
+			} catch (err) {
+				if (mounted.current) setError(toError(err));
+				return false;
+			} finally {
+				running.current = false;
+				if (mounted.current) setPending(false);
+			}
+		},
+		[],
+	);
 	const reset = useCallback(() => {
+		if (!mounted.current) return;
 		setError(null);
 		setNotice(null);
 	}, []);
@@ -120,7 +144,7 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
 
 /** Dim key/value chips (category, surface, source …); skips empty values. */
 export function MetaChips({ items }: { items: readonly (string | null | undefined | false)[] }) {
-	const shown = items.filter((item): item is string => typeof item === "string" && item.length > 0);
+	const shown = [...new Set(items.filter((item): item is string => typeof item === "string" && item.length > 0))];
 	if (shown.length === 0) return null;
 	return (
 		<span className="od-chips">

@@ -7,12 +7,31 @@
  */
 
 import type {
+	Brand,
+	BrandDetailResponse,
+	BrandMeta,
+	BrandSummary,
 	CloudMediaModelsResponse,
+	Conversation,
+	CritiqueConformanceResponse,
+	Deployment,
+	DesignSystem,
+	LiveArtifactSummary,
 	MediaModel,
 	MediaModelsResponse,
+	OpenDesignStatus,
+	Plugin,
+	Project,
+	ProjectFile,
 	ProjectMediaTask,
 	ProjectMediaTaskError,
 	ProjectMediaTaskFile,
+	ProjectTemplate,
+	PromptTemplate,
+	Routine,
+	Run,
+	RunsResponse,
+	Skill,
 } from "@oh-my-pi/open-design/contract";
 
 // Media and preview DTOs are shared with the proxy contract; downstream views
@@ -35,13 +54,7 @@ export type {
 	WaitMediaTaskResponse,
 } from "@oh-my-pi/open-design/contract";
 
-export interface OdStatus {
-	reachable: boolean;
-	daemonUrl: string;
-	version: string | null;
-	auth: boolean | string | null;
-	error?: string;
-}
+export type OdStatus = OpenDesignStatus;
 
 export interface OdAgentModel {
 	id: string;
@@ -64,62 +77,14 @@ export interface OdAgent {
 
 export type OdRunStatus = "queued" | "running" | "succeeded" | "failed" | "canceled";
 
-export interface OdProject {
-	id: string;
-	name: string;
-	skillId: string | null;
-	designSystemId: string | null;
-	createdAt: number;
-	updatedAt: number;
-	lastUserQueryAt?: number | null;
-	status?: { value?: string; label?: string } | string;
-	pendingPrompt?: string;
-	metadata?: Record<string, unknown>;
-}
+export type OdProject = Project;
 
-export interface OdProjectFile {
-	name: string;
-	path?: string;
-	type?: "file" | "dir";
-	size: number;
-	mtime: number;
-	kind: string;
-	mime: string;
-	artifactKind?: string;
-}
+export type OdProjectFile = ProjectFile;
 
-export interface OdConversation {
-	id: string;
-	projectId: string;
-	title: string | null;
-	messageCount?: number;
-	createdAt: number;
-	updatedAt: number;
-	latestRun?: { status: OdRunStatus; startedAt?: number; endedAt?: number; durationMs?: number };
-}
+export type OdConversation = Conversation;
 
-export interface OdRun {
-	id: string;
-	projectId: string | null;
-	conversationId: string | null;
-	agentId: string | null;
-	designSystemId?: string | null;
-	pluginId?: string | null;
-	status: OdRunStatus;
-	createdAt: number;
-	updatedAt: number;
-	startedAt?: number | null;
-	terminalAt?: number | null;
-	error?: string | null;
-	errorCode?: string | null;
-	artifactCount?: number;
-	artifactPaths?: string[];
-}
-
-export interface OdRunList {
-	runs: OdRun[];
-	awaitingInputProjectIds?: string[];
-}
+export type OdRun = Run & { pluginId?: string | null };
+export type OdRunList = Omit<RunsResponse, "runs"> & { runs: OdRun[] };
 
 export interface OdStartRunRequest {
 	projectId: string;
@@ -150,66 +115,18 @@ export type OdExportFormat = (typeof OD_EXPORT_FORMATS)[number];
 /** Deploy providers the pinned daemon accepts (`DeployProviderId` in its contract). */
 export type OdDeployProviderId = "vercel-self" | "cloudflare-pages";
 
-export interface OdDeployment {
-	id: string;
-	projectId: string;
-	fileName: string;
-	providerId: string;
-	url: string;
-	target: "preview" | "production";
-	status: string;
-	statusMessage?: string;
-	createdAt: number;
-	updatedAt: number;
-}
+export type OdDeployment = Deployment;
 
-export interface OdDesignSystem {
-	id: string;
-	title: string;
-	category?: string;
-	summary?: string;
-	swatches?: string[];
-	surface?: string;
-	source?: string;
-	status?: string;
-	isEditable?: boolean;
-	/** Detail only: the DESIGN.md body. */
-	body?: string;
-}
+export type OdDesignSystem = DesignSystem & { /** Detail only: the DESIGN.md body. */ body?: string };
 
 export type OdDesignSystemImport =
 	| { source: "github"; url: string; ref?: string }
 	| { source: "local"; path: string }
 	| { source: "shadcn"; url: string };
 
-export interface OdSkill {
-	id: string;
-	name: string;
-	description?: string;
-	triggers?: string[];
-	mode?: string;
-	surface?: string;
-	source?: string;
-	category?: string | null;
-	scenario?: string | null;
-	previewType?: string | null;
-	examplePrompt?: string | null;
-	designSystemRequired?: boolean;
-}
+export type OdSkill = Skill;
 
-export interface OdPlugin {
-	id: string;
-	title?: string;
-	version?: string;
-	sourceKind?: string;
-	source?: string;
-	trust?: string;
-	marketplaceTrust?: string;
-	capabilitiesGranted?: string[];
-	installedAt?: number;
-	updatedAt?: number;
-	manifest?: { name?: string; description?: string; title?: string; tags?: string[] };
-}
+export type OdPlugin = Plugin;
 
 /**
  * `POST /plugins/:id/apply` answers the plugin's rendered brief plus the
@@ -241,72 +158,15 @@ export interface OdPluginApplyResult {
 	[key: string]: unknown;
 }
 
-export interface OdTemplate {
-	id: string;
-	name?: string;
-	title?: string;
-	description?: string;
-	summary?: string;
-	category?: string | null;
-	createdAt?: number;
-}
-
-export interface OdPromptTemplate {
-	id: string;
-	title: string;
-	summary?: string;
-	category?: string;
-	surface?: string;
-	tags?: string[];
-	model?: string;
-	aspect?: string;
-	previewImageUrl?: string;
-	source?: string;
-}
+export type OdTemplate = ProjectTemplate;
+export type OdPromptTemplate = PromptTemplate;
 
 /** A brand's identity and lifecycle (`meta` in the daemon's brand files). */
-export interface OdBrandMeta {
-	id?: string;
-	sourceUrl?: string;
-	status?: string;
-	createdAt?: number;
-	updatedAt?: number;
-	error?: string | null;
-	projectId?: string | null;
-	designSystemId?: string | null;
-	[key: string]: unknown;
-}
-
-/** The extracted kit itself; null until extraction finishes. */
-export interface OdBrandKit {
-	name?: string;
-	tagline?: string;
-	description?: string;
-	sourceUrl?: string;
-	colors?: unknown;
-	[key: string]: unknown;
-}
-
-/** A list entry: `GET /brands` wraps every brand as `{ meta, brand }`. */
-export interface OdBrandSummary {
-	meta: OdBrandMeta;
-	brand: OdBrandKit | null;
-}
-
-/** `GET /brands/:id`: the summary plus its prose guide. */
-export interface OdBrandDetail extends OdBrandSummary {
-	guide: string | null;
-}
-
-export interface OdLiveArtifact {
-	id: string;
-	title?: string;
-	name?: string;
-	projectId?: string;
-	status?: string;
-	updatedAt?: number;
-	refreshedAt?: number;
-}
+export type OdBrandMeta = BrandMeta;
+export type OdBrandKit = Brand;
+export type OdBrandSummary = BrandSummary;
+export type OdBrandDetail = BrandDetailResponse;
+export type OdLiveArtifact = LiveArtifactSummary;
 
 /** One catalogue row (`MediaModel` in the proxy contract). */
 export type OdMediaModel = MediaModel;
@@ -340,18 +200,5 @@ export interface OdRoutineLastRun {
 	errorCode?: string;
 }
 
-export interface OdRoutine {
-	id: string;
-	name?: string;
-	title?: string;
-	description?: string;
-	schedule?: OdRoutineSchedule | string | null;
-	enabled?: boolean;
-	nextRunAt?: number | null;
-	lastRun?: OdRoutineLastRun | null;
-}
-
-export interface OdConformance {
-	window?: { days?: number; history?: unknown[] };
-	decision?: { current?: string; kind?: string; observedDays?: number; passingDays?: number; reason?: string };
-}
+export type OdRoutine = Routine;
+export type OdConformance = CritiqueConformanceResponse;

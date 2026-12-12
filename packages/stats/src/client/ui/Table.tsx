@@ -24,6 +24,8 @@ export interface TableProps<T> {
 	rows: readonly T[];
 	rowKey: (row: T) => string | number;
 	onRowClick?: (row: T) => void;
+	/** Restrict pointer/keyboard activation to actionable rows. */
+	rowClickable?: (row: T) => boolean;
 	selectedKey?: string | number | null;
 	/** Initial sort; numeric columns usually start `desc`. */
 	initialSort?: { key: string; dir: SortDir };
@@ -41,6 +43,7 @@ export function Table<T>({
 	rows,
 	rowKey,
 	onRowClick,
+	rowClickable,
 	selectedKey,
 	initialSort,
 	limit,
@@ -110,15 +113,16 @@ export function Table<T>({
 					<tbody>
 						{visible.map(row => {
 							const key = rowKey(row);
+							const clickable = onRowClick !== undefined && (rowClickable?.(row) ?? true);
 							const detail = expanded?.(row) ?? null;
 							return (
 								<Fragment key={key}>
 									<tr
-										data-clickable={onRowClick !== undefined}
+										data-clickable={clickable}
 										data-selected={selectedKey === key}
-										onClick={onRowClick ? () => onRowClick(row) : undefined}
+										onClick={clickable ? () => onRowClick(row) : undefined}
 										onKeyDown={
-											onRowClick
+											clickable
 												? e => {
 														if (e.key === "Enter" || e.key === " ") {
 															e.preventDefault();
@@ -127,7 +131,7 @@ export function Table<T>({
 													}
 												: undefined
 										}
-										tabIndex={onRowClick ? 0 : undefined}
+										tabIndex={clickable ? 0 : undefined}
 									>
 										{columns.map(column => (
 											<td

@@ -10,7 +10,13 @@ const listeners = new Set<() => void>();
 
 export function invalidateOdQueries(): void {
 	generation++;
-	for (const listener of listeners) listener();
+	for (const listener of listeners) {
+		try {
+			listener();
+		} catch {
+			// One view's listener must not leave every other view stale.
+		}
+	}
 }
 
 function subscribe(listener: () => void): () => void {

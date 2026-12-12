@@ -1,8 +1,18 @@
-import { Check, Copy, Play, Plus } from "lucide-react";
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { Play, Plus } from "lucide-react";
+import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { formatInteger, formatRelativeTime } from "../../data/formatters";
 import { type QueryResult, useQuery } from "../../data/query";
-import { Card, Drawer, EmptyState, KeyValues, QueryView, SearchInput, Segmented, TableSkeleton } from "../../ui";
+import {
+	Card,
+	Drawer,
+	EmptyState,
+	KeyValues,
+	QueryView,
+	SearchInput,
+	Segmented,
+	Skeleton,
+	TableSkeleton,
+} from "../../ui";
 import { createOdProject, getOdDesignTemplates, getOdPromptTemplates, getOdTemplates, odSkillExampleUrl } from "../api";
 import { useOdGeneration } from "../invalidate";
 import { matchesQuery, toMillis } from "../model";
@@ -70,18 +80,20 @@ export function TemplatesView({ active, id, navigate }: OdViewProps) {
 				? (selectedDesign?.name ?? selection.itemId)
 				: selection.kind === "prompt"
 					? (selectedPrompt?.title ?? selection.itemId)
-					: (selectedProject?.name ?? selectedProject?.title ?? selection.itemId);
+					: (selectedProject?.name ?? selection.itemId);
 
 	const updateSearch = (value: string) => {
 		setSearch(value);
 		setLimit(TILE_LIMIT);
 	};
 	const changeKind = (next: TemplateKind) => {
+		if (next === activeKind) return;
 		setKind(next);
 		setLimit(TILE_LIMIT);
-		if (id !== null) navigate({ tab: "templates", id: null });
+		if (id !== null) navigate({ tab: "templates", id: null }, true);
 	};
-	const closeDrawer = () => navigate({ tab: "templates", id: null });
+	const closeDrawer = () => navigate({ tab: "templates", id: null }, true);
+	const showMore = () => setLimit(value => value + TILE_LIMIT);
 
 	return (
 		<div className="stack" style={{ gap: 12 }}>
@@ -108,32 +120,32 @@ export function TemplatesView({ active, id, navigate }: OdViewProps) {
 				}
 			>
 				{activeKind === "design" && (
-					<DesignTemplates
+					<MemoDesignTemplates
 						query={designs}
 						search={deferredSearch}
 						selectedId={selectedDesign?.id ?? null}
 						limit={limit}
-						onShowMore={() => setLimit(value => value + TILE_LIMIT)}
+						onShowMore={showMore}
 						navigate={navigate}
 					/>
 				)}
 				{activeKind === "prompt" && (
-					<PromptTemplates
+					<MemoPromptTemplates
 						query={prompts}
 						search={deferredSearch}
 						selectedId={selectedPrompt?.id ?? null}
 						limit={limit}
-						onShowMore={() => setLimit(value => value + TILE_LIMIT)}
+						onShowMore={showMore}
 						navigate={navigate}
 					/>
 				)}
 				{activeKind === "project" && (
-					<ProjectTemplates
+					<MemoProjectTemplates
 						query={projects}
 						search={deferredSearch}
 						selectedId={selectedProject?.id ?? null}
 						limit={limit}
-						onShowMore={() => setLimit(value => value + TILE_LIMIT)}
+						onShowMore={showMore}
 						navigate={navigate}
 					/>
 				)}
@@ -188,7 +200,7 @@ function DesignTemplates({ query, search, selectedId, limit, onShowMore, navigat
 	return (
 		<QueryView
 			query={query}
-			skeleton={<TableSkeleton rows={8} />}
+			skeleton={<GridSkeleton />}
 			isEmpty={data => data.length === 0}
 			empty={
 				<EmptyState
@@ -262,7 +274,7 @@ function PromptTemplates({
 	return (
 		<QueryView
 			query={query}
-			skeleton={<TableSkeleton rows={8} />}
+			skeleton={<GridSkeleton />}
 			isEmpty={data => data.length === 0}
 			empty={
 				<EmptyState
@@ -323,24 +335,14 @@ function PromptTemplates({
 function ProjectTemplates({ query, search, selectedId, limit, onShowMore, navigate }: TemplateListProps<OdTemplate>) {
 	const matching = useMemo(
 		() =>
-			(query.data ?? []).filter(template =>
-				matchesQuery(
-					search,
-					template.name,
-					template.title,
-					template.id,
-					template.description,
-					template.summary,
-					template.category,
-				),
-			),
+			(query.data ?? []).filter(template => matchesQuery(search, template.name, template.id, template.description)),
 		[query.data, search],
 	);
 
 	return (
 		<QueryView
 			query={query}
-			skeleton={<TableSkeleton rows={8} />}
+			skeleton={<GridSkeleton />}
 			isEmpty={data => data.length === 0}
 			empty={
 				<EmptyState
@@ -365,11 +367,9 @@ function ProjectTemplates({ query, search, selectedId, limit, onShowMore, naviga
 										data-selected={template.id === selectedId}
 										onClick={() => navigate({ tab: "templates", id: `project:${template.id}` })}
 									>
-										<span className="od-tile-title">{template.name ?? template.title ?? template.id}</span>
-										{(template.description ?? template.summary) && (
-											<span className="od-tile-body">{template.description ?? template.summary}</span>
-										)}
-										<MetaChips items={[template.category, created]} />
+										<span className="od-tile-title">{template.name}</span>
+										{template.description && <span className="od-tile-body">{template.description}</span>}
+										<MetaChips items={[created]} />
 									</button>
 								);
 							})}
@@ -385,6 +385,36 @@ function ProjectTemplates({ query, search, selectedId, limit, onShowMore, naviga
 				)
 			}
 		</QueryView>
+	);
+}
+
+function sameTemplateListProps<T>(
+	previous: Readonly<TemplateListProps<T>>,
+	next: Readonly<TemplateListProps<T>>,
+): boolean {
+	return (
+		previous.search === next.search &&
+		previous.selectedId === next.selectedId &&
+		previous.limit === next.limit &&
+		previous.onShowMore === next.onShowMore &&
+		previous.navigate === next.navigate &&
+		previous.query.data === next.query.data &&
+		previous.query.error === next.query.error &&
+		previous.query.loading === next.query.loading
+	);
+}
+
+const MemoDesignTemplates = memo(DesignTemplates, sameTemplateListProps);
+const MemoPromptTemplates = memo(PromptTemplates, sameTemplateListProps);
+const MemoProjectTemplates = memo(ProjectTemplates, sameTemplateListProps);
+
+function GridSkeleton() {
+	return (
+		<div className="od-tile-grid">
+			{Array.from({ length: 8 }, (_, index) => (
+				<Skeleton key={index} height={120} style={{ borderRadius: 12 }} />
+			))}
+		</div>
 	);
 }
 
@@ -407,12 +437,16 @@ function DesignTemplateDetail({
 				}
 				const createProject = (startRun: boolean) => {
 					if (action.pending) return;
-					void action.run(async () => {
+					void action.run(async ({ isMounted }) => {
 						const project = await createOdProject({
 							name: template.name || template.id,
 							skillId: template.id,
 						});
-						navigate(startRun ? { tab: "runs", id: `new:${project.id}` } : { tab: "projects", id: project.id });
+						if (isMounted()) {
+							navigate(
+								startRun ? { tab: "runs", id: `new:${project.id}` } : { tab: "projects", id: project.id },
+							);
+						}
 						return startRun ? `Created ${project.name}; open the run form to start.` : `Created ${project.name}`;
 					});
 				};
@@ -495,15 +529,7 @@ function PromptTemplateDetail({
 	id: string;
 	navigate: OdViewProps["navigate"];
 }) {
-	const [copied, setCopied] = useState(false);
-	const [copyError, setCopyError] = useState<string | null>(null);
-	const copyTimer = useRef(0);
 	const action = useAction();
-	useEffect(() => () => window.clearTimeout(copyTimer.current), []);
-	useEffect(() => {
-		setCopied(false);
-		setCopyError(null);
-	}, [id]);
 
 	return (
 		<QueryView query={query} skeleton={<TableSkeleton rows={8} />}>
@@ -514,38 +540,17 @@ function PromptTemplateDetail({
 				}
 				const image = safeImageUrl(template.previewImageUrl);
 				const source = sourceLabel(template.source);
-				const prompt = readPromptBody(template);
 				const createProject = (startRun: boolean) => {
 					if (action.pending) return;
-					void action.run(async () => {
+					void action.run(async ({ isMounted }) => {
 						const project = await createOdProject({ name: template.title || template.id });
-						navigate(startRun ? { tab: "runs", id: `new:${project.id}` } : { tab: "projects", id: project.id });
+						if (isMounted()) {
+							navigate(
+								startRun ? { tab: "runs", id: `new:${project.id}` } : { tab: "projects", id: project.id },
+							);
+						}
 						return startRun ? `Created ${project.name}; open the run form to start.` : `Created ${project.name}`;
 					});
-				};
-				const copy = async () => {
-					setCopied(false);
-					setCopyError(null);
-					window.clearTimeout(copyTimer.current);
-					if (prompt === null) return;
-					if (!navigator.clipboard?.writeText) {
-						setCopyError(
-							"Clipboard copy is unavailable in this browser context. Select and copy the prompt manually.",
-						);
-						return;
-					}
-					try {
-						await navigator.clipboard.writeText(prompt);
-						setCopied(true);
-						copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
-					} catch (err) {
-						setCopied(false);
-						setCopyError(
-							err instanceof Error && err.message
-								? err.message
-								: "Clipboard copy failed. Select and copy the prompt manually.",
-						);
-					}
 				};
 				return (
 					<div className="stack" style={{ gap: 16 }}>
@@ -569,23 +574,21 @@ function PromptTemplateDetail({
 							>
 								<Play size={13} /> Create &amp; open run form
 							</button>
-							{(template.surface === "image" || template.surface === "video") && (
-								<button
-									type="button"
-									className="btn"
-									data-size="sm"
-									onClick={() => navigate({ tab: "media", id: null })}
-								>
-									Open in Media
-								</button>
-							)}
+							<button
+								type="button"
+								className="btn"
+								data-size="sm"
+								onClick={() => navigate({ tab: "media", id: null })}
+							>
+								Go to Media
+							</button>
 							<ActionStatus action={action} />
 						</div>
 						<KeyValues
 							items={[
 								{ key: "id", label: "ID", value: <span className="mono">{template.id}</span> },
-								{ key: "category", label: "Category", value: template.category ?? "—" },
-								{ key: "surface", label: "Surface", value: template.surface ?? "—" },
+								{ key: "category", label: "Category", value: template.category },
+								{ key: "surface", label: "Surface", value: template.surface },
 								{ key: "model", label: "Model", value: template.model ?? "—" },
 								{ key: "aspect", label: "Aspect", value: template.aspect ?? "—" },
 								{ key: "source", label: "Source", value: source ?? "—" },
@@ -606,23 +609,6 @@ function PromptTemplateDetail({
 								loading="lazy"
 								referrerPolicy="no-referrer"
 							/>
-						)}
-						{prompt !== null && (
-							<div className="stack" style={{ gap: 8 }}>
-								<div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
-									<div className="section-label">Prompt</div>
-									<button type="button" className="btn" data-variant="primary" data-size="sm" onClick={copy}>
-										{copied ? <Check size={13} /> : <Copy size={13} />}
-										{copied ? "Copied" : "Copy prompt"}
-									</button>
-								</div>
-								{copyError && (
-									<span className="od-action-status tone-bad" role="alert">
-										{copyError}
-									</span>
-								)}
-								<pre className="code-block">{prompt}</pre>
-							</div>
 						)}
 					</div>
 				);
@@ -650,11 +636,11 @@ function ProjectTemplateDetail({
 						<EmptyState title="Project template not found" hint={`No project template has the id “${id}”.`} />
 					);
 				}
-				const name = template.name ?? template.title ?? template.id;
-				const description = template.description ?? template.summary;
+				const name = template.name;
+				const description = template.description;
 				const createProject = (startRun: boolean) => {
 					if (action.pending) return;
-					void action.run(async () => {
+					void action.run(async ({ isMounted }) => {
 						// `kind: "template"` + `templateId` is what makes the daemon copy the
 						// saved snapshot's files into the new project; without it the project
 						// is created empty and the template's design is silently lost.
@@ -662,7 +648,11 @@ function ProjectTemplateDetail({
 							name,
 							metadata: { kind: "template", templateId: template.id, templateLabel: name },
 						});
-						navigate(startRun ? { tab: "runs", id: `new:${project.id}` } : { tab: "projects", id: project.id });
+						if (isMounted()) {
+							navigate(
+								startRun ? { tab: "runs", id: `new:${project.id}` } : { tab: "projects", id: project.id },
+							);
+						}
 						return startRun ? `Created ${project.name}; open the run form to start.` : `Created ${project.name}`;
 					});
 				};
@@ -694,7 +684,6 @@ function ProjectTemplateDetail({
 							items={[
 								{ key: "id", label: "ID", value: <span className="mono">{template.id}</span> },
 								{ key: "name", label: "Name", value: name },
-								{ key: "category", label: "Category", value: template.category ?? "—" },
 								{ key: "created", label: "Created", value: createdLabel(template.createdAt) ?? "—" },
 							]}
 						/>
@@ -714,15 +703,6 @@ function parseSelection(id: string | null): { kind: TemplateKind; itemId: string
 	const itemId = id.slice(colon + 1);
 	if (itemId.length === 0) return null;
 	if (prefix === "design" || prefix === "prompt" || prefix === "project") return { kind: prefix, itemId };
-	return null;
-}
-
-/** Prompt bodies are stripped from the list; tolerate both names when a proxy includes them. */
-function readPromptBody(template: OdPromptTemplate): string | null {
-	if ("prompt" in template && typeof template.prompt === "string" && template.prompt.length > 0) {
-		return template.prompt;
-	}
-	if ("body" in template && typeof template.body === "string" && template.body.length > 0) return template.body;
 	return null;
 }
 

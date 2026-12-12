@@ -245,6 +245,10 @@ describe("media generation form", () => {
 			expect(text).toContain("Synthetic media");
 			expect(text).toContain("Placeholder output — not a deliverable.");
 			expect(text).toContain("image/out.png");
+			const progress = domWindow.document.querySelector('.od-media-progress');
+			expect(progress?.getAttribute("role")).toBe("region");
+			expect(progress?.getAttribute("tabindex")).toBe("0");
+			expect(progress?.getAttribute("aria-label")).toBe("Media generation progress");
 		} finally {
 			globalThis.fetch = originalFetch;
 		}

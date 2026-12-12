@@ -48,10 +48,12 @@ export function useHashRoute() {
 		};
 	}, []);
 
-	const navigate = useCallback((next: HashRoute) => {
+	const navigate = useCallback((next: HashRoute, replace = false) => {
 		setRoute(next);
 		const hash = buildHash(next);
-		if (window.location.hash !== hash) history.pushState(null, "", hash);
+		if (window.location.hash === hash) return;
+		if (replace) history.replaceState(null, "", hash);
+		else history.pushState(null, "", hash);
 	}, []);
 
 	const setSection = useCallback(
@@ -65,7 +67,10 @@ export function useHashRoute() {
 			}),
 		[route, navigate],
 	);
-	const setOd = useCallback((od: string | null) => navigate({ ...route, od }), [route, navigate]);
+	const setOd = useCallback(
+		(od: string | null, replace = false) => navigate({ ...route, od }, replace),
+		[route, navigate],
+	);
 	const setRange = useCallback((range: TimeRange) => navigate({ ...route, range }), [route, navigate]);
 	const setSession = useCallback((session: string | null) => navigate({ ...route, session }), [route, navigate]);
 

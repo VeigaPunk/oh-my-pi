@@ -294,6 +294,39 @@ describe("Open Design deploy", () => {
 		});
 	});
 
+	it("renders structured DocumentPreview JSON instead of putting it in an iframe", async () => {
+		const files: OdProjectFile[] = [
+			...FILES,
+			{
+				name: "deck.docx",
+				path: "deck.docx",
+				mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+				size: 9,
+				mtime: 1,
+				kind: "document",
+			},
+		];
+		const { domWindow } = await mountProject({
+			projectId: "p-docs",
+			files,
+			intercept: call =>
+				call.url.endsWith("/files/deck.docx/preview")
+					? Response.json({
+							kind: "document",
+							title: "Deck outline",
+							sections: [{ title: "Summary", lines: ["First point"] }],
+						})
+					: null,
+		});
+		await flush();
+		await choose(domWindow, required(domWindow, 'select[aria-label="Preview file"]'), "deck.docx");
+		await waitFor(() => (domWindow.document.body.textContent ?? "").includes("First point"), "the document body");
+		expect(domWindow.document.querySelector("iframe")).toBeNull();
+		expect(
+			domWindow.document.querySelector('[role="region"][aria-label="Document preview: Deck outline"]'),
+		).not.toBeNull();
+	});
+
 	it("keeps a preflight answer for a previous file off the new selection", async () => {
 		let resolveFirst: ((response: Response) => void) | null = null;
 		const preflightBodies: (Record<string, unknown> | null)[] = [];

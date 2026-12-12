@@ -33,14 +33,14 @@ export function RoutinesView({ active }: OdViewProps) {
 		{
 			key: "routine",
 			header: "Routine",
-			render: routine => <LabelCell primary={routine.title ?? routine.name ?? routine.id} secondary={routine.id} />,
+			render: routine => <LabelCell primary={routine.name} secondary={routine.id} />,
 		},
 		{
 			key: "description",
 			header: "Description",
 			width: "30%",
 			wrap: true,
-			render: routine => (routine.description ? routine.description : <span className="dim">—</span>),
+			render: () => <span className="dim">—</span>,
 		},
 		{
 			key: "schedule",

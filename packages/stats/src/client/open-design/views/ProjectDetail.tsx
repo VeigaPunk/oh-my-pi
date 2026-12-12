@@ -40,6 +40,7 @@ import {
 	getOdConversations,
 	getOdDeployments,
 	getOdExportManifest,
+	getOdFilePreview,
 	getOdMediaTasks,
 	getOdProject,
 	getOdProjectFiles,
@@ -51,6 +52,7 @@ import { useOdGeneration } from "../invalidate";
 import {
 	DEPLOY_PROVIDERS,
 	exportFormatAvailability,
+	isDocumentPreviewFile,
 	isPreviewableFile,
 	mediaTaskRows,
 	type OdLocation,
@@ -100,6 +102,8 @@ const DEPLOY_TARGETS: readonly SegmentedOption<DeployTarget>[] = [
 	{ value: "preview", label: "Preview" },
 	{ value: "production", label: "Production" },
 ];
+const DEPLOY_TARGETS_PREVIEW_ONLY: readonly SegmentedOption<DeployTarget>[] = [DEPLOY_TARGETS[0]];
+const PREVIEW_FILE_OPTION_LIMIT = 50;
 
 /** Epoch seconds or milliseconds rendered as a relative time; `—` when absent. */
 export function relativeTime(value: number | null | undefined): string {
@@ -107,19 +111,10 @@ export function relativeTime(value: number | null | undefined): string {
 	return ms === null ? "—" : formatRelativeTime(ms);
 }
 
-/** `status` is either a word or `{ value, label }`; both narrow to display text. */
 export function projectStatus(project: OdProject): { text: string; tone: Tone } | null {
 	const status = project.status;
-	if (typeof status === "string") return status ? { text: status, tone: statusTone(status) } : null;
 	if (!status) return null;
-	const text = status.label ?? status.value;
-	if (!text) return null;
-	return { text, tone: statusTone(status.value ?? text) };
-}
-
-function runIdOf(value: unknown): string | null {
-	if (typeof value !== "object" || value === null || !("runId" in value)) return null;
-	return typeof value.runId === "string" && value.runId.length > 0 ? value.runId : null;
+	return { text: status.value, tone: statusTone(status.value) };
 }
 
 function ExternalUrl({ url }: { url: string }) {
@@ -271,13 +266,17 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 	const [deployOpen, setDeployOpen] = useState(false);
 	const [providerId, setProviderId] = useState<OdDeployProviderId>("vercel-self");
 	const [target, setTarget] = useState<DeployTarget>("preview");
-	const [preflight, setPreflight] = useState<{ value: unknown; fileName: string } | null>(null);
+	const [preflight, setPreflight] = useState<{
+		value: unknown;
+		fileName: string;
+		providerId: OdDeployProviderId;
+		target: DeployTarget;
+	} | null>(null);
+	const preflightRequest = useRef(0);
 	const provider = DEPLOY_PROVIDERS.find(entry => entry.id === providerId) ?? DEPLOY_PROVIDERS[0];
 	// The daemon rejects an explicit production target for Vercel, so only the
 	// chosen provider's targets are offered and anything else falls back.
-	const deployTargets = provider.production
-		? DEPLOY_TARGETS
-		: DEPLOY_TARGETS.filter(option => option.value !== "production");
+	const deployTargets = provider.production ? DEPLOY_TARGETS : DEPLOY_TARGETS_PREVIEW_ONLY;
 	const effectiveTarget: DeployTarget = deployTargets.some(option => option.value === target) ? target : "preview";
 
 	const duplicate = useAction();
@@ -295,6 +294,17 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 	}, [previewableFiles, selectedName]);
 	const htmlEntry =
 		selectedFile && /\.html?$/i.test(selectedFile.name) ? (selectedFile.path ?? selectedFile.name) : null;
+	const documentEntry = selectedFile && isDocumentPreviewFile(selectedFile) ? selectedFile : null;
+	const documentPreview = useQuery(
+		["od", "document-preview", generation, projectId, documentEntry?.name ?? null],
+		({ signal }) => getOdFilePreview(projectId, documentEntry?.name ?? "", signal),
+		{ enabled: active && documentEntry !== null },
+	);
+	const previewOptions = useMemo(() => {
+		const first = previewableFiles.slice(0, PREVIEW_FILE_OPTION_LIMIT);
+		if (selectedFile && !first.some(file => file.name === selectedFile.name)) first.push(selectedFile);
+		return first;
+	}, [previewableFiles, selectedFile]);
 	// Hold the minted scope and keep its iframe URL: periodic checks and live
 	// data refetches must not re-mint (and reload) a scope that is still valid.
 	const [preview, setPreview] = useState<{
@@ -304,6 +314,13 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 	} | null>(null);
 	const previewRef = useRef(preview);
 	previewRef.current = preview;
+	const [pendingPreview, setPendingPreview] = useState<{
+		projectId: string;
+		entry: string;
+		scope: OpenDesignPreviewScope;
+	} | null>(null);
+	const pendingPreviewRef = useRef(pendingPreview);
+	pendingPreviewRef.current = pendingPreview;
 	const [previewError, setPreviewError] = useState<{ projectId: string; entry: string; error: Error } | null>(null);
 	const [previewRetry, setPreviewRetry] = useState(0);
 
@@ -311,16 +328,40 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 		if (!active || htmlEntry === null) return;
 		let cancelled = false;
 		let minting = false;
+		const controller = new AbortController();
 		const mint = () => {
 			if (cancelled || minting) return;
 			const held = previewRef.current;
+			const staged = pendingPreviewRef.current;
+			if (staged && staged.projectId === projectId && staged.entry === htmlEntry) {
+				if (
+					!held ||
+					held.projectId !== projectId ||
+					held.entry !== htmlEntry ||
+					held.scope.expiresAt <= Date.now()
+				) {
+					setPreview(staged);
+					setPendingPreview(null);
+					return;
+				}
+			}
 			if (held && held.projectId === projectId && held.entry === htmlEntry && !shouldRefreshPreviewScope(held.scope))
 				return;
 			minting = true;
-			createOdPreviewScope(projectId, htmlEntry)
+			createOdPreviewScope(projectId, htmlEntry, controller.signal)
 				.then(scope => {
 					if (cancelled) return;
-					setPreview({ projectId, entry: htmlEntry, scope });
+					const latest = previewRef.current;
+					if (
+						latest &&
+						latest.projectId === projectId &&
+						latest.entry === htmlEntry &&
+						latest.scope.expiresAt > Date.now()
+					) {
+						setPendingPreview({ projectId, entry: htmlEntry, scope });
+					} else {
+						setPreview({ projectId, entry: htmlEntry, scope });
+					}
 					setPreviewError(null);
 				})
 				.catch((error: unknown) => {
@@ -335,6 +376,7 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 		const timer = window.setInterval(mint, PREVIEW_SCOPE_CHECK_MS);
 		return () => {
 			cancelled = true;
+			controller.abort();
 			window.clearInterval(timer);
 		};
 	}, [active, projectId, htmlEntry, previewRetry]);
@@ -347,6 +389,7 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 	const status = project.data ? projectStatus(project.data) : null;
 
 	const pickFile = (name: string) => {
+		preflightRequest.current += 1;
 		setSelectedName(name);
 		setPreflight(null);
 	};
@@ -361,43 +404,42 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 
 	const runCritique = () => {
 		if (!selectedFile) return;
-		void critique.run(async () => {
+		void critique.run(async ({ isMounted }) => {
 			const result = await critiqueOdProject(projectId, { fileName: selectedFile.name });
-			const runId = runIdOf(result);
+			const runId = result.runId;
 			if (!runId) throw new Error("The critique did not return a run id.");
-			onNavigate({ tab: "runs", id: runId });
+			if (isMounted()) onNavigate({ tab: "runs", id: runId });
 			return "Critique started";
 		});
 	};
 
 	const runExport = (format: OdExportFormat) => {
-		if (!selectedFile) return;
-		const fileName = selectedFile.name;
-		void exportAction.run(async () => {
-			const name = await downloadOdExport(projectId, format, fileName);
-			return `Downloaded ${name}`;
-		});
+		const fileName = selectedFile?.name;
+		void exportAction.run(
+			async () => {
+				const name = await downloadOdExport(projectId, format, fileName);
+				return `Downloaded ${name}`;
+			},
+			{ invalidate: false },
+		);
 	};
 
 	const runPreflight = () => {
 		if (!selectedFile) return;
 		const fileName = selectedFile.name;
+		const targetAtStart = effectiveTarget;
+		const request = ++preflightRequest.current;
 		setPreflight(null);
-		void preflightAction.run(async () => {
-			const result = await odDeployPreflight(projectId, fileName, providerId);
-			// The plan echoes the entry it covers: a plan for another file is not
-			// stored, and the render below hides a plan the reader has moved off.
-			const record = result !== null && typeof result === "object" ? (result as Record<string, unknown>) : {};
-			const planned =
-				typeof record.entry === "string"
-					? record.entry
-					: typeof record.fileName === "string"
-						? record.fileName
-						: null;
-			if (planned !== null && planned !== fileName) return;
-			setPreflight({ value: result, fileName });
-			return "Preflight passed";
-		});
+		void preflightAction.run(
+			async () => {
+				const result = await odDeployPreflight(projectId, fileName, providerId);
+				if (result.entry !== fileName) throw new Error(`The preflight covers ${result.entry}, not ${fileName}.`);
+				if (request !== preflightRequest.current) return;
+				setPreflight({ value: result, fileName, providerId, target: targetAtStart });
+				return "Preflight passed";
+			},
+			{ invalidate: false },
+		);
 	};
 
 	const confirmDeploy = () => {
@@ -412,9 +454,9 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 
 	const confirmDelete = () => {
 		setDeleteOpen(false);
-		void remove.run(async () => {
+		void remove.run(async ({ isMounted }) => {
 			await deleteOdProject(projectId);
-			onBack();
+			if (isMounted()) onBack();
 			return "Project deleted";
 		});
 	};
@@ -534,7 +576,7 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 							value={selectedFile?.name ?? ""}
 							onChange={event => pickFile(event.target.value)}
 						>
-							{previewableFiles.map(file => (
+							{previewOptions.map(file => (
 								<option key={file.name} value={file.name}>
 									{file.name}
 								</option>
@@ -545,7 +587,7 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 			>
 				<QueryView
 					query={files}
-					skeleton={<Skeleton height={240} />}
+					skeleton={<Skeleton height={560} />}
 					isEmpty={data => data.length === 0}
 					empty={<EmptyState title="No files yet" hint="Generate files with a run, then preview them here." />}
 				>
@@ -553,8 +595,26 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 						selectedFile === null ? (
 							<EmptyState
 								title="No previewable files"
-								hint="HTML, images, PDFs and video files can be previewed."
+								hint="HTML, images, PDFs, documents and video files can be previewed."
 							/>
+						) : documentEntry !== null ? (
+							documentPreview.stale ? (
+								<Skeleton height={560} />
+							) : (
+								<QueryView query={documentPreview} skeleton={<Skeleton height={560} />}>
+									{result =>
+										result.kind === "document" ? (
+											<DocumentPreviewView title={result.preview.title} sections={result.preview.sections} />
+										) : (
+											<SandboxFrame
+												src={result.url}
+												title={`Preview of ${selectedFile.name}`}
+												height={560}
+											/>
+										)
+									}
+								</QueryView>
+							)
 						) : htmlEntry === null ? (
 							<SandboxFrame
 								src={odFilePreviewUrl(projectId, selectedFile.name)}
@@ -602,6 +662,7 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 							rows={data}
 							rowKey={file => file.name}
 							selectedKey={selectedFile?.name ?? null}
+							rowClickable={isPreviewableFile}
 							onRowClick={file => {
 								if (isPreviewableFile(file)) pickFile(file.name);
 							}}
@@ -616,10 +677,14 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 			<Card
 				index={4}
 				title="Export"
-				description={selectedFile ? `Downloads use ${selectedFile.name}.` : "Pick a file to export."}
+				description={
+					selectedFile
+						? `Downloads use ${selectedFile.name}; ZIP includes the whole project.`
+						: "ZIP exports the whole project; other formats need a selected file."
+				}
 			>
 				<div className="stack" style={{ gap: 12 }}>
-					<div className="od-actions">
+					<div className="od-actions" aria-describedby="od-export-help">
 						{OD_EXPORT_FORMATS.map(format => {
 							const availability = exportFormatAvailability(format, selectedFile);
 							return (
@@ -649,6 +714,14 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 						</button>
 						<ActionStatus action={exportAction} />
 					</div>
+					<span id="od-export-help" className="micro muted">
+						{selectedFile
+							? OD_EXPORT_FORMATS.map(
+									format =>
+										`${EXPORT_LABELS[format]}: ${exportFormatAvailability(format, selectedFile).reason}`,
+								).join(" · ")
+							: "Choose a previewable file for HTML, PDF, PPTX, MP4 or image export."}
+					</span>
 					{showManifest && (
 						<QueryView query={manifest} skeleton={<Skeleton height={120} />}>
 							{data => <JsonBlock data={data} title="Export manifest" />}
@@ -670,6 +743,8 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 							onChange={event => {
 								const next = DEPLOY_PROVIDERS.find(entry => entry.id === event.target.value);
 								if (next) setProviderId(next.id);
+								preflightRequest.current += 1;
+								preflightAction.reset();
 								setPreflight(null);
 							}}
 						>
@@ -686,6 +761,8 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 							value={effectiveTarget}
 							onChange={value => {
 								setTarget(value);
+								preflightRequest.current += 1;
+								preflightAction.reset();
 								setPreflight(null);
 							}}
 						/>
@@ -717,9 +794,10 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 						<ActionStatus action={preflightAction} />
 						<ActionStatus action={deployAction} />
 					</div>
-					{preflight !== null && preflight.fileName === selectedFile?.name && (
-						<JsonBlock data={preflight.value} title="Preflight result" />
-					)}
+					{preflight !== null &&
+						preflight.fileName === selectedFile?.name &&
+						preflight.providerId === providerId &&
+						preflight.target === effectiveTarget && <JsonBlock data={preflight.value} title="Preflight result" />}
 				</div>
 				<div className="section-label od-deploy-history-label">History</div>
 				<QueryView
@@ -835,6 +913,28 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 			>
 				<p>Delete project {projectName}? This removes it from Open Design.</p>
 			</Modal>
+		</div>
+	);
+}
+
+function DocumentPreviewView({
+	title,
+	sections,
+}: {
+	title: string;
+	sections: readonly { title: string; lines: string[] }[];
+}) {
+	return (
+		<div className="od-document-preview" tabIndex={0} role="region" aria-label={`Document preview: ${title}`}>
+			<h3>{title}</h3>
+			{sections.map((section, index) => (
+				<section key={`${index}:${section.title}`}>
+					<h4>{section.title}</h4>
+					{section.lines.map((line, lineIndex) => (
+						<p key={`${lineIndex}:${line}`}>{line}</p>
+					))}
+				</section>
+			))}
 		</div>
 	);
 }

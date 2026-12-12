@@ -4,7 +4,8 @@
    ========================================================================== */
 
 .od-media-project-link {
-	align-self: end;
+	align-self: start;
+	padding-top: 22px;
 }
 
 .od-media-confirm,
@@ -12,6 +13,7 @@
 	display: inline-flex;
 	align-items: flex-start;
 	gap: 7px;
+	min-height: 24px;
 	font-size: 12px;
 	line-height: 1.45;
 	color: var(--ink-2);
@@ -22,6 +24,7 @@
 .od-media-check input {
 	margin: 2px 0 0;
 	flex: none;
+	accent-color: var(--accent);
 }
 
 .od-media-confirm strong {
@@ -44,6 +47,7 @@
 	margin: 0;
 	max-height: 160px;
 	overflow: auto;
+	scrollbar-gutter: stable;
 	padding: 8px 10px;
 	border: 1px solid var(--line-1);
 	border-radius: var(--r-chip);
@@ -59,6 +63,11 @@
 	display: flex;
 	flex-direction: column;
 	gap: 8px;
+}
+
+.od-media-progress:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: -2px;
 }
 
 .od-media-note {
@@ -81,7 +90,7 @@
 }
 
 .od-media-file dt {
-	color: var(--ink-3);
+	color: var(--ink-2);
 	font-size: 11.5px;
 }
 
@@ -95,10 +104,11 @@
 	display: inline-flex;
 	align-items: center;
 	gap: 8px;
+	padding: 0 16px 2px;
 }
 
 .od-media-toolbar {
-	padding: 8px 16px 0;
+	padding: 8px 16px 12px;
 }
 
 .od-media-task-id,
@@ -108,6 +118,7 @@
 	flex-direction: column;
 	gap: 2px;
 	min-width: 0;
+	max-width: 320px;
 }
 
 .od-media-task-error {

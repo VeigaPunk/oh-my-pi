@@ -34,8 +34,9 @@ import type { OdProject, OdStatus } from "../types";
 import "./overview.css";
 
 export interface OverviewViewProps extends OdViewProps {
-	/** Latest daemon status; `null` while the first status request is in flight. */
+	/** Latest daemon status; `null` while the first status request is in flight or failed. */
 	status: OdStatus | null;
+	statusError: Error | null;
 	/** Re-run the status request (setup card "Retry"). */
 	onRetry: () => void;
 }
@@ -91,7 +92,7 @@ function countValue(count: number | undefined, error: Error | null): ReactNode {
 	return <Skeleton width={42} height={22} />;
 }
 
-export function OverviewView({ active, navigate, status, onRetry }: OverviewViewProps) {
+export function OverviewView({ active, navigate, status, statusError, onRetry }: OverviewViewProps) {
 	const generation = useOdGeneration();
 	const enabled = active && status?.reachable === true;
 	const projects = useQuery(["od", "projects", generation], ({ signal }) => getOdProjects(signal), { enabled });
@@ -107,10 +108,12 @@ export function OverviewView({ active, navigate, status, onRetry }: OverviewView
 	});
 
 	// The conformance card has its own QueryView; this retry only covers the counting tiles.
-	const statQueries = [projects, runs, designSystems, skills, plugins, agents];
+	const statQueries = [runs, designSystems, skills, plugins, agents];
 	const statErrors = statQueries.map(query => query.error).filter((error): error is Error => error !== null);
 	const refetchStats = () => {
-		for (const query of statQueries) query.refetch();
+		for (const query of [...statQueries, projects]) {
+			if (query.error) query.refetch();
+		}
 	};
 
 	const runningRuns = runs.data?.runs.filter(run => run.status === "running" || run.status === "queued").length;
@@ -124,7 +127,11 @@ export function OverviewView({ active, navigate, status, onRetry }: OverviewView
 				description="The stats server proxies every call; the browser never talks to the daemon directly."
 			>
 				{status === null ? (
-					<Skeleton height={64} />
+					statusError ? (
+						<ErrorState error={statusError} onRetry={onRetry} />
+					) : (
+						<Skeleton height={64} />
+					)
 				) : (
 					<div className="od-conn">
 						<div className="row">
@@ -141,10 +148,13 @@ export function OverviewView({ active, navigate, status, onRetry }: OverviewView
 									value: <span className="mono">{status.daemonUrl}</span>,
 								},
 								{ key: "version", label: "Version", value: status.version ?? "—" },
-								{ key: "auth", label: "Auth", value: status.auth ? "token" : "none" },
+								{
+									key: "auth",
+									label: "Daemon token",
+									value: status.auth ? "configured" : "not configured",
+								},
 							]}
 						/>
-						{status.error && <div className="od-conn-error">{status.error}</div>}
 					</div>
 				)}
 			</Card>
@@ -223,13 +233,20 @@ export function OverviewView({ active, navigate, status, onRetry }: OverviewView
 									return (
 										<KeyValues
 											items={[
-												{ key: "decision", label: "Decision", value: decision?.current ?? "—" },
-												{ key: "kind", label: "Kind", value: decision?.kind ?? "—" },
+												{
+													key: "decision",
+													label: "Phase",
+													value:
+														"current" in decision
+															? decision.current
+															: `${decision.from} → ${decision.to}`,
+												},
+												{ key: "kind", label: "Decision", value: decision.kind },
 												{
 													key: "passing",
 													label: "Passing days",
 													value:
-														typeof decision?.passingDays === "number"
+														"passingDays" in decision && typeof decision.passingDays === "number"
 															? formatInteger(decision.passingDays)
 															: "—",
 												},
@@ -237,11 +254,15 @@ export function OverviewView({ active, navigate, status, onRetry }: OverviewView
 													key: "observed",
 													label: "Observed days",
 													value:
-														typeof decision?.observedDays === "number"
+														"observedDays" in decision && typeof decision.observedDays === "number"
 															? formatInteger(decision.observedDays)
 															: "—",
 												},
-												{ key: "reason", label: "Reason", value: decision?.reason ?? "—" },
+												{
+													key: "reason",
+													label: "Reason",
+													value: "reason" in decision ? decision.reason : "—",
+												},
 											]}
 										/>
 									);
@@ -273,16 +294,16 @@ function SetupCard({ onRetry }: { onRetry: () => void }) {
 					<a href="https://github.com/nexu-io/open-design" rel="noreferrer" target="_blank">
 						github.com/nexu-io/open-design
 					</a>
-					{" — the daemon listens on "}
+					{" — the Docker quick start serves "}
 					<code className="mono">http://127.0.0.1:7456</code>
-					{" by default."}
+					{"; a source checkout prints its own daemon URL."}
 				</li>
 				<li>
 					{"Point omp at another daemon with the "}
-					<code className="mono">OD_DAEMON_URL</code>
-					{" environment variable or the "}
 					<code className="mono">openDesign.daemonUrl</code>
-					{" setting."}
+					{" setting, or the "}
+					<code className="mono">OD_DAEMON_URL</code>
+					{" environment variable."}
 				</li>
 				<li>
 					{"Set "}

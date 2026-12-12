@@ -62,7 +62,6 @@ export function RunLive({ runId, active, onBack, onOpenProject }: RunLiveProps) 
 		pollMs: pollTerminal ? undefined : RUN_POLL_MS,
 	});
 	const terminal = isTerminalRun(run.data?.status);
-
 	useEffect(() => {
 		setPollTerminal(terminal);
 	}, [terminal]);
@@ -101,6 +100,7 @@ export function RunLive({ runId, active, onBack, onOpenProject }: RunLiveProps) 
 		const controller = new AbortController();
 		let cancelled = false;
 		let replaying = true;
+		let sawEnd = false;
 		setStreaming(true);
 		setStreamError(null);
 		void (async () => {
@@ -113,7 +113,13 @@ export function RunLive({ runId, active, onBack, onOpenProject }: RunLiveProps) 
 					const key = nextKey.current++;
 					if (line) setLog(previous => appendRunLog(fresh ? [] : previous, line, key));
 					else if (fresh) setLog([]);
-					if (line?.kind === "end") break;
+					if (line?.kind === "end") {
+						sawEnd = true;
+						break;
+					}
+				}
+				if (!cancelled && !sawEnd && !terminalRef.current) {
+					setStreamError(new Error("The run event stream ended before completion"));
 				}
 			} catch (error) {
 				if (!cancelled && !controller.signal.aborted && !terminalRef.current) setStreamError(toError(error));
@@ -166,21 +172,19 @@ export function RunLive({ runId, active, onBack, onOpenProject }: RunLiveProps) 
 									</span>
 								}
 								actions={
-									terminalRun ? undefined : (
-										<div className="row">
-											<button
-												type="button"
-												className="btn"
-												data-variant="danger"
-												data-size="sm"
-												disabled={cancel.pending}
-												onClick={handleCancel}
-											>
-												<Square size={13} aria-hidden="true" /> Cancel run
-											</button>
-											<ActionStatus action={cancel} />
-										</div>
-									)
+									<div className="row">
+										<button
+											type="button"
+											className="btn"
+											data-variant="danger"
+											data-size="sm"
+											aria-disabled={cancel.pending || terminalRun}
+											onClick={terminalRun || cancel.pending ? undefined : handleCancel}
+										>
+											<Square size={13} aria-hidden="true" /> Cancel run
+										</button>
+										<ActionStatus action={cancel} />
+									</div>
 								}
 							>
 								<KeyValues
@@ -275,7 +279,14 @@ export function RunLive({ runId, active, onBack, onOpenProject }: RunLiveProps) 
 										</button>
 									</div>
 								)}
-								<div ref={logRef} className="od-run-log mono" onScroll={handleLogScroll}>
+								<div
+									ref={logRef}
+									className="od-run-log mono"
+									onScroll={handleLogScroll}
+									tabIndex={0}
+									role="region"
+									aria-label="Run event log"
+								>
 									{log.length === 0 ? (
 										<p className="dim od-run-line">
 											{terminalRun ? "No events captured for this run." : "Waiting for events…"}

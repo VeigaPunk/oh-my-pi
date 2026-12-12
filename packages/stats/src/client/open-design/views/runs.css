@@ -46,6 +46,7 @@
 .od-run-link:focus-visible {
 	outline: 2px solid var(--focus);
 	outline-offset: 2px;
+	box-shadow: 0 0 0 1px var(--ink-1);
 }
 
 /* Live event log */
@@ -60,6 +61,11 @@
 	font-size: 12px;
 	line-height: 1.55;
 	scrollbar-gutter: stable;
+}
+
+.od-run-log:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: -2px;
 }
 
 .od-run-line {
@@ -86,14 +92,14 @@
 }
 
 .od-run-status {
-	color: var(--ink-3);
+	color: var(--ink-2);
 }
 
 /* Reasoning stays quiet and collapsed to a couple of lines. */
 .od-run-thinking {
 	display: -webkit-box;
 	overflow: hidden;
-	color: var(--ink-3);
+	color: var(--ink-2);
 	font-style: italic;
 	-webkit-line-clamp: 2;
 	-webkit-box-orient: vertical;
@@ -102,6 +108,7 @@
 .od-run-artifacts {
 	margin: 0;
 	padding-left: 16px;
+	list-style: disc;
 }
 
 .od-run-stream-error {

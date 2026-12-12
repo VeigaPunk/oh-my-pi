@@ -37,7 +37,7 @@ const COLUMNS: readonly Column<OdSkill>[] = [
 ];
 
 export function SkillsView({ active, id, navigate }: OdViewProps) {
-	if (id) return <SkillDetail active={active} id={id} navigate={navigate} />;
+	if (id) return <SkillDetail key={id} active={active} id={id} navigate={navigate} />;
 	return <SkillsList active={active} navigate={navigate} />;
 }
 
@@ -209,7 +209,7 @@ function SkillDetail({ active, id, navigate }: Pick<OdViewProps, "active" | "nav
 											data-size="sm"
 											onClick={() => navigate({ tab: "runs", id: null })}
 										>
-											Use in a run
+											Go to Runs
 										</button>
 									</div>
 								</div>
