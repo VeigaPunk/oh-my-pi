@@ -34,6 +34,16 @@ Sources: [`packages/stats/README.md`](../packages/stats/README.md), [`packages/s
 - Outputs: request/token/cost, provider, model, folder, tool, gain, and frustration dashboards. API endpoints include `/api/stats`, `/api/stats/models`, `/api/stats/folders`, `/api/stats/timeseries`, `/api/stats/tools`, `/api/stats/gain`, `/api/status`, `/api/events` (SSE), and `/api/sync` (POST).
 - Side effects/limits: one-shot reports finish ingestion and rollups before printing. The dashboard binds immediately and starts background ingestion when a page connects to its event stream; `Ctrl+C` closes the CLI's stats database and exits. Frustration judging in `omp stats` lazily uses the configured `judge` role (telemetry purpose `stats_frustration`) and can make model calls; standalone `omp-stats` does not supply a judge.
 
+### `packages/open-design` — Open Design daemon contract, proxy, and CLI
+
+Sources: [`packages/open-design/README.md`](../packages/open-design/README.md), [`packages/open-design/CONTRACT.md`](../packages/open-design/CONTRACT.md), [`packages/open-design/package.json`](../packages/open-design/package.json), [`packages/coding-agent/src/commands/open-design.ts`](../packages/coding-agent/src/commands/open-design.ts), and [`docs/open-design.md`](./open-design.md).
+
+- Package: `@oh-my-pi/open-design`; main user paths: the `open_design` agent tool and `omp open-design`.
+- Feature: shared contract and typed client for a local [Open Design](https://github.com/nexu-io/open-design) daemon (`nexu-io/open-design@5898d2fe`), plus the `/api/open-design` proxy router mounted by the stats dashboard and browser relay, and a browser client with scoped-preview minting.
+- CLI modes: `omp open-design [action]` runs one action; with no action it prints `status`. `run` (start a run), `get-run`, and `export` are aliases for `startRun`, `run`, and `exportProject`; `run-events` streams run events. `--id`, `--name`, `--query`, `--body`, `--input`, `--output`, and `--json` select inputs; `--output` is required for `export`. The CLI works whether or not the `open_design` tool is enabled.
+- Inputs/limits: the daemon URL comes from operator settings or launch-shell `OD_*` variables (project `.env` values are ignored). Claude Design ZIP imports are limited to 100 MiB; exports stream to a local file; media generation requires explicit confirmation of possible provider charges.
+- Security: the daemon is called server-side; the token is never sent to a browser surface. Browser previews render sandboxed; multi-file previews use short-lived, project-bound capability URLs.
+
 ### `packages/omptype` — schema validation library
 
 Sources: [`packages/omptype/README.md`](../packages/omptype/README.md), [`packages/omptype/package.json`](../packages/omptype/package.json), and the repository [omptype authoring guide](./omptype-guide.md).

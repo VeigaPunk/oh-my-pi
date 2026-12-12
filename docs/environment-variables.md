@@ -578,16 +578,17 @@ Shell subprocess filtering is separate (`packages/utils/src/env.ts`): it strips 
 ### Open Design
 
 omp reads these variables when it talks to a local [Open Design](./open-design.md) daemon. They are the
-daemon's own names; omp adds no prefix and no separate token setting.
+daemon's own names; omp adds no prefixed copy of them. The operator-layer equivalents are the
+`openDesign.daemonUrl` and `openDesign.apiToken` settings, which win over these variables.
 
 | Variable        | Behavior                                                                                                                          |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `OD_DAEMON_URL` | Daemon base URL when `openDesign.daemonUrl` is empty (default `http://127.0.0.1:7456`). The setting wins over the variable.         |
-| `OD_API_TOKEN`  | Bearer token for the daemon, sent as `Authorization: Bearer` by the server-side client. Never exposed to a browser surface or a transcript. |
+| `OD_API_TOKEN`  | Daemon token when `openDesign.apiToken` is empty. Sent as `Authorization: Bearer` by the server-side client, except media task waits, which use OD's HTTP Basic scheme (`open-design:<token>`). Never exposed to a browser surface or a transcript. |
 
-Only a **launch-shell** value counts: a name any dotenv file of the current project defines is ignored, so a
-cloned repository cannot re-point the daemon or feed it a token. Set these in your shell, `~/.env`, or the
-agent directory's `.env` — not in a checkout's `.env`.
+Only a value that no dotenv file of the current project defines counts, so a cloned repository cannot
+re-point the daemon or feed it a token. Set these in your shell, `~/.env`, or the agent directory's `.env`
+— not in a checkout's `.env`.
 
 ### Hindsight memory backend
 

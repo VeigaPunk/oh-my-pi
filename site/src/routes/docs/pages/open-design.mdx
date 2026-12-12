@@ -2,10 +2,10 @@
 group: Tools & capabilities
 slug: open-design
 title: Open Design
-lede: Drive a local Open Design workspace from omp. Create design projects, run design agents, preview and export the results, and browse design systems, skills, and plugins from the session, the stats dashboard, the browser side panel, and collab.
+lede: Create, run, preview, and export Open Design projects from omp sessions, the stats dashboard, and the browser side panel; share results in collab.
 ---
 
-[Open Design](https://github.com/nexu-io/open-design) is a local-first design workspace. Its daemon keeps projects, design systems, skills, plugins, and agent runs on your machine and serves them on `http://127.0.0.1:7456`. omp talks to that daemon so the agent and every omp web surface can use it.
+[Open Design](https://github.com/nexu-io/open-design) is a local-first design workspace. Its daemon keeps projects, design systems, skills, plugins, and agent runs on your machine. Docker and the desktop app use `http://127.0.0.1:7456` by default; a source checkout prints its own dynamically allocated port. omp talks to that daemon so the agent and omp web surfaces can use it.
 
 | You want to | Use |
 | --- | --- |
@@ -13,19 +13,21 @@ lede: Drive a local Open Design workspace from omp. Create design projects, run 
 | Script it from a shell | `omp open-design <action>` |
 | Browse projects, watch runs, preview and export | `omp stats`, then **Open Design** in the sidebar |
 | Send the page you are looking at to Open Design | The browser relay side panel |
-| Show a design result to collab guests | Tool results in a [collab](/docs/collab) session |
+| Show a design result to collab guests | Read-only tool results in a [collab](/docs/collab) session or static export |
 
 ## Connect to the daemon
 
-Start Open Design first. omp finds the daemon in this order:
+Start Open Design first. `omp open-design status` checks the connection. The daemon address resolves in this order:
 
-1. The `openDesign.daemonUrl` setting.
-2. The `OD_DAEMON_URL` environment variable.
+1. The operator-layer `openDesign.daemonUrl` setting.
+2. `OD_DAEMON_URL` from the launch environment, but only when no dotenv file of the current project defines it.
 3. `http://127.0.0.1:7456`.
 
-When the daemon requires a token, set `OD_API_TOKEN`. omp sends it as a bearer token from its own process. It never reaches a browser page, a collab guest, or a log line. There is no token setting or flag. For a daemon that is not on loopback, use HTTPS and a token.
+For a source checkout, copy the URL printed by `pnpm tools-dev run web`; do not assume `7456`. For a daemon that is not on loopback, use HTTPS and a token.
 
-The agent tool is off by default. Turn it on in **Settings → Tools → Open Design**, or in `~/.omp/config.yml`:
+When the daemon requires a token, set `openDesign.apiToken` in operator settings (**Settings → Tools → Daemon token**), or `OD_API_TOKEN` in the launch shell, `~/.env`, or the agent directory `.env`. A repository `.env` value is deliberately ignored. There is no token CLI flag or tool parameter. The client sends the token as `Authorization: Bearer`, except media task waits, which use OD's HTTP Basic scheme (`open-design:<token>`). The token never reaches a browser page, extension, collab guest, or log line.
+
+The agent tool is off by default. Turn it on in **Settings → Tools → Available Tools → Open Design**, or in `~/.omp/agent/config.yml`:
 
 ```yaml
 openDesign:
@@ -33,24 +35,18 @@ openDesign:
   daemonUrl: http://127.0.0.1:7456
 ```
 
-A repository's `.omp/config.yml` cannot turn the tool on or move the daemon URL. Check the connection with:
-
-```bash
-omp open-design status
-```
-
-The command works whether or not the tool is enabled. The tool's actions are also commands, for example `omp open-design projects --json` or `omp open-design create-project --body '{"name":"Landing page"}'`.
+A repository's `.omp/config.yml` cannot turn the tool on or move the daemon URL. The toggle reconciles in the running session; `omp open-design` works whether or not the tool is enabled. The tool's actions are also commands, for example `omp open-design projects --json` or `omp open-design create-project --body '{"name":"Landing page"}'`.
 
 ## Ask omp to design
 
-The `open_design` tool takes an `action` and covers the same areas as the dashboard: status, projects, runs, exports, deploys, design systems, skills, plugins, templates, brands, live artifacts, media models, routines, critique, and imports. Reads run on their own; writes follow your [tool approvals](/docs/approvals). Ask for the outcome:
+The `open_design` tool takes an `action` and covers status, projects, runs, exports, deploys, design systems, skills, plugins, templates, brands, live artifacts, media models, routines, critique, and imports. Reads run on their own; writes and executable actions follow your [tool approvals](/docs/approvals). Ask for the outcome:
 
 ```text
 Create an Open Design project called "Launch page", use the Linear design system,
 and start a run that builds a one-page product launch site. Export it as PDF when it finishes.
 ```
 
-Each result carries a preview reference and a small inline thumbnail, so the transcript, the collab web client, and exported HTML transcripts show the design without reaching the daemon.
+Results that have a preview may carry a relative `previewUrl`; a small inline `thumbnailDataUrl` is included only when a raster thumbnail could be produced. Missing thumbnails are normal. Stored results let the transcript, collab web client, and exported HTML transcripts render without daemon access. Sessions shared after secret redaction keep only plain result text instead of these rich cards.
 
 ## Open Design in the stats dashboard
 
@@ -59,22 +55,40 @@ Run `omp stats` and pick **Open Design** in the sidebar, or press <kbd>G</kbd> t
 | Tab | What you can do |
 | --- | --- |
 | Overview | Daemon status, version, and URL; setup steps when it is unreachable; counts and recent projects; critique conformance |
-| Projects | Create, open, duplicate, critique, and delete projects; preview any file, with HTML pages loading their own stylesheets, scripts, and images; export HTML, PDF, PPTX, MP4 (the project's rendered video), ZIP, or an image; deploy preflight, deploy to a chosen provider and target, and deploy history; conversations and media tasks |
+| Projects | Create, open, duplicate, critique, and delete projects; preview files the daemon marks previewable, with HTML pages loading their own stylesheets, scripts, and images; export HTML, PDF, PPTX, MP4 (an existing rendered video), ZIP, or an image; deploy preflight, deploy, and deploy history; conversations and media tasks |
 | Runs | Start a run with a project, prompt, agent, model, skill, and design system; watch its event stream live; cancel it |
 | Design systems | Search and filter the gallery by category and surface; view the showcase, preview, and `DESIGN.md`; import from GitHub, a local folder, or a shadcn registry |
 | Skills, Templates | Browse skills, design templates, prompt templates, and project templates, with example previews |
-| Plugins | Search installed plugins; install from a source; start a project with a plugin (the project is created, the plugin pinned to it, and a run started with the plugin's brief); uninstall |
+| Plugins | Search installed plugins; install from a source; create a project with a plugin and run its brief; uninstall |
 | Brands | Extract a brand from a website (the list refreshes while an extraction runs) and review its status, provenance, colors, and guide |
 | Live artifacts | Preview a project's live artifacts and refresh them |
 | Media, Agents, Routines | Image, video, and audio models; detected agent CLIs and their models; a routine's schedule and last run, and running it on demand |
 | Import | Import a Claude Design `.zip` export or a local folder as a new project |
 
-The selected tab and item live in the URL, so a link such as `#/open-design?od=projects/<id>` opens that project directly.
+The selected tab and item live in the URL, for example `#/open-design?range=24h&od=projects%2Fprj_123`. The app adds the current range and encodes `/` as `%2F` when it writes a link.
 
 ## Security
 
-- **Proxy only.** The daemon refuses requests from foreign origins. Browser pages call `/api/open-design` on the omp server that served them, and that server calls the daemon. The proxy answers only the routes omp uses; there is no generic passthrough.
-- **Loopback only.** The dashboard's Open Design page works only at `localhost`, `127.0.0.1`, or `[::1]`; through a LAN address, tunnel, or reverse proxy it shows a notice instead. From another machine, forward the port: `ssh -L 3847:127.0.0.1:3847 <host>`, then open `http://localhost:3847`.
-- **Writes are guarded.** Creating, deleting, exporting, deploying, and installing go through the host server's write checks. In the stats dashboard a cross-site page cannot trigger them.
-- **Sandboxed previews.** Daemon HTML (project files, showcases, examples, live artifacts) renders only inside `<iframe sandbox="allow-scripts">` without `allow-same-origin`, so a design can run its scripts but cannot read the dashboard or call its API. An HTML page previews through a link bound to its project that expires after 30 minutes.
-- **Collab guests read only.** Guests see Open Design results inside tool output. They cannot call the daemon or the proxy.
+- **Proxy only.** Browser pages call `/api/open-design` on the omp server that served them, and that server calls the daemon. The proxy serves only the fixed route table plus the two preview-capability routes; there is no generic passthrough.
+- **Loopback only.** The dashboard's Open Design page works only at `localhost`, `127.0.0.1`, or `[::1]`; through a LAN address or reverse proxy it shows a notice instead. From another machine, forward the dashboard port: `ssh -L <local-port>:127.0.0.1:<dashboard-port> <host>`, then open `http://localhost:<local-port>`. The SSH tunnel presents a loopback Host and peer, so it is supported; use the port chosen by `omp stats -p` for `<dashboard-port>`.
+- **Writes are guarded.** Creating, deleting, exporting, deploying, installing, generating media, and preview-scope minting go through the host server's write checks. The stats dashboard additionally requires an exact origin, `X-Omp-Stats-Action: 1`, and its per-process session token.
+- **Sandboxed previews.** Daemon HTML (project files, showcases, examples, live artifacts) renders only inside `<iframe sandbox="allow-scripts">` without `allow-same-origin`, so a design can run its scripts but cannot read the dashboard or call its API. Multi-file previews use a project-bound capability URL that expires after 30 minutes.
+- **Daemon CORS limitation.** The pinned upstream daemon allows `Access-Control-Allow-Origin: *` on `GET /api/projects/:id/raw/*` when `Origin: null` (as sent by sandboxed iframes). Treat the daemon port as reachable by local sandboxed pages and enable its token on shared hosts.
+- **Collab guests read only.** Guests see Open Design results inside tool output. They cannot call the daemon or the proxy; secret-redacted shares show plain result text.
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| `status` says the daemon is unreachable | Start Open Design. For a source checkout, use the URL printed by `tools-dev`, not the assumed `7456`. |
+| `UNAUTHORIZED` (401) | Set `openDesign.apiToken` or a launch-shell `OD_API_TOKEN`; a project `.env` value is ignored. Restart omp after changing the environment. |
+| The tool is missing | Enable `openDesign.enabled` in operator settings, not the project config; the running session reconciles immediately. |
+| MP4 export fails | MP4 export delivers an already-rendered project video; it does not render one. PDF, PPTX, and image exports need the daemon's desktop runtime. |
+| A result has no thumbnail | Thumbnails are optional and best-effort; the call itself can still have succeeded. |
+
+## Related
+
+- [Settings](/docs/settings): `openDesign.enabled`, `openDesign.daemonUrl`, and `openDesign.apiToken`
+- [Tool approvals](/docs/approvals): read, write, and exec approval tiers
+- [CLI reference](/docs/cli): `omp open-design` actions and flags
+- [Web & browser](/docs/web): the browser relay side panel

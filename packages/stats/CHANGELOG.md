@@ -2,26 +2,12 @@
 
 ## [Unreleased]
 
-### Fixed
-
-- Fixed the Open Design page failing every change with "writes require host authorization" after `omp stats` restarted while the page stayed open; the page now renews its write token and retries the change once. The retry now happens only when the dashboard itself says the token is stale, so a change the daemon refused is never sent twice, and the read-only notice clears on its own once a change gets a token again.
-- Fixed the Open Design page staying read-only for the rest of the session after one failed token request (for example while `omp stats` was restarting); a later change asks again and works.
-- Fixed Open Design "Apply plugin" reporting success although nothing was saved; the plugin detail now creates a project for the plugin, pins it there and starts a run with the plugin's brief, and keeps the new project reachable when the run fails.
-- Fixed Open Design MP4 export failing with a 400 for the selected file; the project now exports its rendered video when another file is selected.
-- Fixed Open Design deploy offering a Production target Vercel cannot deploy; the deploy card picks a provider, offers Production only where the daemon accepts it and sends the provider with preflight and deploy.
-- Fixed Open Design brand details losing the brand's status, provenance and guide, and an extraction staying "extracting" on screen; details show the daemon's whole record and the list refreshes while an extraction runs.
-- Fixed Open Design routines showing "Never" for a routine that has run and raw JSON for its schedule.
-- Fixed Open Design runs dropping the opening of a long answer, losing the captured log on a failed reconnect, and keeping a stream error after the run finished.
-- Fixed Open Design showing the previous project's live artifacts after switching projects and an empty preview for an unknown artifact id.
-- Fixed Open Design reporting a plugin install as finished when its stream ended without a result, showing a preflight result for a file that was no longer selected, and mangling a downloaded file name that carries a language tag.
-- Fixed the Open Design project view re-minting its HTML preview link whenever stats data refreshed, which reloaded the preview; the link is now reused while valid and replaced shortly before it expires. Export formats the selected file cannot produce are disabled with the reason.
-- Fixed the Open Design project media-tasks table reading fields the daemon does not send; it now shows the task id, surface, model, progress, file (with a placeholder badge for stubs) and the failure's next step, keyed by task id.
-
 ### Added
 
-- Added an Open Design page to `omp stats` (<kbd>G</kbd> <kbd>D</kbd>) for a local Open Design workspace: daemon status and setup steps, projects with sandboxed previews (HTML pages load their stylesheets, scripts and images), exports, deploys, duplicate, critique and delete, runs with a live event stream and cancel, the design system gallery with showcases and imports, skills, plugins (install, apply, uninstall), templates, brand extraction, live artifacts, media models, detected agents, routines, and Claude Design or folder imports.
-- The Open Design Media tab now generates image, video and audio through the local daemon: Workspace Cloud and static catalogues, project-relative reference images, an explicit confirmation of provider use and possible charges before each submission, long-polled progress that can be stopped without cancelling provider work, and placeholder and synthetic-media warnings. Template details can also create a project or open the run form for it, and prompt-template clipboard failures are reported instead of ignored.
-- Added a loopback-only `/api/open-design` proxy to the stats dashboard: reads and writes to the operator's local Open Design daemon go through omp, so the browser never talks to the daemon or sees its token. Writes require the dashboard's exact origin and the `X-Omp-Stats-Action: 1` header.
+- Added an Open Design page to `omp stats` (<kbd>G</kbd> <kbd>D</kbd>) for a local Open Design workspace: daemon status and setup steps, projects with sandboxed previews (HTML pages load their stylesheets, scripts and images), exports, deploys, duplicate, critique and delete, runs with a live event stream and cancel, the design system gallery with showcases and imports, skills, plugins (install, create-project-and-run, uninstall), templates, brand extraction with live progress, live artifacts, media models, detected agents, routines with readable schedules and run-now, and Claude Design or folder imports.
+- Project details include files, conversations, media tasks, deploy preflight/history, and format-aware exports (HTML, PDF, PPTX, MP4, ZIP, image); MP4 delivers an existing rendered video, while PDF/PPTX/image need the daemon's desktop runtime. Preview capabilities are reused while valid and renewed before expiry. Deploy targets are provider-aware, and unsupported export formats explain why they are disabled.
+- The Open Design Media tab generates image, video and audio through the local daemon: Workspace Cloud and static catalogues, project-relative reference images, an explicit confirmation of provider use and possible charges before each submission, long-polled progress that can be stopped without cancelling provider work, and placeholder and synthetic-media warnings. Media-task tables show task id, surface, model, progress, completed file metadata, and classified failure next steps. Template details can also create a project or open the run form.
+- Added a loopback-only `/api/open-design` proxy to the stats dashboard: Open Design API calls go through omp, so the browser does not call daemon data routes or see its token. Writes require the dashboard's exact origin, `X-Omp-Stats-Action: 1`, and the per-process session token from `GET /api/open-design/session` (`X-Omp-OpenDesign-Token`). A stale token after a dashboard restart is refreshed and retried once only when the dashboard itself marks it stale; daemon refusals are never replayed.
 
 ## [19.5.1] - 2026-12-11
 

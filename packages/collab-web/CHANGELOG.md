@@ -2,14 +2,11 @@
 
 ## [Unreleased]
 
-### Fixed
-
-- Open Design inline artifact previews now carry their Content-Security-Policy as a real `<head>` element. Head-like text inside scripts, styles, textareas, comments and quoted attribute values no longer swallows the policy, and `<meta http-equiv="refresh">` pragmas are removed, so expanding a preview cannot fetch remote resources or navigate the frame.
-- Open Design project cards show the producer's real file total instead of the capped list length, and the expand toggle states how many of the total files it can show.
-
 ### Added
 
-- Shared sessions and static HTML exports now render read-only Open Design project/run/artifact/export/catalog/deploy/status/error cards with offline thumbnails and sandboxed inline previews.
+- Collab guest sessions and static HTML exports now render read-only Open Design project/run/artifact/export/catalog/deploy/status/error cards with optional offline thumbnails and sandboxed inline previews. Sessions shared after secret redaction have tool details removed and show plain result text instead.
+- Inline artifact previews carry their Content-Security-Policy as a `<meta>` element inside the document's `<head>`; head-like text inside scripts, styles, textareas, comments and quoted attributes is ignored, and `<meta http-equiv="refresh">` pragmas are removed so previews cannot fetch remote resources or navigate the frame.
+- Project cards show the producer's real file total instead of the capped embedded list length, and the expand toggle states how many of the total files it can show.
 - Open Design media generation receipts and wait snapshots render offline: pending progress, completed file metadata, explicit stub/placeholder labels, and failure guidance from the classified `nextStep`.
 
 ## [19.5.1] - 2026-12-11

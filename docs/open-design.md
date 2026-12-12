@@ -2,7 +2,7 @@
 
 Open Design (OD) is a local design workspace: projects, agent runs, design systems, previews, exports,
 deploys, live artifacts, and brand extraction. omp talks to it over HTTP through a small typed client; it
-does not vendor Open Design, run the `od` CLI, or expose the daemon to a browser.
+does not vendor Open Design, run the `od` CLI, or let browser surfaces call the daemon directly.
 
 This integration is pinned to upstream [`nexu-io/open-design@5898d2fe`](https://github.com/nexu-io/open-design/tree/5898d2fe)
 (v0.27.4, 2026-12-10). DTOs and routes follow that commit. A different daemon version may answer the same
@@ -71,12 +71,12 @@ export OD_DAEMON_URL="http://127.0.0.1:7456"   # or the port tools-dev printed
 export OD_API_TOKEN="…"                        # required only when the daemon enforces auth
 ```
 
-Global config (`~/.omp/config.yml`) equivalent:
+Global config (`~/.omp/agent/config.yml`) equivalent:
 
 ```yaml
 openDesign:
-   enabled: true
-   daemonUrl: http://127.0.0.1:7456
+  enabled: true
+  daemonUrl: http://127.0.0.1:7456
 ```
 
 - `openDesign.enabled` gates the model-facing `open_design` tool and defaults to `false`.
@@ -84,7 +84,8 @@ openDesign:
   `.omp/config.yml` cannot enable the tool or redirect the daemon URL. The same rule applies to the CLI's
   setting lookup.
 - The `omp open-design` command works regardless of `openDesign.enabled`; it is an explicit user action.
-- Settings → Tools → **Open Design** toggles the tool for new sessions.
+- Settings → Tools → **Available Tools** → **Open Design** toggles the tool in the running session and in new
+  sessions; a project settings file still cannot enable it.
 
 ### 3. Verify
 
@@ -97,9 +98,10 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
 
 ## Security and approval
 
-- **The daemon is never browser-facing.** OD answers `403` to a foreign `Origin`; omp servers call it
-  server-side and expose only the fixed route table under `/api/open-design`. Browser code receives neither
-  the daemon URL nor `OD_API_TOKEN`.
+- **Browser surfaces never call the daemon directly.** OD answers `403` to a foreign `Origin`; omp servers
+  call it server-side and expose only the fixed route table under `/api/open-design`. The token never
+  reaches browser code. The daemon URL does: `status` returns it, and the dashboard, relay, and transcript
+  summary show it so an operator can diagnose a connection. That is a local address, not a credential.
 - **No open proxy.** Only routes in `OPEN_DESIGN_ROUTES` are forwarded, and only with the query keys the
   pinned daemon reads for that route (`projectId`, `conversationId` and `status` for the run list,
   `projectId` and `variant` for live artifacts, and so on). A filter the daemon does not read — `view`,
@@ -125,13 +127,15 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
 - **The relay adds a per-extension bearer and a loopback Host rule.** Only a paired extension's in-memory
   token authorizes proxy calls, the host header must be a loopback literal, and revoking a bearer (socket
   closed or replaced) revokes every preview scope it minted.
-- **Tool calls follow omp's approval model.** `open_design` classifies `GET` actions, `waitRun`, and `wait_media_task` as
-  `read`; other mutating actions as `write`; and everything that starts agents, runs routines, installs or
-  applies executable content, publishes, re-runs connector data, makes the daemon fetch an arbitrary URL,
-  or reads a host directory as `exec`: `generate_media`, `startRun`, `critique`, `installPlugin`, `applyPlugin`, `runRoutine`,
-  `deploy`, `refreshLiveArtifact`, `extractBrand`, `importFolder`, and `importDesignSystem` with
-  `source: "local"`. Local import directories reach `tools.restrictedFolders` and the approval prompt like
-  any other path the tool opens.
+- **Tool calls follow omp's approval model.** `open_design` classifies `GET` actions, `waitRun`, and
+  `wait_media_task` as `read`; other mutating actions as `write`; and everything that starts agents, runs
+  routines, installs or applies executable content, publishes, re-runs connector data, makes the daemon
+  fetch an arbitrary URL, or reads a host directory as `exec`: `generate_media`, `startRun`, `critique`,
+  `installPlugin`, `applyPlugin`, `runRoutine`, `deploy`, `refreshLiveArtifact`, `extractBrand`,
+  `importFolder`, `importDesignSystem` with `source: "local"`, and `clip` with `target.asBrand: true`.
+  `project` with `query.ensureDir` is a `write` because the daemon creates the project directory. Local
+  import directories reach `tools.restrictedFolders` and the approval prompt like any other path the tool
+  opens.
 - **The daemon URL and token come from operator-trusted sources only.** `openDesign.daemonUrl` /
   `openDesign.apiToken` (operator layers; a project settings file is ignored), then `OD_DAEMON_URL` /
   `OD_API_TOKEN` **only when the launch shell owns them**. `pi-utils/env` merges a checkout's `.env` into
@@ -155,18 +159,19 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   for 30 minutes, minted only in the hosting server's memory (256 live scopes, least-recently-used eviction),
   and exempt from the host's bearer/`Origin`/CSRF rules because it *is* the authorization — matching the
   bare URLs a browser fetches for an iframe. Every other request still needs its host's credential. Scope
-  responses keep the file's content type, add `nosniff`, `no-store` and `Referrer-Policy: no-referrer`, keep
-  the sandbox CSP on HTML/SVG, and answer a bare `404` for an unknown, expired or malformed scope and for any
-  path traversal. The stats mount still requires a loopback peer for these URLs. A leaked scope URL is a
-  short-lived read of one local project: treat it like a signed link.
+  responses keep the file's content type, add the sandbox CSP on **every** file served (not just HTML/SVG),
+  `nosniff`, `no-store` and `Referrer-Policy: no-referrer`, and answer a bare `404` for an unknown, expired
+  or malformed scope and for any path traversal. The stats mount still requires a loopback peer for these
+  URLs. A leaked scope URL is a short-lived read of one local project: treat it like a signed link.
 - **Thumbnails are isolated.** When a result carries `thumbnailDataUrl`, it is a raster data URL of at most
   64 KiB in one of `image/png`, `image/jpeg`, `image/webp` or `image/gif` — the formats the collab card
   renders. HTML/SVG thumbnails are captured in a throwaway headless Chromium with JavaScript disabled,
   network requests blocked, and a temporary profile; an AVIF/HEIC preview is transcoded to JPEG first and
   is never emitted as its own format. A missing browser, missing `ffmpeg`, timeout, or failure simply omits
   the thumbnail; it never fails the Open Design call and never downloads a browser.
-- **Upload limits.** JSON request bodies are capped at 16 MiB and Claude Design ZIP uploads at 100 MiB.
-  Clip page/selection HTML is capped at 16 MiB and screenshots at 10 MiB (PNG signature checked).
+- **Upload limits.** The web proxy caps JSON request bodies at 16 MiB; the agent tool and CLI enforce the
+  100 MiB Claude Design ZIP limit and the per-field clip limits (page/selection HTML 16 MiB, screenshots
+  10 MiB, PNG signature checked).
 - **Clip captures can contain sensitive pages.** Clipping stores page HTML, selection HTML, and/or a
   screenshot in the local daemon's project/brand store. Do not clip authenticated or confidential pages
   unless that local store is an acceptable destination.
@@ -318,9 +323,9 @@ Flags:
 
 | Flag              | Applies to                                          | Meaning                                                                         |
 | ----------------- | --------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `--id <id>`       | actions with `:id`                                  | Project, run, design system, skill, plugin, brand, live artifact, routine id.   |
+| `--id <id>`       | actions with `:id`                                  | Project, media task, run, design system, skill, plugin, brand, live artifact, routine id. |
 | `--name <name>`   | `file-preview`                                      | Project file name.                                                              |
-| `--query <json>`  | any action                                          | JSON object whose values are strings, e.g. `'{"projectId":"prj_123"}'`.         |
+| `--query <json>`  | actions with documented query keys                  | JSON object whose values are strings, e.g. `'{"projectId":"prj_123"}'`. Actions the daemon does not read query keys for reject a query with `BAD_REQUEST`. |
 | `--body <json>`   | `POST` actions only                                 | JSON body, e.g. `'{"format":"pdf"}'`.                                           |
 | `--input <zip>`   | `import-claude-design` only                         | Claude Design ZIP; mutually exclusive with `--body`.                            |
 | `--output <file>` | export/preview raw responses; required for `export` | Destination file, or `-` for stdout. Existing files are overwritten by the CLI. |
@@ -359,14 +364,14 @@ kebab-case route key unless an alias is noted; the tool name is the camelCase ro
 | `agents`               | `agents`             | None.                                                                                                             |
 | `projects`             | `projects`           | None.                                                                                                             |
 | `create-project`       | `createProject`      | `body: { name }`; optional `body.id` (a UUID is generated when omitted), `skillId`, `designSystemId`, `metadata`. |
-| `project`              | `project`            | `id` project.                                                                                                     |
+| `project`              | `project`            | `id` project; optional `query: { ensureDir }` (`"1"`/`"true"` creates the project directory, making this a write). |
 | `delete-project`       | `deleteProject`      | `id` project (write).                                                                                             |
 | `files`                | `files`              | `id` project.                                                                                                     |
 | `file-preview`         | `filePreview`        | `id` project, `name` file.                                                                                        |
 | `conversations`        | `conversations`      | `id` project.                                                                                                     |
 | `preview-url`          | `previewUrl`         | `id` project; optional `query: { file }`.                                                                         |
 | `duplicate-project`    | `duplicateProject`   | `id` project; optional `body: { name }` (write).                                                                  |
-| `import-folder`        | `importFolder`       | `body: { baseDir, name?, skillId?, designSystemId? }`; `baseDir` must be absolute (write).                        |
+| `import-folder`        | `importFolder`       | `body: { baseDir, name?, skillId?, designSystemId? }`; `baseDir` must be absolute (exec: reads a host directory into the daemon). |
 | `import-claude-design` | `importClaudeDesign` | `input` `.zip` file; no `body` (write).                                                                           |
 
 ### Runs and exports
@@ -412,18 +417,18 @@ broken/large/external-reference warnings.
 
 | CLI action               | Tool action            | Required input / body                                                                                |
 | ------------------------ | ---------------------- | ---------------------------------------------------------------------------------------------------- |
-| `design-systems`         | `designSystems`        | Optional `query` parameters are forwarded to the daemon.                                             |
+| `design-systems`         | `designSystems`        | None; the client rejects any query with `BAD_REQUEST`.                                               |
 | `design-system`          | `designSystem`         | `id` design system.                                                                                  |
 | `design-system-preview`  | `designSystemPreview`  | `id` design system.                                                                                  |
 | `design-system-showcase` | `designSystemShowcase` | `id` design system.                                                                                  |
-| `import-design-system`   | `importDesignSystem`   | `body: { source: "github" \| "local" \| "shadcn", … }` (write). See below.                           |
+| `import-design-system`   | `importDesignSystem`   | `body: { source: "github" \| "local" \| "shadcn", … }` (write; `source: "local"` is exec because it reads a host directory). See below. |
 | `skills`                 | `skills`               | None.                                                                                                |
 | `skill`                  | `skill`                | `id` skill.                                                                                          |
 | `skill-example`          | `skillExample`         | `id` skill.                                                                                          |
 | `plugins`                | `plugins`              | None.                                                                                                |
 | `plugin`                 | `plugin`               | `id` plugin.                                                                                         |
 | `install-plugin`         | `installPlugin`        | `body: { source }` (exec). `source` is a marketplace name, `github:…`, `https://…`, or a local path. |
-| `apply-plugin`           | `applyPlugin`          | `id` plugin; optional `body: { inputs?, grantCaps?, locale? }` (write).                              |
+| `apply-plugin`           | `applyPlugin`          | `id` plugin; optional `body: { inputs?, grantCaps?, locale? }` (exec: applies executable plugin content). |
 | `uninstall-plugin`       | `uninstallPlugin`      | `id` plugin (write).                                                                                 |
 | `templates`              | `templates`            | None.                                                                                                |
 | `design-templates`       | `designTemplates`      | None.                                                                                                |
@@ -446,10 +451,10 @@ data. Imports happen inside the daemon's filesystem, not inside omp.
 | ----------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `brands`                | `brands`              | None.                                                                                                                       |
 | `brand`                 | `brand`               | `id` brand.                                                                                                                 |
-| `extract-brand`         | `extractBrand`        | `body: { name, url?, html? }`; at least one of `url` or `html` (write).                                                     |
+| `extract-brand`         | `extractBrand`        | `body: { name, url?, html? }`; at least one of `url` or `html` (exec: makes the daemon fetch an arbitrary URL).              |
 | `live-artifacts`        | `liveArtifacts`       | **`query: { projectId }` required.**                                                                                        |
 | `live-artifact-preview` | `liveArtifactPreview` | `id` artifact; **`query: { projectId }` required**; optional `variant` `rendered` (default), `template`, `rendered-source`. |
-| `refresh-live-artifact` | `refreshLiveArtifact` | `id` artifact; **`query: { projectId }` required** (write).                                                                 |
+| `refresh-live-artifact` | `refreshLiveArtifact` | `id` artifact; **`query: { projectId }` required** (exec: re-runs connector data).                                          |
 | `media-models`          | `mediaModels`         | Static by default; cloud: `query: { cloud: "true", projectId }`.                                                            |
 | `generate-media`        | `generate_media`      | Project `id`; `body: { confirm: true, surface, model, prompt?, output? }` (exec). See [media generation](#media-generation). |
 | `wait-media-task`       | `wait_media_task`     | Media task `id`; optional `body: { since, timeoutMs }` (one poll, 25 seconds maximum).                                      |
@@ -480,7 +485,8 @@ conformance history when available.
   brand clip returns `{}` while extraction continues in the background; supplying `html` finishes it from
   the rendered page. `target.newProjectName` is the brand's `description`; the daemon's brand routes take
   no selection or screenshot, so `selectionHtml` and `screenshotPng` are project-clip fields only.
-- `screenshotPng` is base64 PNG **without** a `data:` prefix; the proxy validates the PNG signature.
+- `screenshotPng` is bare base64 PNG bytes or a `data:image/png;base64,` URL; the proxy validates the PNG
+  signature.
 - Without `html`, the clip stores a small reference page (title/URL/selection) instead of page markup.
 
 ## Example workflows
@@ -560,16 +566,16 @@ omp open-design deployments --id prj_123
 | Symptom                                         | Cause / fix                                                                                                                                                    |
 | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `status` says `reachable: no`                   | The daemon is stopped, on another port, or misconfigured. Source checkouts use a dynamic port; copy the `tools-dev` URL.                                       |
-| `UNAUTHORIZED` (401)                            | Set `OD_API_TOKEN` to the token the daemon expects (Docker: `deploy/.env`). Restart omp after exporting it.                                                    |
+| `UNAUTHORIZED` (401)                            | Set `openDesign.apiToken` in operator settings, or `OD_API_TOKEN` in the launch shell (Docker: `deploy/.env`). A value in a project `.env` is deliberately ignored. |
 | `FORBIDDEN` (403) on stats or relay             | The request is not from a loopback client, is cross-site, or lacks pairing/same-origin authorization. Use the local UI/paired tab.                             |
 | Direct browser fetch to the daemon returns 403  | Expected: OD rejects foreign origins. Use an omp surface; the browser never calls the daemon directly.                                                         |
 | `BAD_REQUEST` on live artifacts                 | `query.projectId` is required for `live-artifacts`, `live-artifact-preview`, and `refresh-live-artifact`.                                                      |
 | Export fails with `NOT_FOUND` for `mp4`         | `mp4` delivers an existing rendered video; it does not render one. Render the video in OD, or pass an existing `.mp4` `fileName`.                              |
 | Export says there is no entry file              | The project has no usable entry; pass `body.fileName` or inspect `export-manifest`.                                                                            |
-| `TIMEOUT` on an ordinary action                 | The client's default budget is 30 s for non-streaming calls. Retry, or prefer streaming export/preview actions for large output.                               |
+| `TIMEOUT` on an ordinary action                 | The client's default budget is 30 s for non-streaming calls. Retry only reads, `waitRun`, waits, or exports to a fresh path; for `deploy`, imports, duplicate/create, or clip check whether the first attempt committed before retrying, because those requests are not idempotent. |
 | `waitRun` returns `TIMEOUT`                     | The run is still working. Call again with a larger `timeoutMs` or follow `get-run`; cancel explicitly if needed.                                               |
 | Result has no `thumbnailDataUrl`                | Optional by design: Chromium is absent, launch/sandbox failed, the content type is unsupported, or the content exceeded the budget. The call itself succeeded. |
-| Tool does not appear                            | `openDesign.enabled` is false, or only a project settings layer sets it. Enable it in operator settings and start a new session.                               |
+| Tool does not appear                            | `openDesign.enabled` is false, or only a project settings layer sets it. Enable it in operator settings; the running session reconciles immediately. |
 | CLI works but the tool does not                 | Expected: the CLI ignores `openDesign.enabled`.                                                                                                                |
 | Preview is blank or blocked                     | Previews are sandboxed HTML; check the project's entry/preview file and any external references. The daemon blocks foreign origins.                            |
 | `open-design` reports an unknown action         | Use the kebab-case name from the action map; `omp open-design --help` lists every action.                                                                      |
