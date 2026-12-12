@@ -47,7 +47,7 @@ All thirteen `details.kind` values are covered:
 | `status` | Daemon reachability badge, version, HTTP(S) endpoint and auth state. |
 | `project` | Project name, id, design system, status and file count (the producer's real total when it reports one, otherwise the number of embedded rows); optional thumbnail, preview availability (a relative `previewUrl` is a host-only note; only an absolute `http(s)` URL becomes a link), and a file table (first 8 rows, expandable). |
 | `projectList` | Table of name, id, status and design system (first 8 rows, expandable). |
-| `run` | Run id, status badge, project id, artifact count, progress bar, last six events and an error note. |
+| `run` | Run id, status badge, project id, artifact count and an error note. Optional progress and recent-event lines render only if older stored details include them. |
 | `mediaTask` | Submission receipt or wait snapshot: task id, project, surface/model, progress lines, completed file name/size/MIME, explicit placeholder labels for stubs, and failure/interruption messages with the classified next step. |
 | `artifact` | Name/id and optional thumbnail, plus an inline preview only when the result carries inline content. |
 | `export` | Export file name, format badge and formatted byte size. |

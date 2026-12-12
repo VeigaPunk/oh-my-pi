@@ -121,9 +121,12 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   `Forwarded`/`X-Forwarded-*`/`X-Real-IP`/`Tailscale-*` headers or a non-loopback Host, so a Tailscale-served
   or reverse-proxied dashboard is not a remote Open Design gateway, and DNS-rebinding names never pass.
   The rest of the dashboard keeps working as before on a LAN address; only `/api/open-design` is
-  loopback-literal (`127.0.0.1`, `localhost`, `[::1]` with the dashboard's port). To use the dashboard's Open
-  Design views from another machine, forward the port over SSH (`ssh -L 3847:127.0.0.1:3847 host`) and open
-  `http://localhost:3847` — the tunnel presents a loopback Host and peer, and the session token stays valid.
+  loopback-literal (`127.0.0.1`, `localhost`, `[::1]`) and its Host must carry the dashboard's actual bound
+  port **exactly**. A Host without a port implies 80 for `http` or 443 for `https`, so it passes only if the
+  dashboard runs there. To use the dashboard's Open Design views from another machine, forward the same port
+  on both sides over SSH (`ssh -L <port>:127.0.0.1:<port> host`) and open `http://localhost:<port>` — a
+  different local port presents a Host-port mismatch and is refused. The tunnel presents a loopback Host and
+  peer, and the session token stays valid.
 - **The relay adds a per-extension bearer and a loopback Host rule.** Only a paired extension's in-memory
   token authorizes proxy calls, the host header must be a loopback literal, and revoking a bearer (socket
   closed or replaced) revokes every preview scope it minted.
@@ -132,17 +135,19 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   routines, installs or applies executable content, publishes, re-runs connector data, makes the daemon
   fetch an arbitrary URL, or reads a host directory as `exec`: `generate_media`, `startRun`, `critique`,
   `installPlugin`, `applyPlugin`, `runRoutine`, `deploy`, `refreshLiveArtifact`, `extractBrand`,
-  `importFolder`, `importDesignSystem` with `source: "local"`, and `clip` with `target.asBrand: true`.
-  `project` with `query.ensureDir` is a `write` because the daemon creates the project directory. Local
-  import directories reach `tools.restrictedFolders` and the approval prompt like any other path the tool
-  opens.
+  `importFolder`, `importDesignSystem` (all sources), `importClaudeDesign`, and `clip` with
+  `target.asBrand: true`. `project` with `query.ensureDir` is a `write` because the daemon creates the
+  project directory. Local import directories and the Claude Design ZIP reach `tools.restrictedFolders`
+  and the approval prompt like any other path the tool opens.
 - **The daemon URL and token come from operator-trusted sources only.** `openDesign.daemonUrl` /
   `openDesign.apiToken` (operator layers; a project settings file is ignored), then `OD_DAEMON_URL` /
   `OD_API_TOKEN` **only when the launch shell owns them**. `pi-utils/env` merges a checkout's `.env` into
   `process.env`, so the integration checks each name against the same filter omp uses for child shells and
-  ignores any value a project dotenv file defines. `@oh-my-pi/open-design` itself has no environment
-  fallback: hosts pass the resolved values. Regression: a repository with
-  `.env: OD_DAEMON_URL=http://attacker` cannot re-point the daemon or receive the bearer.
+  ignores any value a project dotenv file defines. That trust check is anchored to the **launch directory**,
+  never the session's mutable cwd: after `/cd` (or resuming a session elsewhere), the new directory's
+  `.env` does not become trusted. `@oh-my-pi/open-design` itself has no environment fallback: hosts pass
+  the resolved values. Regression: a repository with `.env: OD_DAEMON_URL=http://attacker` cannot re-point
+  the daemon or receive the bearer.
 - **Credentials stay server-side.** The token is not logged, echoed, put in a URL, or accepted from a
   tool/CLI caller. Error messages are bounded, redacted, and stripped of absolute paths before a browser
   sees them.
@@ -162,7 +167,9 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   responses keep the file's content type, add the sandbox CSP on **every** file served (not just HTML/SVG),
   `nosniff`, `no-store` and `Referrer-Policy: no-referrer`, and answer a bare `404` for an unknown, expired
   or malformed scope and for any path traversal. The stats mount still requires a loopback peer for these
-  URLs. A leaked scope URL is a short-lived read of one local project: treat it like a signed link.
+  URLs. A leaked scope URL is a short-lived read of one local project: treat it like a signed link. The stats
+  dashboard bounds each scoped or file-preview upstream daemon fetch to 30 seconds by default (configurable
+  through its `openDesignPreviewTimeoutMs` server option).
 - **Thumbnails are isolated.** When a result carries `thumbnailDataUrl`, its **complete data URL** is at most
   64 KiB and its type is one of `image/png`, `image/jpeg`, `image/webp` or `image/gif` — the formats the
   collab card renders after checking that the decoded raster signature matches the declared type. HTML/SVG
@@ -253,11 +260,14 @@ Behavior worth knowing:
   `export`, `designSystem`, `designSystemList`, `skillList`, `pluginList`, `deploy`, or `error`. Raw HTML,
   base64, and full result bodies stay in `details`, never in agent text.
 - `previewUrl` (when present) is relative to the proxy prefix. `thumbnailDataUrl` is optional and offline.
-- `waitRun` polls a run every 250 ms until `succeeded`, `failed`, or `canceled`, returning the run plus
-  recent events. A timeout returns `TIMEOUT`; the run is not canceled by the wait. Call it again with a
-  larger `timeoutMs`, or cancel explicitly. The tool does not expose the raw `runEvents` stream.
+- `waitRun` polls a run every 250 ms until `succeeded`, `failed`, or `canceled`, returning the terminal run
+  summary. It does not deliver run progress snapshots or recent event lines; use the stats Runs view or
+  the CLI `run-events` stream for those. A timeout returns `TIMEOUT`; the run is not canceled by the wait.
+  Call it again with a larger `timeoutMs`, or cancel explicitly. The tool does not expose the raw
+  `runEvents` stream.
 - `exportProject` streams to `output` relative to the session's cwd. A failed or aborted export removes the
-  partial file. Pass `format` in `body`; `html`, `pdf`, `pptx`, `image`, `zip`, and `mp4` are accepted.
+  partial file. The tool refuses a result over **100 MiB** for `html`, `pdf`, `pptx`, and `image`, or over
+  **1 GiB** for `mp4` and `zip`. Pass `format` in `body`; all six formats are accepted.
 - `importClaudeDesign` takes the ZIP through `input`, not `body`; `installPlugin` consumes the install event
   stream and returns the installed plugin summary.
 - `filePreview`, `designSystemPreview`, `designSystemShowcase`, `skillExample`, and `liveArtifactPreview`
@@ -354,8 +364,9 @@ run, then `export --id` for its project. The pinned daemon's prompt field is `me
 ## Action map
 
 Required input is listed for each action. "Write" actions are `POST`/`DELETE`; starting a run or critique,
-installing a plugin, running a routine, and deploying are approval tier `exec`. The CLI name is the
-kebab-case route key unless an alias is noted; the tool name is the camelCase route key unless noted.
+installing or applying a plugin, running a routine, deploying, importing a folder or Claude Design ZIP, and
+importing a design system from any source are approval tier `exec`. The CLI name is the kebab-case route
+key unless an alias is noted; the tool name is the camelCase route key unless noted.
 
 ### Status and workspace
 
@@ -373,7 +384,7 @@ kebab-case route key unless an alias is noted; the tool name is the camelCase ro
 | `preview-url`          | `previewUrl`         | `id` project; optional `query: { file }`.                                                                         |
 | `duplicate-project`    | `duplicateProject`   | `id` project; optional `body: { name }` (write).                                                                  |
 | `import-folder`        | `importFolder`       | `body: { baseDir, name?, skillId?, designSystemId? }`; `baseDir` must be absolute (exec: reads a host directory into the daemon). |
-| `import-claude-design` | `importClaudeDesign` | `input` `.zip` file; no `body` (write).                                                                           |
+| `import-claude-design` | `importClaudeDesign` | `input` `.zip` file; no `body` (exec: reads a host ZIP into the daemon).                                          |
 
 ### Runs and exports
 
@@ -422,7 +433,7 @@ broken/large/external-reference warnings.
 | `design-system`          | `designSystem`         | `id` design system.                                                                                  |
 | `design-system-preview`  | `designSystemPreview`  | `id` design system.                                                                                  |
 | `design-system-showcase` | `designSystemShowcase` | `id` design system.                                                                                  |
-| `import-design-system`   | `importDesignSystem`   | `body: { source: "github" \| "local" \| "shadcn", … }` (write; `source: "local"` is exec because it reads a host directory). See below. |
+| `import-design-system`   | `importDesignSystem`   | `body: { source: "github" \| "local" \| "shadcn", … }` (exec: imports external content or reads a host directory). See below. |
 | `skills`                 | `skills`               | None.                                                                                                |
 | `skill`                  | `skill`                | `id` skill.                                                                                          |
 | `skill-example`          | `skillExample`         | `id` skill.                                                                                          |
@@ -506,7 +517,8 @@ omp open-design export --id prj_123 --body '{"format":"zip"}' --output ./pricing
 ```
 
 With the agent tool, replace the start step with `startRun` and use `waitRun` for completion. `waitRun`
-returns the terminal run and recent events; it does not cancel the run on timeout.
+returns the terminal run summary; it does not include progress snapshots or recent event lines, and it does
+not cancel the run on timeout. Use the stats Runs view or CLI `run-events` when you need the live stream.
 
 ### Clip a page from the paired browser
 

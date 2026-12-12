@@ -586,9 +586,10 @@ daemon's own names; omp adds no prefixed copy of them. The operator-layer equiva
 | `OD_DAEMON_URL` | Daemon base URL when `openDesign.daemonUrl` is empty (default `http://127.0.0.1:7456`). The setting wins over the variable.         |
 | `OD_API_TOKEN`  | Daemon token when `openDesign.apiToken` is empty. Sent as `Authorization: Bearer` by the server-side client, except media task waits, which use OD's HTTP Basic scheme (`open-design:<token>`). Never exposed to a browser surface or a transcript. |
 
-Only a value that no dotenv file of the current project defines counts, so a cloned repository cannot
-re-point the daemon or feed it a token. Set these in your shell, `~/.env`, or the agent directory's `.env`
-— not in a checkout's `.env`.
+Only a value that no dotenv file of the **launch directory** defines counts, so a cloned repository cannot
+re-point the daemon or feed it a token. The check does not follow the session's later cwd: changing
+directories with `/cd` does not trust that directory's `.env`. Set these in your shell, `~/.env`, or the
+agent directory's `.env` — not in a checkout's `.env`.
 
 ### Hindsight memory backend
 
