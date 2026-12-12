@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { formatResult } from "@oh-my-pi/pi-coding-agent/commands/open-design";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { formatResult, writeRawResponse } from "@oh-my-pi/pi-coding-agent/commands/open-design";
 
 describe("open-design CLI result formatting", () => {
 	test("deploy prints the deployment, not the run that produced it", () => {
@@ -42,5 +45,84 @@ describe("open-design CLI result formatting", () => {
 		expect(formatResult("run", { run: { id: "r1", projectId: "p1", status: "succeeded" } })).toBe(
 			"run: r1  [succeeded]  project p1",
 		);
+	});
+
+	test("routine runs identify the agent run to wait on", () => {
+		const output = formatResult("runRoutine", {
+			routine: { id: "routine_1", name: "Nightly cleanup" },
+			run: { id: "routine_run_1", status: "queued" },
+			agentRunId: "run_123",
+		});
+		expect(output).toContain("agent run: run_123");
+		expect(output).toContain("routine: Nightly cleanup");
+		expect(output).toContain("status: queued");
+		expect(output).not.toContain("run: routine_run_1");
+	});
+
+	test("deploy preflight prints totals and warnings instead of unnamed file rows", () => {
+		const output = formatResult("deployPreflight", {
+			providerId: "vercel-self",
+			entry: "index.html",
+			files: [{ path: "index.html", size: 128 }],
+			totalFiles: 1,
+			totalBytes: 2048,
+			warnings: [{ code: "large-asset", message: "logo.svg is large", path: "logo.svg" }],
+		});
+		expect(output).toContain("provider: vercel-self");
+		expect(output).toContain("entry: index.html");
+		expect(output).toContain("files: 1");
+		expect(output).toContain("warnings: 1");
+		expect(output).toContain("large-asset: logo.svg is large (logo.svg)");
+		expect(output).not.toContain("(unnamed)");
+	});
+
+	test("deployment lists include the deployment URL", () => {
+		const output = formatResult("deployments", {
+			deployments: [{ id: "dep_1", status: "ready", url: "https://dep-1.pages.dev" }],
+		});
+		expect(output).toContain("dep_1");
+		expect(output).toContain("https://dep-1.pages.dev");
+	});
+
+	test("human-readable lists and fallback JSON stay bounded", () => {
+		const projects = Array.from({ length: 60 }, (_, index) => ({ id: `project-${index}` }));
+		const list = formatResult("projects", { projects });
+		expect(list).toContain("Projects (60)");
+		expect(list).toContain("… 10 more (use --json for the full list)");
+		expect(list).not.toContain("project-59");
+		const fallback = formatResult("brand", { detail: "x".repeat(5_000) });
+		expect(fallback.length).toBeLessThan(4_200);
+		expect(fallback).toContain("… output truncated; rerun with --json for the full response");
+	});
+
+	test("raw file writes refuse to replace an existing destination", async () => {
+		const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "omp-open-design-cli-"));
+		try {
+			const target = path.join(scratch, "deck.pdf");
+			await fs.writeFile(target, "keep me");
+			await expect(writeRawResponse(new Response("replacement"), target)).rejects.toThrow(
+				"Refusing to overwrite existing file",
+			);
+			expect(await fs.readFile(target, "utf8")).toBe("keep me");
+		} finally {
+			await fs.rm(scratch, { recursive: true, force: true });
+		}
+	});
+
+	test("raw file writes remove a partial destination when the body fails", async () => {
+		const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "omp-open-design-cli-"));
+		try {
+			const target = path.join(scratch, "deck.pdf");
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(new TextEncoder().encode("partial"));
+					controller.error(new Error("stream failed"));
+				},
+			});
+			await expect(writeRawResponse(new Response(stream), target)).rejects.toThrow("stream failed");
+			expect(await fs.stat(target).catch(() => undefined)).toBeUndefined();
+		} finally {
+			await fs.rm(scratch, { recursive: true, force: true });
+		}
 	});
 });

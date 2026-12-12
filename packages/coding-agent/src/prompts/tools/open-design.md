@@ -1,12 +1,14 @@
 # Open Design
 
-`open_design` operates the local Open Design (OD) daemon through omp's server-side proxy. It lists and
-creates projects, starts and watches runs, saves exports, deploys, imports, and manages design systems,
-skills, plugins, templates, brands, live artifacts, media, critique, automations, and browser clips.
+`open_design` operates the local Open Design (OD) daemon directly from this host. It lists and creates
+projects, starts and watches runs, saves exports, deploys, imports, and manages design systems, skills,
+plugins, templates, brands, live artifacts, media, critique, automations, and browser clips.
 
 The daemon URL and token are operator settings (settings, then a launch-shell variable); a project
 `.env` cannot set either. Never ask for, paste, or invent a daemon URL or credential: there is
-deliberately no parameter for either.
+deliberately no parameter for either. These calls do not pass through omp's browser-facing proxy: the
+tool resolves the operator connection and calls the daemon in-process, so the tool's approval tiers are
+the authorization boundary on this path.
 
 ## Call shape
 
@@ -27,18 +29,24 @@ file upload is `importClaudeDesign` via `input`, and the only file download is `
 
 ## Approvals and local files
 
-- GET-backed actions and `wait_media_task` are **read** calls.
-- `generate_media` is **exec**. Obtain explicit approval for the submission and possible provider charges
-  before setting `body.confirm` to `true`. Never infer consent from an earlier submission.
+- GET-backed actions and `wait_media_task` are **read** calls. The one exception is `project` with
+  `query.ensureDir` set to `1` or `true`: that is **write** because it creates the project directory on the
+  daemon host.
 - State-changing POST/DELETE actions and the local export write are **write** calls. They change daemon
   project state or write one local file.
-- `startRun`, `installPlugin`, `runRoutine`, `deploy`, and `critique` are **exec** calls: they start agents,
-  install executable extension content, or publish externally.
+- **Exec** calls are `startRun`, `generate_media`, `installPlugin`, `applyPlugin`, `runRoutine`, `deploy`,
+  `critique`, `refreshLiveArtifact`, `extractBrand`, `importFolder`, `importDesignSystem` with
+  `body.source: "local"`, and `clip` with `body.target.asBrand: true`. They start agents, install or apply
+  executable plugin content, publish externally, fetch arbitrary URLs, re-run data sources, or read a host
+  directory into the daemon.
+- `generate_media` requires explicit approval for the submission and possible provider charges before
+  setting `body.confirm` to `true`. Never infer consent from an earlier submission.
 - `exportProject` requires `output`, writes a new file, and refuses to overwrite an existing path. Relative
   paths resolve against the session working directory. A failed or aborted download leaves no partial file.
 - `importClaudeDesign` reads the `.zip` named by `input` (maximum 100 MiB) and refuses other file types.
-- `tools.restrictedFolders` applies to both the input ZIP and the export destination. If an approval is
-  denied, report the denial; never retry around it.
+- `tools.restrictedFolders` applies to the input ZIP, the export destination, and the host directories named
+  by `importFolder` and local `importDesignSystem` imports. If an approval is denied, report the denial;
+  never retry around it.
 
 ## Runs
 
@@ -54,7 +62,7 @@ deliverable; read the run's deliverable fields before claiming the project is fi
 
 ### Status and agents
 
-- `status`: daemon reachability, version, and whether the proxy has a token. Use it first when another
+- `status`: daemon reachability, version, and whether a token is configured. Use it first when another
   action reports an unreachable daemon.
 - `agents`: installed OD agent definitions and their availability/auth diagnostics.
 
@@ -119,7 +127,7 @@ deliverable; read the run's deliverable fields before claiming the project is fi
 
 - `brands`: list saved brands. `brand`: `id`, brand detail.
 - `extractBrand`: `body.name`, plus `body.url` or `body.html`; extracts brand colors, typography, logo, and
-  voice. Not a deploy: nothing is published.
+  voice. It is exec-tier because the daemon fetches the supplied URL. Not a deploy: nothing is published.
 - `liveArtifacts`: requires `query.projectId`; lists that project's live artifacts.
 - `liveArtifactPreview`: `id` + `query.projectId`; preview of one live artifact.
 - `refreshLiveArtifact`: `id` + `query.projectId`; re-renders the artifact and mutates project state.
@@ -147,8 +155,9 @@ deliverable; read the run's deliverable fields before claiming the project is fi
   Design archive; `body` is not used.
 - `importFolder`: `body.baseDir` must be an absolute directory path on the daemon host. Optional `body.name`,
   `skillId`, `designSystemId`. Links that folder as a project working directory.
-- `critique`: `id`; the proxy starts an OD critique run (a normal run with the critique panel enabled).
-  Pass run fields such as `body.message`, then follow the returned run id with `waitRun`.
+- `critique`: `id`; the client starts an ordinary OD run whose message is a generated five-dimension
+  critique brief. `body.message` becomes the brief's `Focus` (truncated). Follow the returned run id with
+  `waitRun`.
 - `conformance`: critique conformance history and ratchet decision.
 - `routines`: list saved automation routines. `runRoutine`: `id`; runs a routine (exec) and returns its
   `agentRunId`; the result's id is that agent run id — follow it with `waitRun`.
@@ -169,7 +178,6 @@ reply. Report ids, statuses, file paths, byte sizes, URLs, and warnings from `de
 ## Examples
 
 Check the daemon, then list projects:
-
 ```json
 { "action": "status" }
 ```
@@ -179,7 +187,6 @@ Check the daemon, then list projects:
 ```
 
 Create a project and start a run; then wait for the real terminal state:
-
 ```json
 { "action": "createProject", "body": { "name": "Acme landing page", "pendingPrompt": "Design a landing page for Acme." } }
 ```
@@ -193,19 +200,16 @@ Create a project and start a run; then wait for the real terminal state:
 ```
 
 Export a deck to PDF without overwriting anything:
-
 ```json
 { "action": "exportProject", "id": "<projectId>", "body": { "format": "pdf", "deck": true }, "output": "exports/acme-deck.pdf" }
 ```
 
 Import a Claude Design archive:
-
 ```json
 { "action": "importClaudeDesign", "input": "imports/claude-design-export.zip" }
 ```
 
 Install a plugin and inspect one live artifact:
-
 ```json
 { "action": "installPlugin", "body": { "source": "github:acme/design-plugin" } }
 ```
@@ -215,7 +219,6 @@ Install a plugin and inspect one live artifact:
 ```
 
 Preview one project file by name:
-
 ```json
 { "action": "filePreview", "id": "<projectId>", "name": "index.html" }
 ```

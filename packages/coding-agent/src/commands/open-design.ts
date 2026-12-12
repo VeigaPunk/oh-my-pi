@@ -12,12 +12,14 @@
  * are the three convenience spellings.
  */
 
+import { once } from "node:events";
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { readPluginInstall } from "@oh-my-pi/open-design";
 import { isRawResponse } from "@oh-my-pi/open-design/browser";
 import { OpenDesignClient, OpenDesignError, type OpenDesignRequest } from "@oh-my-pi/open-design/client";
 import { OPEN_DESIGN_ROUTES, type OpenDesignAction } from "@oh-my-pi/open-design/contract";
-import { isRecord } from "@oh-my-pi/pi-utils";
+import { formatBytes, isEexist, isEnoent, isRecord } from "@oh-my-pi/pi-utils";
 import { Args, CliUsageError, Command, Flags } from "@oh-my-pi/pi-utils/cli";
 import { openDesignHelp as commandHelp } from "../cli/command-help";
 import { Settings } from "../config/settings";
@@ -42,8 +44,6 @@ const ACTION_NAMES: ReadonlyMap<string, OpenDesignAction> = (() => {
 	return names;
 })();
 
-const ACTION_OPTIONS = [...ACTION_NAMES.keys()];
-
 /** Actions whose response body is an event stream consumed here, never written raw. */
 const STREAM_ACTIONS: Readonly<Partial<Record<OpenDesignAction, true>>> = {
 	installPlugin: true,
@@ -57,20 +57,26 @@ const LIVE_ARTIFACT_ACTIONS: Readonly<Partial<Record<OpenDesignAction, true>>> =
 	refreshLiveArtifact: true,
 };
 
+/** List entries a human-readable summary shows before it points at `--json`. */
+const MAX_LIST_ITEMS = 50;
+/** Characters of fallback JSON a human-readable summary shows. */
+const MAX_SUMMARY_CHARS = 4_000;
+
 export default class OpenDesign extends Command {
 	static description = commandHelp.description;
 
 	static args = {
 		action: Args.string({
-			description: `Open Design action (default: status). Canonical actions are the kebab-case proxy routes; aliases: run, get-run, export`,
+			description:
+				"Open Design action (default: status). Canonical actions are the kebab-case proxy routes; `run` starts a run, `get-run` reads one, and `export` downloads an export",
 			required: false,
-			options: ACTION_OPTIONS,
 		}),
 	};
 
 	static flags = {
 		id: Flags.string({
-			description: "Route identifier (:id): project, run, design system, skill, plugin, brand, or routine id",
+			description:
+				"Route identifier (:id): project, run, design system, skill, plugin, brand, live artifact, media task, or routine id",
 		}),
 		name: Flags.string({ description: "File name for file-preview (:name)" }),
 		query: Flags.string({
@@ -83,7 +89,8 @@ export default class OpenDesign extends Command {
 			description: "Zip file to import (import-claude-design); sends it as the upload body",
 		}),
 		output: Flags.string({
-			description: "Write the response body to a file ('-' for stdout); required for export",
+			description:
+				"Write the response body to a new file ('-' for stdout); required for export; an existing file is never overwritten",
 		}),
 		json: Flags.boolean({ description: "Print the full JSON response instead of a summary" }),
 	};
@@ -92,8 +99,8 @@ export default class OpenDesign extends Command {
 		"omp open-design status",
 		"omp open-design projects --json",
 		"omp open-design project --id prj_123",
-		'omp open-design design-systems --query \'{"surface":"web"}\'',
-		'omp open-design run --body \'{"projectId":"prj_123","prompt":"Make a landing page"}\'',
+		'omp open-design runs --query \'{"status":"running"}\'',
+		'omp open-design run --body \'{"projectId":"prj_123","message":"Make a landing page"}\'',
 		"omp open-design get-run --id run_123",
 		"omp open-design run-events --id run_123",
 		"omp open-design file-preview --id prj_123 --name index.html",
@@ -107,7 +114,9 @@ export default class OpenDesign extends Command {
 		const requested = args.action ?? "status";
 		const action = ACTION_NAMES.get(requested);
 		if (action === undefined) {
-			throw new CliUsageError(`Unknown action "${requested}"; expected one of: ${ACTION_OPTIONS.join(", ")}`);
+			throw new CliUsageError(
+				`Unknown action "${requested}"; use a kebab-case proxy route (see --help) or alias run, get-run, export`,
+			);
 		}
 
 		const route = OPEN_DESIGN_ROUTES[action];
@@ -141,9 +150,6 @@ export default class OpenDesign extends Command {
 		if (action === "importClaudeDesign" && flags.input === undefined) {
 			throw new CliUsageError(`action "${requested}" requires --input <design.zip>`);
 		}
-		if (action === "importClaudeDesign" && flags.body !== undefined) {
-			throw new CliUsageError(`action "${requested}" takes --input <design.zip>, not --body`);
-		}
 		if (flags.output !== undefined && flags.output.length === 0) {
 			throw new CliUsageError("--output must name a file or '-'");
 		}
@@ -152,6 +158,9 @@ export default class OpenDesign extends Command {
 				? "event streams always go to stdout"
 				: "only export and preview actions return a file body";
 			throw new CliUsageError(`action "${requested}" does not support --output (${hint})`);
+		}
+		if (flags.output !== undefined && flags.output !== "-") {
+			await assertDestinationFree(path.resolve(flags.output), flags.output);
 		}
 		if (action === "exportProject" && flags.output === undefined) {
 			throw new CliUsageError(
@@ -252,15 +261,71 @@ async function readImportZip(input: string): Promise<File> {
 	return new File([file], path.basename(filePath), { type: "application/zip" });
 }
 
-/** Stream a raw response body to `--output`, or to stdout for previews. */
-async function writeRawResponse(response: Response, output: string | undefined): Promise<void> {
+/** Refuse a destination that already exists before doing any export or preview work. */
+async function assertDestinationFree(destination: string, label: string): Promise<void> {
+	try {
+		await fs.stat(destination);
+	} catch (error) {
+		if (isEnoent(error)) return;
+		throw error;
+	}
+	throw new CliUsageError(`Refusing to overwrite existing file: ${label}`);
+}
+
+/**
+ * Stream a raw response body to `--output`, or to stdout for previews. A file destination is created
+ * exclusively; a failed or aborted write leaves no partial file, matching `exportProject` in the tool.
+ */
+export async function writeRawResponse(response: Response, output: string | undefined): Promise<void> {
+	if (!response.ok) {
+		const detail = (await response.text().catch(() => "")).trim();
+		throw new OpenDesignError(
+			"DAEMON_ERROR",
+			detail || `Open Design daemon answered ${response.status}`,
+			response.status,
+		);
+	}
 	if (output === undefined || output === "-") {
 		await writeStdout(response);
 		return;
 	}
 	const target = path.resolve(output);
-	const bytes = await Bun.write(target, response);
+	const bytes = await writeResponseToFile(response, target);
 	process.stderr.write(`open-design: wrote ${target} (${bytes} bytes)\n`);
+}
+
+/** Write a raw body to a new file with the tool's exclusive-destination semantics. */
+async function writeResponseToFile(response: Response, target: string): Promise<number> {
+	const body = response.body;
+	if (body === null) {
+		throw new OpenDesignError("INVALID_RESPONSE", "raw response has no body", response.status || 502);
+	}
+	await fs.mkdir(path.dirname(target), { recursive: true });
+	const reader = body.getReader();
+	let handle: fs.FileHandle | undefined;
+	let bytes = 0;
+	let completed = false;
+	try {
+		handle = await fs.open(target, "wx");
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (value !== undefined && value.byteLength > 0) {
+				await handle.write(value);
+				bytes += value.byteLength;
+			}
+		}
+		completed = true;
+		return bytes;
+	} catch (error) {
+		if (handle === undefined && isEexist(error))
+			throw new CliUsageError(`Refusing to overwrite existing file: ${target}`);
+		throw error;
+	} finally {
+		if (!completed) await reader.cancel().catch(() => {});
+		await handle?.close().catch(() => {});
+		if (handle !== undefined && !completed) await fs.rm(target, { force: true }).catch(() => {});
+	}
 }
 
 /** Copy a response body to stdout chunk by chunk so SSE events appear as they arrive. */
@@ -272,7 +337,7 @@ async function writeStdout(response: Response): Promise<void> {
 		for (;;) {
 			const { done, value } = await reader.read();
 			if (done) return;
-			if (value !== undefined) process.stdout.write(value);
+			if (value !== undefined && !process.stdout.write(value)) await once(process.stdout, "drain");
 		}
 	} finally {
 		reader.releaseLock();
@@ -295,7 +360,9 @@ function describeItem(entry: unknown): string {
 	if (kind !== undefined) facets.push(kind);
 	const status = isRecord(entry.status) ? text(entry.status.value) : text(entry.status);
 	if (status !== undefined) facets.push(status);
-	if (typeof entry.size === "number") facets.push(`${entry.size} bytes`);
+	if (typeof entry.size === "number" && Number.isFinite(entry.size)) facets.push(formatBytes(entry.size));
+	const url = text(entry.url);
+	if (url !== undefined) facets.push(url);
 	if (entry.available === false) facets.push("unavailable");
 	return facets.length > 0 ? `${primary}  [${facets.join(", ")}]` : primary;
 }
@@ -320,7 +387,18 @@ const LIST_LABELS: ReadonlyArray<readonly [key: string, label: string]> = [
 
 function formatList(label: string, entries: readonly unknown[]): string {
 	if (entries.length === 0) return `No ${label.toLowerCase()}.`;
-	return [`${label} (${entries.length})`, ...entries.map(entry => `  ${describeItem(entry)}`)].join("\n");
+	const shown = entries.slice(0, MAX_LIST_ITEMS).map(entry => `  ${describeItem(entry)}`);
+	const hidden = entries.length - shown.length;
+	const suffix = hidden > 0 ? [`  … ${hidden} more (use --json for the full list)`] : [];
+	return [`${label} (${entries.length})`, ...shown, ...suffix].join("\n");
+}
+
+/** Bounded fallback JSON for a body with no action-specific summary. */
+function prettyJson(value: unknown): string {
+	const json = JSON.stringify(value, null, 2) ?? String(value);
+	return json.length > MAX_SUMMARY_CHARS
+		? `${json.slice(0, MAX_SUMMARY_CHARS)}\n… output truncated; rerun with --json for the full response`
+		: json;
 }
 
 function formatProject(project: Record<string, unknown>): string {
@@ -331,9 +409,9 @@ function formatProject(project: Record<string, unknown>): string {
 	return name === undefined ? `${id}${facets}` : `${id}  ${name}${facets}`;
 }
 
-/** Human-readable summary; unrecognized bodies fall back to pretty JSON. */
+/** Human-readable summary; unrecognized bodies fall back to bounded pretty JSON. */
 export function formatResult(action: OpenDesignAction, result: unknown): string {
-	if (!isRecord(result)) return JSON.stringify(result, null, 2);
+	if (!isRecord(result)) return prettyJson(result);
 
 	if (action === "status") {
 		return [
@@ -350,7 +428,10 @@ export function formatResult(action: OpenDesignAction, result: unknown): string 
 			`entry: ${text(result.entryFile) ?? "(none)"}`,
 		];
 		if (Array.isArray(result.files)) {
-			lines.push(...result.files.map(file => `  ${describeItem(file)}`));
+			const shown = result.files.slice(0, MAX_LIST_ITEMS);
+			lines.push(...shown.map(file => `  ${describeItem(file)}`));
+			const hidden = result.files.length - shown.length;
+			if (hidden > 0) lines.push(`  … ${hidden} more (use --json for the full list)`);
 		}
 		return lines.join("\n");
 	}
@@ -365,7 +446,13 @@ export function formatResult(action: OpenDesignAction, result: unknown): string 
 		const resolvedDir = text(result.resolvedDir);
 		if (resolvedDir !== undefined) lines.push(`directory: ${resolvedDir}`);
 		if (Array.isArray(result.copiedFiles)) lines.push(`copied files: ${result.copiedFiles.length}`);
-		if (Array.isArray(result.files)) lines.push(`files: ${result.files.length}`);
+		const fileCount =
+			typeof result.fileCount === "number"
+				? result.fileCount
+				: Array.isArray(result.files)
+					? result.files.length
+					: undefined;
+		if (fileCount !== undefined) lines.push(`files: ${fileCount}`);
 		return lines.join("\n");
 	}
 
@@ -384,6 +471,40 @@ export function formatResult(action: OpenDesignAction, result: unknown): string 
 		if (result.reused === true) lines.push("reused: yes");
 		if (result.resumed === true) lines.push("resumed: yes");
 		return lines.join("\n");
+	}
+
+	if (action === "deployPreflight") {
+		const warnings = Array.isArray(result.warnings) ? result.warnings : [];
+		const lines = [
+			`provider: ${text(result.providerId) ?? "(unknown)"}`,
+			`entry: ${text(result.entry) ?? "(none)"}`,
+			`files: ${typeof result.totalFiles === "number" ? result.totalFiles : "unknown"}${
+				typeof result.totalBytes === "number" ? ` (${formatBytes(result.totalBytes)})` : ""
+			}`,
+			`warnings: ${warnings.length}`,
+		];
+		for (const warning of warnings.slice(0, MAX_LIST_ITEMS)) {
+			if (!isRecord(warning)) continue;
+			const path = text(warning.path);
+			const suffix = path === undefined ? "" : ` (${path})`;
+			lines.push(`  ${text(warning.code) ?? "warning"}: ${text(warning.message) ?? ""}${suffix}`);
+		}
+		return lines.join("\n");
+	}
+
+	if (action === "runRoutine") {
+		const run = isRecord(result.run) ? result.run : {};
+		const agentRunId = text(result.agentRunId);
+		const routineRunId = text(run.id);
+		const primary = agentRunId ?? routineRunId;
+		const lines: string[] = [];
+		if (primary !== undefined) lines.push(`${agentRunId === undefined ? "routine run" : "agent run"}: ${primary}`);
+		const routine = isRecord(result.routine) ? result.routine : {};
+		const name = text(routine.name);
+		if (name !== undefined) lines.push(`routine: ${name}`);
+		const status = text(run.status);
+		if (status !== undefined) lines.push(`status: ${status}`);
+		if (lines.length > 0) return lines.join("\n");
 	}
 
 	const run = result.run;
@@ -408,7 +529,7 @@ export function formatResult(action: OpenDesignAction, result: unknown): string 
 	}
 
 	if (result.ok === true) return "ok";
-	return JSON.stringify(result, null, 2);
+	return prettyJson(result);
 }
 
 function formatRun(run: Record<string, unknown>): string {
