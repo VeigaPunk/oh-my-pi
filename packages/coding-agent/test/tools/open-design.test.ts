@@ -17,6 +17,9 @@ import { decodePixels } from "@oh-my-pi/pi-coding-agent/utils/image-resize";
 import { encodeRawPng } from "@oh-my-pi/pi-coding-agent/utils/png-encode";
 import { openDesignPresenter } from "../../src/ui/tools/open-design";
 import { resultText, toolSession } from "../helpers/Ucodingagen5";
+import { chromiumAvailable } from "./chromium-probe";
+
+const CHROMIUM_AVAILABLE = await chromiumAvailable();
 
 const DAEMON_VERSION = "0.27.4";
 /** Actions that launch daemon-owned work and therefore sit above plain state writes. */
@@ -788,7 +791,7 @@ describe("open_design against a fake daemon", () => {
 		}
 	});
 
-	it("thumbnails a preview document past the inline cap and an SVG preview", async () => {
+	it.skipIf(!CHROMIUM_AVAILABLE)("thumbnails a preview document past the inline cap and an SVG preview", async () => {
 		// The green block sits past the 64 KiB inline budget, so a thumbnail rendered from a truncated
 		// document is blank white while one rendered from the whole document shows the block.
 		const lateBody = `<!doctype html><html><head><title>late</title></head><body>${" ".repeat(70 * 1024)}<div style="height:300px;background:#0a0"></div></body></html>`;
