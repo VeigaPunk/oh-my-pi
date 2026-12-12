@@ -133,32 +133,62 @@ describe("createOpenDesignGateway", () => {
 		expect(archive.blob.type).toBe("application/zip");
 	});
 
-	it("consumes a staged plugin snapshot only after the project's next accepted run", async () => {
+	it("names the run's plugin so the daemon resolves a snapshot, never an empty snapshot id", async () => {
 		const runBodies: Record<string, unknown>[] = [];
 		let applyBody = "";
 		Reflect.set(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
 			const target = String(input);
 			if (target.endsWith("/plugins/plugin-one/apply")) {
 				applyBody = String(init?.body);
-				return Response.json({ appliedPlugin: { snapshotId: "snapshot-one" } });
+				// What the pinned daemon answers: the snapshot row is created by the run, not by apply.
+				return Response.json({ appliedPlugin: { snapshotId: "" } });
 			}
 			if (target.endsWith("/runs")) {
 				runBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-				return Response.json({ runId: `run-${runBodies.length}` }, { status: 202 });
+				return Response.json(
+					{ runId: `run-${runBodies.length}`, appliedPluginSnapshotId: "snapshot-one" },
+					{ status: 202 },
+				);
 			}
 			throw new Error(`Unexpected request: ${target}`);
 		});
 
 		const gateway = await createOpenDesignGateway(credentialWorker());
 		await gateway.applyPlugin("project-one", "plugin-one");
-		await gateway.startRun(runInput());
+		await gateway.startRun({ ...runInput(), pluginId: "plugin-one" });
 		await gateway.startRun(runInput());
 
 		expect(JSON.parse(applyBody)).toEqual({ inputs: {} });
-		expect(runBodies[0]?.appliedPluginSnapshotId).toBe("snapshot-one");
+		expect(runBodies[0]?.pluginId).toBe("plugin-one");
+		expect(runBodies[0]).not.toHaveProperty("appliedPluginSnapshotId");
 		expect(runBodies[0]?.message).toBe("Make a page");
 		expect(runBodies[0]?.sessionMode).toBe("design");
+		expect(runBodies[1]).not.toHaveProperty("pluginId");
 		expect(runBodies[1]).not.toHaveProperty("appliedPluginSnapshotId");
+	});
+
+	it("pins a new-project clip to its idempotency key and sends none for other targets", async () => {
+		const clipBodies: Record<string, unknown>[] = [];
+		Reflect.set(globalThis, "fetch", async (_input: string | URL | Request, init?: RequestInit) => {
+			clipBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+			return Response.json({ project: { id: "project-one", name: "Example" } });
+		});
+		const gateway = await createOpenDesignGateway(credentialWorker());
+		const page = { url: "https://example.com", title: "Example", html: "<html></html>" };
+		await gateway.clip({ ...page, target: { kind: "new", name: "Example" }, clientRequestId: "clip-key" });
+		await gateway.clip({
+			...page,
+			target: { kind: "existing", projectId: "project-one" },
+			clientRequestId: "clip-key",
+		});
+		await gateway.clip({ ...page, target: { kind: "brand", name: "Example" }, clientRequestId: "clip-key" });
+		await gateway.clip({ ...page, target: { kind: "new", name: "Example" } });
+
+		expect(clipBodies[0]?.clientRequestId).toBe("clip-key");
+		expect(clipBodies[0]?.target).toEqual({ newProjectName: "Example" });
+		expect(clipBodies[1]).not.toHaveProperty("clientRequestId");
+		expect(clipBodies[2]).not.toHaveProperty("clientRequestId");
+		expect(clipBodies[3]).not.toHaveProperty("clientRequestId");
 	});
 
 	it("uses the brand name as the clip's new project name", async () => {

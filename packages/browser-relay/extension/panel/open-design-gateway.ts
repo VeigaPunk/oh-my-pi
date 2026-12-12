@@ -81,8 +81,6 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 		return response;
 	};
 	const client = createOpenDesignBrowserClient({ baseUrl, fetch: authorizedFetch });
-	/** Plugin snapshots staged for a project, consumed by its next accepted run. */
-	const stagedPluginSnapshots = new Map<string, string>();
 	const readRun = async (runId: string): Promise<OpenDesignRun> => {
 		const response = await client.run({ id: runId });
 		return toRun(response);
@@ -132,12 +130,18 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 					selectionHtml: input.selectionHtml,
 					screenshotPng: input.screenshotPng,
 					target: toClipTarget(input.target),
+					// Only a new project has an identity to pin: an existing target already names the project it lands in.
+					...(input.clientRequestId === undefined || input.target.kind !== "new"
+						? {}
+						: { clientRequestId: input.clientRequestId }),
 				},
 			});
 		},
 
 		async startRun(input: OpenDesignRunInput): Promise<OpenDesignRun> {
-			const appliedPluginSnapshotId = stagedPluginSnapshots.get(input.projectId);
+			// The daemon's apply route persists nothing: it answers with an empty snapshot id. Naming the plugin on
+			// the run is what makes the daemon resolve and persist a real snapshot for it.
+			const pluginId = input.pluginId;
 			const response = await client.startRun({
 				body: {
 					projectId: input.projectId,
@@ -147,11 +151,9 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 					designSystemId: input.designSystemId,
 					sessionMode: "design",
 					clientRequestId: crypto.randomUUID(),
-					...(appliedPluginSnapshotId === undefined ? {} : { appliedPluginSnapshotId }),
+					...(pluginId === undefined || pluginId === "" ? {} : { pluginId }),
 				},
 			});
-			// Keep the snapshot staged when the run was not accepted (the client throws above).
-			if (appliedPluginSnapshotId !== undefined) stagedPluginSnapshots.delete(input.projectId);
 			return { id: response.runId, projectId: input.projectId, status: "queued" };
 		},
 
@@ -222,8 +224,8 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 		},
 
 		async applyPlugin(projectId: string, pluginId: string): Promise<void> {
-			const applied = await client.applyPlugin({ id: pluginId, body: { inputs: {} } });
-			stagedPluginSnapshots.set(projectId, applied.appliedPlugin.snapshotId);
+			// The route validates the plugin and its inputs; it stores nothing, so the answer is not a snapshot.
+			await client.applyPlugin({ id: pluginId, body: { inputs: {} } });
 		},
 
 		async duplicateProject(projectId: string): Promise<OpenDesignProject> {

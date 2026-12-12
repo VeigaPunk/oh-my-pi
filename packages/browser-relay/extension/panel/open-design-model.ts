@@ -81,6 +81,8 @@ export interface OpenDesignClipInput {
 	url: string;
 	title: string;
 	html: string;
+	/** Idempotency key for a clip into a new project: a retry after a lost response lands in the same project. */
+	clientRequestId?: string;
 	selectionHtml?: string;
 	screenshotPng?: string;
 	target: OpenDesignClipTarget;
@@ -92,6 +94,8 @@ export interface OpenDesignRunInput {
 	designSystemId: string;
 	agentId: string;
 	prompt: string;
+	/** Plugin the daemon resolves into an immutable snapshot for this run. */
+	pluginId?: string;
 }
 
 /** Narrow gateway used by the panel; production wraps the authenticated proxy browser client. */
@@ -109,7 +113,7 @@ export interface OpenDesignGateway {
 	runEvents(runId: string, signal: AbortSignal): AsyncIterable<OpenDesignRunEvent>;
 	preview(projectId: string): Promise<OpenDesignPreview>;
 	exportProject(projectId: string, format: OpenDesignExportFormat): Promise<OpenDesignDownload>;
-	/** Create an immutable plugin snapshot and stage it for this project's next accepted run. */
+	/** Check that `pluginId` can be applied; the daemon creates the run's snapshot when the run starts. */
 	applyPlugin(projectId: string, pluginId: string): Promise<void>;
 	duplicateProject(projectId: string): Promise<OpenDesignProject>;
 	deleteProject(projectId: string): Promise<void>;

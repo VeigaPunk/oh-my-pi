@@ -85,7 +85,7 @@ async function buildRelease(): Promise<void> {
  */
 async function buildUnpacked(outDir: string): Promise<void> {
 	const resolved = await canonicalPath(path.resolve(outDir));
-	assertSafeOutputDirectory(resolved);
+	await assertSafeOutputDirectory(resolved);
 	await fs.rm(resolved, { recursive: true, force: true });
 	await bundleExtension(resolved);
 	console.log(`Built unpacked extension:\n  ${resolved}`);
@@ -113,12 +113,16 @@ function isAtOrInside(parent: string, child: string): boolean {
 	return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
-/** Refuse `--out-dir` targets whose clearing would destroy the checkout or the home directory. */
-function assertSafeOutputDirectory(outDir: string): void {
-	const checkout = path.resolve(root, "../..");
+/**
+ * Refuse `--out-dir` targets whose clearing would destroy the checkout or the home directory. Both sides are
+ * canonical: a symlinked checkout or home would otherwise compare against a target `fs.rm` resolves elsewhere.
+ */
+export async function assertSafeOutputDirectory(outDir: string): Promise<void> {
+	const checkout = await canonicalPath(path.resolve(root, "../.."));
+	const home = await canonicalPath(os.homedir());
 	const unsafe =
 		outDir === path.parse(outDir).root ||
-		isAtOrInside(outDir, os.homedir()) ||
+		isAtOrInside(outDir, home) ||
 		isAtOrInside(outDir, checkout) ||
 		isAtOrInside(checkout, outDir);
 	if (unsafe) {

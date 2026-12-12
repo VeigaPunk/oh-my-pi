@@ -27,6 +27,7 @@ import type {
 	OpenDesignStatus,
 	OpenDesignSystem,
 } from "./open-design-model";
+import { previewRemintDelayMs } from "./open-design-preview";
 import { appendRunLine, describeRunEvent, type RunEventLine } from "./open-design-run-events";
 import type { WorkerClient } from "./worker-client";
 
@@ -207,6 +208,12 @@ export function OpenDesignPanel(props: {
 	const logSequenceRef = useRef(0);
 	const previewRequestRef = useRef(0);
 	const previewTimerRef = useRef<number | null>(null);
+	/** The project on screen, kept across a rebuilt gateway so its preview can be re-minted (a rebuilt gateway means a new bearer, which revoked the old scope). */
+	const selectedProjectRef = useRef<string | null>(null);
+	/** The idempotency key of the clip in flight, reused while a retry clips the same capture into the same new project. */
+	const clipRequestRef = useRef<{ key: string; id: string } | null>(null);
+	/** Plugin chosen for a project (project id → plugin id), sent with that project's next accepted run. */
+	const stagedPluginsRef = useRef(new Map<string, string>());
 	const createGatewayRef = useRef(props.createGateway);
 	const objectUrlsRef = useRef(new Map<number, string>());
 	const tabRefs = useRef<Record<Section, HTMLButtonElement | null>>({
@@ -263,6 +270,10 @@ export function OpenDesignPanel(props: {
 		setPluginBusy(null);
 		setPluginError(null);
 		setPluginNotice(null);
+		// A plugin staged for a project is a promise about the next run on this connection; a rebuilt gateway is
+		// a new one, and the project list on screen is about to be reloaded anyway.
+		stagedPluginsRef.current.clear();
+		clipRequestRef.current = null;
 
 		if (!props.worker.connected || !relayConnected) {
 			setConnecting(false);
@@ -315,10 +326,26 @@ export function OpenDesignPanel(props: {
 		};
 	}, [props.worker, relayConnected, attempt, workerGeneration]);
 
+	// Closing the panel ends its work: nothing that lands later may mint, stream, fetch or clip. The tab is read
+	// through a ref, so the pick cancelled is the one on screen when the panel closes, not when it opened.
+	const closeTabRef = useRef(props.tab);
+	const closeWorkerRef = useRef(props.worker);
+	useEffect(() => {
+		closeTabRef.current = props.tab;
+		closeWorkerRef.current = props.worker;
+	});
 	useEffect(() => {
 		return () => {
+			generationRef.current++;
+			previewRequestRef.current++;
+			selectedProjectRef.current = null;
 			runAbortRef.current?.abort();
+			runAbortRef.current = null;
 			if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
+			previewTimerRef.current = null;
+			const tabId = closeTabRef.current?.tabId;
+			// A pick still up in the page would otherwise complete on the next click and clip into a closed panel.
+			if (tabId !== undefined) void closeWorkerRef.current.request("cancelCapture", { tabId }).catch(() => {});
 			for (const [timer, url] of objectUrlsRef.current) {
 				window.clearTimeout(timer);
 				URL.revokeObjectURL(url);
@@ -326,6 +353,18 @@ export function OpenDesignPanel(props: {
 			objectUrlsRef.current.clear();
 		};
 	}, []);
+
+	// A rebuilt gateway holds a new bearer, and the relay revoked every scope the old one minted: the preview on
+	// screen is dead the moment `gateway` changes, so mint a fresh one for the project that was open.
+	const gatewayRef = useRef<OpenDesignGateway | null>(null);
+	useEffect(() => {
+		const previous = gatewayRef.current;
+		gatewayRef.current = gateway;
+		const projectId = selectedProjectRef.current;
+		if (gateway === null || projectId === null || gateway === previous) return;
+		chooseProject(projectId, gateway);
+		// `chooseProject` reads refs and the gateway it is handed; only a changed gateway may re-mint.
+	}, [gateway]);
 
 	useEffect(() => {
 		if (preview?.blob === undefined) {
@@ -353,14 +392,14 @@ export function OpenDesignPanel(props: {
 		}
 	};
 
-	const chooseProject = (projectId: string): void => {
+	const chooseProject = (projectId: string, client: OpenDesignGateway | null = gateway): void => {
+		selectedProjectRef.current = projectId;
 		setSelectedProjectId(projectId);
 		setProjectError(null);
 		setPreview(null);
 		setPreviewError(null);
 		if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
 		previewTimerRef.current = null;
-		const client = gateway;
 		if (client === null) return;
 		const generation = generationRef.current;
 		const request = ++previewRequestRef.current;
@@ -370,14 +409,17 @@ export function OpenDesignPanel(props: {
 			.then(
 				next => {
 					if (generation !== generationRef.current || request !== previewRequestRef.current) return;
+					// The relay's clock is the only one that knows when the scope dies; this one only knows how long it
+					// has been alive. Renew from the latter, inside the former's window.
+					const receivedAt = Date.now();
 					setPreview(next);
 					if (next.url !== undefined && next.expiresAt !== undefined) {
 						previewTimerRef.current = window.setTimeout(
 							() => {
 								previewTimerRef.current = null;
-								chooseProject(projectId);
+								chooseProject(projectId, client);
 							},
-							Math.max(1_000, next.expiresAt - Date.now() + 1_000),
+							previewRemintDelayMs(next.expiresAt, receivedAt),
 						);
 					}
 				},
@@ -535,6 +577,13 @@ export function OpenDesignPanel(props: {
 				setClipNotice("Clip cancelled.");
 				return;
 			}
+			// Retrying the same capture into the same new project reuses its idempotency key, so a lost response
+			// cannot leave a second project behind; a different capture starts a new one.
+			const clipKey = [target.kind, target.kind === "new" ? target.name : "", page.url, includeSelection, includeScreenshot].join("\u0000");
+			const previousClip = clipRequestRef.current;
+			const clientRequestId =
+				previousClip !== null && previousClip.key === clipKey ? previousClip.id : crypto.randomUUID();
+			clipRequestRef.current = { key: clipKey, id: clientRequestId };
 			await client.clip({
 				url: page.url,
 				title: page.title,
@@ -542,7 +591,10 @@ export function OpenDesignPanel(props: {
 				selectionHtml: page.selectionHtml,
 				screenshotPng: page.screenshotPng,
 				target,
+				clientRequestId,
 			});
+			// The clip landed: a later clip is a new capture, never a duplicate of this one.
+			clipRequestRef.current = null;
 			if (generation !== generationRef.current) return;
 			setClipNotice("Sent to Open Design.");
 			try {
@@ -562,12 +614,14 @@ export function OpenDesignPanel(props: {
 		const client = gateway;
 		if (client === null || runPhase !== "idle" || runProjectId === "" || prompt.trim() === "") return;
 		const generation = generationRef.current;
+		const stagedPluginId = stagedPluginsRef.current.get(runProjectId);
 		const input: OpenDesignRunInput = {
 			projectId: runProjectId,
 			skillId: runSkillId,
 			designSystemId: runSystemId,
 			agentId: runAgentId,
 			prompt: prompt.trim(),
+			...(stagedPluginId === undefined ? {} : { pluginId: stagedPluginId }),
 		};
 		setRunPhase("starting");
 		setRun(null);
@@ -575,44 +629,50 @@ export function OpenDesignPanel(props: {
 		setRunLines([]);
 		setRunError(null);
 		setRunNotice(null);
-		let controller: AbortController | null = null;
+		// The controller exists before the daemon is asked: closing the panel or starting another run while the
+		// request is in flight must find this run and stop it, not one that does not exist yet.
+		const controller = new AbortController();
+		runAbortRef.current?.abort();
+		runAbortRef.current = controller;
+		/** Whether this run still owns the card: same gateway generation, still the current run, never aborted. */
+		const owns = (): boolean =>
+			generation === generationRef.current && runAbortRef.current === controller && !controller.signal.aborted;
 		try {
 			const started = await client.startRun(input);
-			if (generation !== generationRef.current) return;
+			// The daemon took the plugin: the next run is an ordinary one unless the user stages again.
+			stagedPluginsRef.current.delete(runProjectId);
+			if (!owns()) return;
 			setRun(started);
-			controller = new AbortController();
-			runAbortRef.current?.abort();
-			runAbortRef.current = controller;
 			setRunPhase("streaming");
 			for await (const event of client.runEvents(started.id, controller.signal)) {
-				if (generation !== generationRef.current || controller.signal.aborted) break;
+				if (!owns()) break;
 				logSequenceRef.current += 1;
 				const entry: LogEntry = { key: logSequenceRef.current, event };
 				setRunEvents(current => [...current.slice(-(RUN_LOG_LIMIT - 1)), entry]);
 				const line = describeRunEvent(event);
 				if (line !== null) setRunLines(current => appendRunLine(current, line));
 			}
-			if (generation === generationRef.current && !controller.signal.aborted) {
+			if (owns()) {
 				try {
 					const finished = await client.run(started.id);
-					if (generation === generationRef.current) setRun(finished);
+					// A final status fetched for a run that was cancelled or replaced meanwhile is not this card's.
+					if (owns()) setRun(finished);
 				} catch {
 					// The stream still ended; the log and notice remain informative without a final fetch.
 				}
-				setRunNotice("The run stream ended.");
+				if (owns()) setRunNotice("The run stream ended.");
 			}
 		} catch (error) {
 			if (
-				controller?.signal.aborted !== true &&
-				!(error instanceof Error && error.name === "AbortError") &&
-				generation === generationRef.current
+				owns() &&
+				!(error instanceof Error && error.name === "AbortError")
 			) {
 				setRunError(`Run failed: ${errorText(error)}`);
 			}
 		} finally {
-			if (generation === generationRef.current) {
+			if (generation === generationRef.current && runAbortRef.current === controller) {
 				setRunPhase("idle");
-				if (runAbortRef.current === controller) runAbortRef.current = null;
+				runAbortRef.current = null;
 			}
 		}
 	};
@@ -622,23 +682,25 @@ export function OpenDesignPanel(props: {
 		const current = run;
 		if (client === null || current === null || runCancelling) return;
 		const generation = generationRef.current;
+		const controller = runAbortRef.current;
 		setRunCancelling(true);
 		setRunError(null);
-		runAbortRef.current?.abort();
-		runAbortRef.current = null;
 		try {
 			const cancelled = await client.cancelRun(current.id);
-			if (generation === generationRef.current) setRun(cancelled);
+			// The daemon accepted: only now is the local stream dropped. A failed cancel leaves the run streaming
+			// and its button up, so it can be cancelled again.
+			controller?.abort();
+			if (runAbortRef.current === controller) runAbortRef.current = null;
+			if (generation !== generationRef.current) return;
+			setRun(cancelled);
+			// The run's own final fetch may still be in flight; the card is settled here, not when that lands.
+			setRunPhase("idle");
+			setRunNotice("Cancel accepted.");
 		} catch (error) {
 			if (generation === generationRef.current) setRunError(`Cancel failed: ${errorText(error)}`);
-			return;
 		} finally {
-			if (generation === generationRef.current) {
-				setRunPhase("idle");
-				setRunCancelling(false);
-			}
+			if (generation === generationRef.current) setRunCancelling(false);
 		}
-		if (generation === generationRef.current) setRunNotice("Cancel accepted.");
 	};
 
 	const applyPlugin = async (plugin: OpenDesignPlugin): Promise<void> => {
@@ -658,9 +720,10 @@ export function OpenDesignPanel(props: {
 		try {
 			await client.applyPlugin(projectId, plugin.id);
 			if (generation !== generationRef.current) return;
+			stagedPluginsRef.current.set(projectId, plugin.id);
 			const project = projects.find(entry => entry.id === projectId);
 			setPluginNotice(
-				`Staged ${plugin.name} for the next run${project === undefined ? "" : ` in ${project.name}`}.`,
+				`${plugin.name} will be applied to the next run${project === undefined ? "" : ` in ${project.name}`}.`,
 			);
 		} catch (error) {
 			if (generation === generationRef.current) setPluginError(`Apply failed: ${errorText(error)}`);
@@ -1470,7 +1533,7 @@ export function OpenDesignPanel(props: {
 											</span>
 										</div>
 										{plugin.description !== undefined && <p className="od-copy">{plugin.description}</p>}
-										<p className="od-plugin-note">Stages a snapshot for the selected project’s next run.</p>
+										<p className="od-plugin-note">Applied to the selected project’s next run.</p>
 										<div className="od-plugin-form">
 											<select
 												className="pn-field"

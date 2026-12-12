@@ -1,0 +1,602 @@
+/**
+ * The Open Design panel's run, preview and unmount behavior, driven through a real React root on the lightweight
+ * DOM in `@oh-my-pi/pi-utils/dom`. The DOM lacks `<select>`/`<option>` reflection, which React's controlled
+ * selects need; {@link installDom} adds exactly that much and nothing else.
+ */
+import { afterEach, describe, expect, it } from "bun:test";
+import { parseHTML } from "@oh-my-pi/pi-utils/dom";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import type { PageClip } from "../extension/messages";
+import { OpenDesignPanel } from "../extension/panel/open-design";
+import type {
+	OpenDesignClipInput,
+	OpenDesignGateway,
+	OpenDesignPreview,
+	OpenDesignRun,
+	OpenDesignRunEvent,
+	OpenDesignRunInput,
+} from "../extension/panel/open-design-model";
+import type { WorkerClient } from "../extension/panel/worker-client";
+
+interface ElementLike {
+	qualifiedName?: string;
+	textContent: string;
+	[key: string]: unknown;
+	getAttribute(name: string): string | null;
+	setAttribute(name: string, value: string): void;
+	removeAttribute(name: string): void;
+	querySelector(selector: string): ElementLike | null;
+	querySelectorAll(selector: string): ElementLike[];
+	dispatchEvent(event: unknown): boolean;
+	click(): void;
+	value: string;
+}
+
+interface DomWindow {
+	document: { getElementById(id: string): ElementLike | null };
+	setTimeout: typeof setTimeout;
+	clearTimeout: typeof clearTimeout;
+	confirm: () => boolean;
+	HTMLElement: { prototype: object };
+	Event: new (type: string, init?: { bubbles?: boolean }) => unknown;
+	[key: string]: unknown;
+}
+
+const saved = new Map<string, PropertyDescriptor | undefined>();
+let root: Root | null = null;
+
+function installGlobal(name: string, value: unknown): void {
+	if (!saved.has(name)) saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+	Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+}
+
+/** A DOM window with the panel's globals installed; timers stay real unless a test replaces them. */
+function installDom(): DomWindow {
+	const domWindow = parseHTML(
+		'<!doctype html><html><body><div id="root"></div></body></html>',
+	) as unknown as DomWindow;
+	const source = domWindow as unknown as Record<string, unknown>;
+	for (const key of Object.getOwnPropertyNames(domWindow)) {
+		if (key in globalThis) continue;
+		const value = source[key];
+		if (typeof value === "function" || (typeof value === "object" && value !== null)) installGlobal(key, value);
+	}
+	Object.assign(domWindow, {
+		setTimeout: globalThis.setTimeout.bind(globalThis),
+		clearTimeout: globalThis.clearTimeout.bind(globalThis),
+		confirm: () => true,
+	});
+	installGlobal("window", domWindow);
+	installGlobal("document", domWindow.document);
+	installGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+	if (!("navigator" in globalThis)) installGlobal("navigator", { userAgent: "bun" });
+
+	const proto = domWindow.HTMLElement.prototype;
+	// React's input-event fallback (taken whenever `oninput` is not a document property) focuses a field through
+	// these IE-era hooks; the lightweight DOM has none.
+	Object.defineProperty(proto, "attachEvent", { configurable: true, value: () => {} });
+	Object.defineProperty(proto, "detachEvent", { configurable: true, value: () => {} });
+	Object.defineProperty(proto, "options", {
+		configurable: true,
+		get(this: ElementLike) {
+			return this.qualifiedName === "select" ? this.querySelectorAll("option") : undefined;
+		},
+	});
+	// React reads a controlled `<select>`'s option list through `options`; the lightweight DOM has none. The
+	// fields' own `value`, `checked` and `selected` properties are plain data, which is all React's tracker needs.
+	Object.defineProperty(proto, "options", {
+		configurable: true,
+		get(this: ElementLike) {
+			return this.qualifiedName === "select" ? this.querySelectorAll("option") : undefined;
+		},
+	});
+	return domWindow;
+}
+
+afterEach(async () => {
+	const active = root;
+	root = null;
+	if (active) await act(async () => active.unmount());
+	for (const [name, descriptor] of saved) {
+		if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+		else Reflect.deleteProperty(globalThis, name);
+	}
+	saved.clear();
+});
+
+const settle = (): Promise<void> => act(async () => void (await new Promise(done => setTimeout(done, 5))));
+
+interface PanelHandle {
+	container: ElementLike;
+	text(): string;
+	click(label: string): Promise<void>;
+	/** Whether an enabled button labelled exactly `label` is on screen. */
+	hasButton(label: string): boolean;
+	clickSelector(selector: string): Promise<void>;
+	choose(selector: string, value: string): Promise<void>;
+	type(selector: string, value: string): Promise<void>;
+	hasButton(label: string): boolean;
+}
+
+interface Harness {
+	panel: PanelHandle;
+	calls: string[];
+	inputs: OpenDesignRunInput[];
+	workerRequests: string[];
+	connectWorker(): void;
+	/** The stream of each started run, fed and ended by the test. */
+	streams: RunStream[];
+	runFetches: { id: string; resolve(run: OpenDesignRun): void }[];
+	cancel: { calls: number; failNext: boolean; runs: OpenDesignRun[] };
+	previewCalls: { client: number; projectId: string }[];
+	previews: OpenDesignPreview[];
+	timers: FakeTimer[];
+	/** Clip captures the worker was asked for; resolve one to hand the panel a page (or null when cancelled). */
+	clipPages: { resolve(value: PageClip | null): void }[];
+	clipInputs: OpenDesignClipInput[];
+	/** Number of upcoming clips whose answer is lost (the daemon took it, the response never came). */
+	lostClipAnswers: number;
+	/** Hold every `startRun` until the test resolves it. */
+	holdStart: boolean;
+	starts: { id: string; resolve(run: OpenDesignRun): void }[];
+	unmount(): Promise<void>;
+}
+
+interface FakeTimer {
+	id: number;
+	delay: number;
+	cancelled: boolean;
+	run(): void;
+}
+
+interface RunStream {
+	id: string;
+	signal: AbortSignal;
+	events: OpenDesignRunEvent[];
+	push(event: OpenDesignRunEvent): void;
+	end(): void;
+	ended(): boolean;
+}
+
+/** A run event stream the test feeds and ends; `ended` is true once the panel's loop can no longer be fed. */
+function makeStream(
+	id: string,
+	signal: AbortSignal,
+): { stream: RunStream; iterate(): AsyncGenerator<OpenDesignRunEvent, void, undefined> } {
+	const queue: OpenDesignRunEvent[] = [];
+	let wake = Promise.withResolvers<void>();
+	let done = false;
+	const stream = {
+		id,
+		signal,
+		events: queue,
+		push(event: OpenDesignRunEvent): void {
+			queue.push(event);
+			wake.resolve();
+			wake = Promise.withResolvers<void>();
+		},
+		end(): void {
+			done = true;
+			wake.resolve();
+		},
+		ended: (): boolean => done || signal.aborted,
+	};
+	signal.addEventListener("abort", () => wake.resolve());
+	async function* iterate(): AsyncGenerator<OpenDesignRunEvent, void, undefined> {
+		for (;;) {
+			while (queue.length > 0) yield queue.shift()!;
+			if (done || signal.aborted) return;
+			await wake.promise;
+		}
+	}
+	return { stream, iterate };
+}
+
+/** Mount the panel against a fake gateway and worker; every await settles React's work. */
+async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
+	const domWindow = installDom();
+	const container = domWindow.document.getElementById("root");
+	if (container === null) throw new Error("no test root");
+
+	const timers: FakeTimer[] = [];
+	if (options.fakeTimers === true) {
+		let seq = 0;
+		domWindow.setTimeout = ((fn: () => void, delay = 0): number => {
+			const timer = {
+				id: ++seq,
+				delay,
+				cancelled: false,
+				run(): void {
+					if (!timer.cancelled) fn();
+				},
+			};
+			timers.push(timer);
+			return timer.id;
+		}) as unknown as typeof setTimeout;
+		domWindow.clearTimeout = ((id: number): void => {
+			const timer = timers.find(entry => entry.id === id);
+			if (timer) timer.cancelled = true;
+		}) as unknown as typeof clearTimeout;
+	}
+
+	const calls: string[] = [];
+	const inputs: OpenDesignRunInput[] = [];
+	const workerRequests: string[] = [];
+	const streams: Harness["streams"] = [];
+	const runFetches: Harness["runFetches"] = [];
+	const cancel: Harness["cancel"] = { calls: 0, failNext: false, runs: [] };
+	const previewCalls: Harness["previewCalls"] = [];
+	const previews: Harness["previews"] = [];
+	const clipPages: Harness["clipPages"] = [];
+	const clipInputs: Harness["clipInputs"] = [];
+	const starts: Harness["starts"] = [];
+	let clientSeq = 0;
+
+	const makeGateway = (): OpenDesignGateway => {
+		const client = ++clientSeq;
+		return {
+			status: async () => ({ reachable: true, daemonUrl: "http://127.0.0.1:7456", version: "0.27.4" }),
+			projects: async () => [{ id: "p1", name: "Project One" }],
+			designSystems: async () => [],
+			skills: async () => [],
+			agents: async () => [],
+			plugins: async () => [{ id: "pl1", name: "Plugin One" }],
+			clip: async input => {
+				calls.push("clip");
+				clipInputs.push(input);
+				if (harness.lostClipAnswers > 0) {
+					harness.lostClipAnswers--;
+					throw new Error("502 lost response");
+				}
+			},
+			startRun: async input => {
+				inputs.push(input);
+				const id = `run-${inputs.length}`;
+				calls.push(`startRun:${client}`);
+				if (!harness.holdStart) return { id, projectId: input.projectId, status: "queued" };
+				const gate = Promise.withResolvers<OpenDesignRun>();
+				starts.push({ id, resolve: gate.resolve });
+				return gate.promise;
+			},
+			run: async id => {
+				const gate = Promise.withResolvers<OpenDesignRun>();
+				runFetches.push({ id, resolve: gate.resolve });
+				return gate.promise;
+			},
+			cancelRun: async id => {
+				cancel.calls++;
+				if (cancel.failNext) {
+					cancel.failNext = false;
+					throw new Error("daemon refused");
+				}
+				const run = { id, status: "canceled" };
+				cancel.runs.push(run);
+				return run;
+			},
+			runEvents: async function* (id, signal) {
+				const made = makeStream(id, signal);
+				streams.push(made.stream);
+				yield* made.iterate();
+			},
+			preview: async projectId => {
+				previewCalls.push({ client, projectId });
+				return previews.shift() ?? { contentType: "text/html; charset=utf-8", html: "<p>preview</p>" };
+			},
+			exportProject: async () => ({ blob: new Blob(["x"]), filename: "x.zip" }),
+			applyPlugin: async (_projectId, pluginId) => {
+				calls.push(`applyPlugin:${pluginId}`);
+			},
+			duplicateProject: async id => ({ id, name: "copy" }),
+			deleteProject: async () => {},
+		};
+	};
+
+	const listeners = new Set<(connected: boolean) => void>();
+	const worker = {
+		connected: true,
+		onConnection: (listener: (connected: boolean) => void): (() => void) => {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+		request: async (op: string): Promise<unknown> => {
+			workerRequests.push(op);
+			if (op !== "clipPage") return undefined;
+			const gate = Promise.withResolvers<PageClip | null>();
+			clipPages.push({ resolve: gate.resolve });
+			return gate.promise;
+		},
+	};
+
+	const panel: PanelHandle = {
+		container,
+		text: () => container.textContent,
+		click: async label => {
+			const button = container.querySelectorAll("button").find(entry => entry.textContent.trim() === label);
+			if (!button) throw new Error(`no button labelled ${JSON.stringify(label)}`);
+			await act(async () => button.click());
+			await settle();
+		},
+		clickSelector: async selector => {
+			const element = container.querySelector(selector);
+			if (!element) throw new Error(`no element matching ${selector}`);
+			await act(async () => element.click());
+			await settle();
+		},
+		choose: async (selector, value) => {
+			const select = container.querySelector(selector);
+			if (!select) throw new Error(`no select matching ${selector}`);
+			await act(async () => {
+				select.value = value;
+				select.dispatchEvent(new domWindow.Event("change", { bubbles: true }));
+			});
+			await settle();
+		},
+		type: async (selector, value) => {
+			const field = container.querySelector(selector);
+			if (!field) throw new Error(`no field matching ${selector}`);
+			await act(async () => {
+				// React's `input` event is unsupported on this DOM: it reads a text field's change from `keyup` on
+				// the focused element instead, which is the path a real browser takes for old engines.
+				field.type = "text";
+				field.dispatchEvent(new domWindow.Event("focusin", { bubbles: true }));
+				field.value = value;
+				field.dispatchEvent(new domWindow.Event("keyup", { bubbles: true }));
+			});
+			await settle();
+		},
+		/** Whether the enabled Start button is on screen: it reads "Starting…" while a run starts, and the idle one is disabled. */
+		hasButton: label =>
+			container
+				.querySelectorAll("button")
+				.some(entry => entry.textContent.trim() === label && entry.getAttribute("disabled") === null),
+	};
+
+	const harness: Harness = {
+		panel,
+		calls,
+		inputs,
+		workerRequests,
+		connectWorker: () => {
+			for (const listener of listeners) listener(true);
+		},
+		streams,
+		runFetches,
+		cancel,
+		previewCalls,
+		previews,
+		timers,
+		clipPages,
+		clipInputs,
+		lostClipAnswers: 0,
+		holdStart: false,
+		starts,
+		unmount: async () => {
+			const active = root;
+			root = null;
+			if (active) await act(async () => active.unmount());
+		},
+	};
+
+	root = createRoot(container as unknown as Element);
+	await act(async () => {
+		root?.render(
+			<OpenDesignPanel
+				worker={worker as unknown as WorkerClient}
+				tab={{
+					tabId: 7,
+					windowId: 1,
+					url: "https://example.com/",
+					title: "Example",
+					groupId: -1,
+					viewport: null,
+					targetId: null,
+				}}
+				relay={{ connected: true, extensionVersion: undefined, hostError: undefined }}
+				onClose={() => {}}
+				createGateway={async () => makeGateway()}
+			/>,
+		);
+	});
+	await settle();
+	return harness;
+}
+
+const PAGE: PageClip = { url: "https://example.com/", title: "Example", html: "<html><body>page</body></html>" };
+const SCOPED = {
+	contentType: "text/html; charset=utf-8",
+	url: "http://127.0.0.1:43123/api/open-design/preview/scope-one/index.html",
+	expiresAt: Date.now() + 30 * 60_000,
+} satisfies OpenDesignPreview;
+
+/** Fill the run form on the Create view with the fixture project. */
+async function prepareRun(harness: Harness): Promise<void> {
+	await harness.panel.choose('select[id$="-run-project"]', "p1");
+	await harness.panel.type('textarea[id$="-run-prompt"]', "Make a page");
+}
+
+describe("Open Design panel runs", () => {
+	it("stops the run it started when the panel closes while the daemon is still answering", async () => {
+		const harness = await mount();
+		harness.holdStart = true;
+		await prepareRun(harness);
+		await harness.panel.click("Start run");
+		expect(harness.inputs).toHaveLength(1);
+		expect(harness.streams).toHaveLength(0);
+
+		await harness.unmount();
+		// The request was in flight at closing time; its answer must not open a stream or fetch a final status.
+		harness.starts[0]?.resolve({ id: "run-1", projectId: "p1", status: "queued" });
+		await settle();
+		expect(harness.streams).toHaveLength(0);
+		expect(harness.runFetches).toHaveLength(0);
+	});
+
+	it("keeps run B's card when run A's final status lands late", async () => {
+		const harness = await mount();
+		await prepareRun(harness);
+		await harness.panel.click("Start run");
+		expect(harness.streams).toHaveLength(1);
+		harness.streams[0]?.end();
+		await settle();
+		expect(harness.runFetches.map(entry => entry.id)).toEqual(["run-1"]);
+
+		// A's stream ended and its status fetch is slow; the user cancels A and starts B.
+		await harness.panel.click("Cancel run");
+		expect(harness.cancel.calls).toBe(1);
+		await harness.panel.choose('select[id$="-run-project"]', "p1");
+		await harness.panel.click("Start run");
+		expect(harness.inputs).toHaveLength(2);
+		expect(harness.streams).toHaveLength(2);
+
+		harness.runFetches[0]?.resolve({ id: "run-1", projectId: "p1", status: "succeeded" });
+		await settle();
+		expect(harness.panel.text()).toContain("run-2");
+		expect(harness.panel.text()).not.toContain("succeeded");
+		expect(harness.panel.text()).not.toContain("The run stream ended.");
+		// B is still streaming: its Cancel button is up and Start is not.
+		expect(harness.panel.hasButton("Cancel run")).toBe(true);
+		expect(harness.panel.hasButton("Start run")).toBe(false);
+	});
+
+	it("leaves a run streaming and cancellable when the daemon refuses the cancel", async () => {
+		const harness = await mount();
+		await prepareRun(harness);
+		await harness.panel.click("Start run");
+		expect(harness.streams).toHaveLength(1);
+		harness.cancel.failNext = true;
+
+		await harness.panel.click("Cancel run");
+		expect(harness.panel.text()).toContain("Cancel failed: daemon refused");
+		expect(harness.streams[0]?.signal.aborted).toBe(false);
+		expect(harness.panel.hasButton("Cancel run")).toBe(true);
+		expect(harness.panel.hasButton("Start run")).toBe(false);
+		// A second cancel goes through now that the daemon accepts it.
+		await harness.panel.click("Cancel run");
+		expect(harness.cancel.calls).toBe(2);
+		expect(harness.panel.text()).toContain("Cancel accepted.");
+		expect(harness.streams[0]?.signal.aborted).toBe(true);
+	});
+});
+
+describe("Open Design panel preview", () => {
+	it("re-mints the scope a minute before it expires, from when it was received", async () => {
+		const harness = await mount({ fakeTimers: true });
+		harness.previews.push(SCOPED);
+		await harness.panel.click("Projects");
+		await harness.panel.clickSelector(".od-list-btn");
+		expect(harness.previewCalls).toEqual([{ client: 1, projectId: "p1" }]);
+
+		const scheduled = harness.timers.filter(timer => !timer.cancelled && timer.delay > 1_000);
+		expect(scheduled).toHaveLength(1);
+		// 30 minutes of scope, renewed a minute early; never after the relay's expiry.
+		expect(scheduled[0]?.delay).toBeGreaterThanOrEqual(29 * 60_000 - 5_000);
+		expect(scheduled[0]?.delay).toBeLessThanOrEqual(29 * 60_000);
+		expect(scheduled[0]?.delay).toBeLessThan(SCOPED.expiresAt - Date.now());
+
+		harness.previews.push({ ...SCOPED, url: "http://127.0.0.1:43123/api/open-design/preview/scope-two/index.html" });
+		await act(async () => scheduled[0]?.run());
+		await settle();
+		expect(harness.previewCalls).toEqual([
+			{ client: 1, projectId: "p1" },
+			{ client: 1, projectId: "p1" },
+		]);
+	});
+
+	it("re-mints the preview when the gateway is rebuilt, because the old scope was revoked", async () => {
+		const harness = await mount();
+		harness.previews.push(SCOPED);
+		await harness.panel.click("Projects");
+		await harness.panel.clickSelector(".od-list-btn");
+		expect(harness.previewCalls).toEqual([{ client: 1, projectId: "p1" }]);
+
+		// The worker redials: a new gateway with a new bearer, which revoked the scope the first one minted.
+		await act(async () => harness.connectWorker());
+		await settle();
+		expect(harness.previewCalls).toEqual([
+			{ client: 1, projectId: "p1" },
+			{ client: 2, projectId: "p1" },
+		]);
+	});
+
+	it("mints nothing more once the panel is closed", async () => {
+		const harness = await mount();
+		harness.previews.push(SCOPED);
+		await harness.panel.click("Projects");
+		await harness.panel.clickSelector(".od-list-btn");
+		expect(harness.previewCalls).toHaveLength(1);
+
+		await harness.unmount();
+		await settle();
+		expect(harness.previewCalls).toHaveLength(1);
+	});
+});
+
+describe("Open Design panel clip", () => {
+	it("asks the worker to cancel a pick when the panel closes", async () => {
+		const harness = await mount();
+		await harness.panel.type('input[id$="-new-project"]', "Clip target");
+		await harness.panel.click("Clip this page");
+		expect(harness.workerRequests).toEqual(["clipPage"]);
+
+		await harness.unmount();
+		expect(harness.workerRequests).toEqual(["clipPage", "cancelCapture"]);
+		// The pick resolves null (cancelled); nothing is clipped in a closed panel.
+		harness.clipPages[0]?.resolve(null);
+		await settle();
+		expect(harness.clipInputs).toHaveLength(0);
+	});
+
+	it("reuses the idempotency key of a clip whose answer never came, and mints a new one for the next capture", async () => {
+		const harness = await mount();
+		await harness.panel.type('input[id$="-new-project"]', "Clip target");
+
+		// The daemon took the capture but the response was lost: the panel reports a failure.
+		harness.lostClipAnswers = 1;
+		await harness.panel.click("Clip this page");
+		harness.clipPages[0]?.resolve(PAGE);
+		await settle();
+		expect(harness.panel.text()).toContain("Clip failed: 502 lost response");
+		expect(harness.clipInputs).toHaveLength(1);
+		expect(harness.clipInputs[0]?.target).toEqual({ kind: "new", name: "Clip target" });
+
+		// Retrying the same capture names the same new project, so the retry cannot leave a second one behind.
+		await harness.panel.click("Clip this page");
+		harness.clipPages[1]?.resolve(PAGE);
+		await settle();
+		expect(harness.panel.text()).toContain("Sent to Open Design.");
+		expect(harness.clipInputs).toHaveLength(2);
+		expect(harness.clipInputs[1]?.clientRequestId).toBe(harness.clipInputs[0]?.clientRequestId);
+
+		// Once a clip lands, the next capture is a new project, not a duplicate of that one.
+		await harness.panel.click("Clip this page");
+		harness.clipPages[2]?.resolve(PAGE);
+		await settle();
+		expect(harness.clipInputs).toHaveLength(3);
+		expect(harness.clipInputs[2]?.clientRequestId).not.toBe(harness.clipInputs[0]?.clientRequestId);
+	});
+});
+
+describe("Open Design panel plugins", () => {
+	it("names the staged plugin on that project's next run only", async () => {
+		const harness = await mount();
+		await harness.panel.click("Library");
+		await harness.panel.click("Plugins");
+		await harness.panel.choose(".od-plugin-form select", "p1");
+		await harness.panel.click("Apply on next run");
+		expect(harness.calls).toContain("applyPlugin:pl1");
+
+		await harness.panel.click("Create");
+		await prepareRun(harness);
+		await harness.panel.click("Start run");
+		expect(harness.inputs[0]?.pluginId).toBe("pl1");
+
+		// The daemon took it; the next run carries no plugin.
+		harness.streams[0]?.end();
+		await settle();
+		harness.runFetches[0]?.resolve({ id: "run-1", projectId: "p1", status: "succeeded" });
+		await settle();
+		await harness.panel.click("Start run");
+		expect(harness.inputs[1]?.pluginId).toBeUndefined();
+	});
+});

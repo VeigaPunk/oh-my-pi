@@ -3,7 +3,7 @@
  * cropped from the viewport capture. The overlay is hidden around every capture so it never shows in the image.
  */
 import type { ImageContent } from "@oh-my-pi/pi-wire";
-import type { Capture, PageClip, PickResult, Rect, Size } from "../messages";
+import { type Capture, OVERLAY_HOST_TAG, type PageClip, type PickResult, type Rect, type Size } from "../messages";
 import { overlay } from "./overlay-host";
 
 /** A PNG with its pixel size. */
@@ -74,6 +74,13 @@ async function capturePicked(windowId: number, pick: PickResult | null): Promise
 		: captureVisible(windowId);
 }
 
+/** The tab as it is now, activated when it is not: Chrome captures only the active tab of a window. */
+async function activeTab(tabId: number): Promise<chrome.tabs.Tab> {
+	const tab = await chrome.tabs.get(tabId);
+	if (!tab.active) await chrome.tabs.update(tabId, { active: true });
+	return tab;
+}
+
 /** Run `capture` with the tab's overlay hidden, restoring it afterwards. */
 async function withOverlayHidden<T>(tabId: number, capture: () => Promise<T>): Promise<T> {
 	// Only a running overlay can show in the image; hiding injects nothing where none runs.
@@ -90,13 +97,13 @@ async function withOverlayHidden<T>(tabId: number, capture: () => Promise<T>): P
 
 /** Capture `tabId`'s viewport, or the region or element the user picks in it; null when the pick is cancelled. */
 export async function captureTab(tabId: number, mode: "viewport" | "region" | "element"): Promise<Capture | null> {
-	const tab = await chrome.tabs.get(tabId);
-	// Chrome captures only the active tab of a window.
-	if (!tab.active) await chrome.tabs.update(tabId, { active: true });
+	const tab = await activeTab(tabId);
 	const pick =
 		mode === "viewport" ? null : await overlay<PickResult | null>(tabId, { omp: "overlay", op: "pick", mode });
 	if (mode !== "viewport" && !pick) return null;
-	const png = await withOverlayHidden(tabId, () => capturePicked(tab.windowId, pick));
+	// The pick takes as long as the user takes; the tab must be the active one at the moment of the capture.
+	const current = await activeTab(tabId);
+	const png = await withOverlayHidden(tabId, () => capturePicked(current.windowId, pick));
 	return {
 		...png,
 		tabId,
@@ -122,14 +129,27 @@ export async function clipTab(
 	if (options.selection && !pick) return null;
 	const [main] = await chrome.scripting.executeScript({
 		target: { tabId, frameIds: [0] },
-		func: () => document.documentElement.outerHTML,
+		// A detached copy: omp's own overlay host is not part of the page, and the live page is left untouched.
+		func: (hostTag: string) => {
+			const copy = document.documentElement.cloneNode(true) as HTMLElement;
+			for (const host of copy.querySelectorAll(hostTag)) host.remove();
+			return copy.outerHTML;
+		},
+		args: [OVERLAY_HOST_TAG],
 	});
 	const html = main?.result;
 	if (typeof html !== "string") throw new Error(`Could not read the page HTML from tab ${tabId}`);
-	const png = options.screenshot ? await withOverlayHidden(tabId, () => capturePicked(tab.windowId, pick)) : null;
+	// Re-read the tab: the pick and the script run can take seconds, and the screenshot must show this tab's page.
+	const current = await chrome.tabs.get(tabId);
+	const png = options.screenshot
+		? await withOverlayHidden(tabId, async () => {
+				const active = await activeTab(tabId);
+				return capturePicked(active.windowId, pick);
+			})
+		: null;
 	return {
-		url: tab.url ?? tab.pendingUrl ?? "",
-		title: tab.title ?? "",
+		url: current.url ?? current.pendingUrl ?? "",
+		title: current.title ?? "",
 		html,
 		...(pick?.kind === "element" && pick.html !== undefined ? { selectionHtml: pick.html } : {}),
 		...(png ? { screenshotPng: png.image.data } : {}),
