@@ -200,7 +200,7 @@ function DesignTemplates({ query, search, selectedId, limit, onShowMore, navigat
 	return (
 		<QueryView
 			query={query}
-			skeleton={<TableSkeleton rows={8} />}
+			skeleton={<GridSkeleton />}
 			isEmpty={data => data.length === 0}
 			empty={
 				<EmptyState
@@ -274,7 +274,7 @@ function PromptTemplates({
 	return (
 		<QueryView
 			query={query}
-			skeleton={<TableSkeleton rows={8} />}
+			skeleton={<GridSkeleton />}
 			isEmpty={data => data.length === 0}
 			empty={
 				<EmptyState
@@ -342,7 +342,7 @@ function ProjectTemplates({ query, search, selectedId, limit, onShowMore, naviga
 	return (
 		<QueryView
 			query={query}
-			skeleton={<TableSkeleton rows={8} />}
+			skeleton={<GridSkeleton />}
 			isEmpty={data => data.length === 0}
 			empty={
 				<EmptyState

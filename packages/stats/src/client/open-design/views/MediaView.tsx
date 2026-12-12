@@ -257,7 +257,7 @@ export function MediaView(props: OdViewProps) {
 							<EmptyState title="No media tasks" hint="Generate an image, video or audio file to see it here." />
 						}
 					>
-						{data => (
+						{() => (
 							<Table columns={OD_MEDIA_TASK_COLUMNS} rows={taskRows} rowKey={row => row.key} limit={50} dense />
 						)}
 					</QueryView>

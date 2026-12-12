@@ -285,11 +285,19 @@ function StartRunForm({ active, prefillProjectId, navigate }: RunsPaneProps & { 
 
 function RunsList({ active, navigate }: RunsPaneProps) {
 	const generation = useOdGeneration();
+	const [pollLive, setPollLive] = useState(true);
 	const runs = useQuery(["od", "runs", generation], ({ signal }) => getOdRuns(signal), {
 		enabled: active,
-		pollMs: RUNS_POLL_MS,
+		pollMs: pollLive ? RUNS_POLL_MS : undefined,
 	});
 	const [filter, setFilter] = useState<RunFilter>("all");
+	const live =
+		runs.data === null ||
+		runs.data.runs.some(run => !isTerminalRun(run.status)) ||
+		(runs.data.awaitingInputConversationIds?.length ?? 0) > 0;
+	useEffect(() => {
+		setPollLive(previous => (previous === live ? previous : live));
+	}, [live]);
 
 	const awaiting = useMemo(() => new Set(runs.data?.awaitingInputConversationIds ?? []), [runs.data]);
 

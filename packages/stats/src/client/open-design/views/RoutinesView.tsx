@@ -40,7 +40,7 @@ export function RoutinesView({ active }: OdViewProps) {
 			header: "Description",
 			width: "30%",
 			wrap: true,
-			render: routine => <span className="dim">—</span>,
+			render: () => <span className="dim">—</span>,
 		},
 		{
 			key: "schedule",

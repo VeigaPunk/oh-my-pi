@@ -598,15 +598,23 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 								hint="HTML, images, PDFs, documents and video files can be previewed."
 							/>
 						) : documentEntry !== null ? (
-							<QueryView query={documentPreview} skeleton={<Skeleton height={560} />}>
-								{result =>
-									result.kind === "document" ? (
-										<DocumentPreviewView title={result.preview.title} sections={result.preview.sections} />
-									) : (
-										<SandboxFrame src={result.url} title={`Preview of ${selectedFile.name}`} height={560} />
-									)
-								}
-							</QueryView>
+							documentPreview.stale ? (
+								<Skeleton height={560} />
+							) : (
+								<QueryView query={documentPreview} skeleton={<Skeleton height={560} />}>
+									{result =>
+										result.kind === "document" ? (
+											<DocumentPreviewView title={result.preview.title} sections={result.preview.sections} />
+										) : (
+											<SandboxFrame
+												src={result.url}
+												title={`Preview of ${selectedFile.name}`}
+												height={560}
+											/>
+										)
+									}
+								</QueryView>
+							)
 						) : htmlEntry === null ? (
 							<SandboxFrame
 								src={odFilePreviewUrl(projectId, selectedFile.name)}
