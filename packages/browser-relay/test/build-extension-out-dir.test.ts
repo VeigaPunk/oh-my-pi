@@ -4,8 +4,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** All scratch lives under the host's relay-fix directory; never `/tmp`, the checkout, or `$HOME`. */
-const SCRATCH = "/fast/scratch/opendesign/relay-fix/build-test";
 const packageDir = path.resolve(import.meta.dir, "..");
 const savedHome = process.env.HOME;
 
@@ -70,8 +68,8 @@ function expectRefusal(target: string, home: string | undefined): void {
 }
 
 beforeAll(async () => {
-	await fs.mkdir(SCRATCH, { recursive: true });
-	scratch = await fs.mkdtemp(path.join(SCRATCH, "build-extension-out-dir-"));
+	// Respect the host's TMPDIR (and platform temp overrides) rather than assuming a machine-specific /fast mount.
+	scratch = await fs.mkdtemp(path.join(os.tmpdir(), "omp-relay-build-test-"));
 	realHome = path.join(scratch, "real-home");
 	homeLink = path.join(scratch, "home-link");
 	elsewhere = path.join(scratch, "elsewhere");
@@ -100,6 +98,12 @@ it("accepts an unrelated output directory outside home and the checkout", async 
 	expect(run.stdout).toBe("ACCEPT");
 });
 
+it("refuses targets inside or containing the checkout, including a ..-prefixed child", () => {
+	expectRefusal(packageDir, homeLink);
+	expectRefusal(path.resolve(packageDir, "../.."), homeLink);
+	expectRefusal(path.join(path.dirname(packageDir), "..extension"), homeLink);
+});
+
 // The same symlinked home through the real `--out-dir` entry point: the guard must refuse before
 // `fs.rm` runs, so the fake home (and its marker) must survive. Pre-fix this wiped the real directory.
 it("refuses --out-dir through a symlinked HOME before clearing anything", async () => {
@@ -122,3 +126,36 @@ it("refuses --out-dir through a symlinked HOME before clearing anything", async 
 it("still refuses the real home directory when it is not behind a symlink", () => {
 	expectRefusal(os.homedir(), savedHome);
 });
+
+it("refuses a non-empty directory without an omp build marker without deleting anything", async () => {
+	const foreign = path.join(scratch, "foreign");
+	await fs.mkdir(foreign);
+	const marker = path.join(foreign, "keep-me.txt");
+	await fs.writeFile(marker, "keep");
+	const result = Bun.spawnSync({
+		cmd: [process.execPath, path.join(packageDir, "scripts/build-extension.ts"), "--out-dir", foreign],
+		cwd: packageDir,
+		env: { ...process.env, HOME: homeLink },
+		stdout: "pipe",
+		stderr: "pipe",
+		timeout: 30_000,
+	});
+	expect(result.exitCode).not.toBe(0);
+	expect(result.stderr.toString()).toContain("needs an omp build marker");
+	expect(await fs.readFile(marker, "utf8")).toBe("keep");
+});
+
+it("accepts --out-dir=<path> and writes a marked, loadable extension", async () => {
+	const output = path.join(scratch, "unpacked-equals");
+	const result = Bun.spawnSync({
+		cmd: [process.execPath, path.join(packageDir, "scripts/build-extension.ts"), `--out-dir=${output}`],
+		cwd: packageDir,
+		env: { ...process.env, HOME: homeLink },
+		stdout: "pipe",
+		stderr: "pipe",
+		timeout: 70_000,
+	});
+	expect(result.exitCode).toBe(0);
+	expect(JSON.parse(await fs.readFile(path.join(output, "manifest.json"), "utf8"))).toHaveProperty("manifest_version");
+	expect(await fs.readFile(path.join(output, ".omp-relay-build"), "utf8")).toContain("unpacked build");
+}, 70_000);

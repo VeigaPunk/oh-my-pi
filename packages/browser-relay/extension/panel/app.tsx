@@ -251,6 +251,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 	const [booted, setBooted] = useState(false);
 	const [sheet, setSheet] = useState<SheetState | null>(null);
 	const [surface, setSurface] = useState<"chat" | "design">("chat");
+	const [designMounted, setDesignMounted] = useState(false);
 	const [switcherOpen, setSwitcherOpen] = useState(false);
 	const [strip, setStrip] = useState<Strip | null>(null);
 	const [dismissedStrip, setDismissedStrip] = useState<string | null>(null);
@@ -395,6 +396,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 	}, [show, activeTab]);
 
 	const openDesign = useCallback((): void => {
+		setDesignMounted(true);
 		setSurface("design");
 		setSwitcherOpen(false);
 		setSheet(null);
@@ -1054,15 +1056,17 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 				more={moreEntries}
 			/>
 			<main className="pn-body">
-				{surface === "design" ? (
-					<OpenDesignPanel
+				<div className="pn-surface-design" hidden={surface !== "design"}>
+					{designMounted && <OpenDesignPanel
 						worker={worker}
 						tab={activeTab}
 						relay={relay}
+						active={surface === "design"}
 						createGateway={createOpenDesignGateway}
 						onClose={() => setSurface("chat")}
-					/>
-				) : owner !== undefined ? (
+					/>}
+				</div>
+				{surface !== "design" && (owner !== undefined ? (
 					<SecondaryTab
 						session={owner}
 						onNewHere={freshChat}
@@ -1090,7 +1094,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 							onSaveShortcut={saveAsShortcut}
 						/>
 					</ActiveTabContext>
-				)}
+				))}
 				{banner !== null && (
 					<div className="sh-banner pn-banner" role="status">
 						<span className="sh-banner-dot" />
@@ -1099,7 +1103,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 				)}
 				<Toasts notices={allToasts} onDismiss={id => setDismissedToasts(seen => new Set(seen).add(id))} />
 			</main>
-			{surface === "chat" && owner === undefined && (
+			<div className="pn-surface-chat" hidden={surface !== "chat" || owner !== undefined}>
 				<Composer
 					handle={composerRef}
 					worker={worker}
@@ -1122,7 +1126,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 					onCommand={onCommand}
 					onNotify={notify}
 				/>
-			)}
+			</div>
 			{sheet?.kind === "settings" && (
 				<SettingsSheet
 					worker={worker}

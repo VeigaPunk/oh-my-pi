@@ -21,6 +21,10 @@ const MIN_RENEW_DELAY_MS = 30_000;
  * once-per-second mint loop.
  */
 export function previewRemintDelayMs(expiresAt: number, receivedAt: number): number {
-	const lifetime = Math.min(expiresAt - receivedAt, PREVIEW_SCOPE_TTL_MS);
+	const observedLifetime = expiresAt - receivedAt;
+	// A relay clock behind the panel's says a fresh scope is already expired. Trust the known server TTL instead
+	// of turning that clock skew into a permanent 30-second mint/reload loop.
+	if (observedLifetime <= RENEW_MARGIN_MS) return PREVIEW_SCOPE_TTL_MS - RENEW_MARGIN_MS;
+	const lifetime = Math.min(observedLifetime, PREVIEW_SCOPE_TTL_MS);
 	return Math.max(MIN_RENEW_DELAY_MS, lifetime - RENEW_MARGIN_MS);
 }

@@ -85,6 +85,8 @@ export interface PageClip {
 	/** Outer HTML of the element chosen with the overlay picker. */
 	selectionHtml?: string;
 	screenshotPng?: string;
+	/** HTML is still usable when Chrome could not capture the optional screenshot. */
+	screenshotError?: string;
 }
 
 /** What a panel conversation is doing in a tab; drives the page overlay's edge, tag and favicon. */
@@ -95,13 +97,13 @@ export type TabActivity =
 	/** The agent asked a question or finished waiting on the user. */
 	| { state: "waiting"; session: string };
 
-/** Relay link status as the worker sees it. */
 /** Short-lived relay proxy credentials, held only in panel memory and refreshed after each link change. */
 export interface OpenDesignConnection {
 	baseUrl: string;
 	token: string;
 }
 
+/** Relay link status as the worker sees it. */
 export interface RelayStatus {
 	/** A relay currently listens for this browser through the native host. */
 	connected: boolean;
@@ -223,11 +225,11 @@ export interface PanelRequestMap {
 	activeTab: [{ windowId: number }, TabContext | null];
 	tabContext: [{ tabId: number }, TabContext];
 	/** Null when the user cancelled the pick. Region and element picks run the overlay picker first. */
-	capture: [{ tabId: number; mode: "viewport" | "region" | "element" }, Capture | null];
+	capture: [{ tabId: number; mode: "viewport" | "region" | "element"; pickId: string }, Capture | null];
 	/** Gather page HTML and optionally a picked element and screenshot; null when the element pick is cancelled. */
-	clipPage: [{ tabId: number; selection: boolean; screenshot: boolean }, PageClip | null];
-	/** Cancel a region or element pick still running in `tabId`; its `capture` resolves null. */
-	cancelCapture: [{ tabId: number }, void];
+	clipPage: [{ tabId: number; selection: boolean; screenshot: boolean; pickId: string }, PageClip | null];
+	/** Cancel only the identified pick; another feature's picker in the same tab is left alone. */
+	cancelCapture: [{ tabId: number; pickId: string }, void];
 	setActivity: [{ tabId: number; activity: TabActivity }, void];
 	focusTab: [{ tabId: number }, void];
 	/** Group tabs under `title`, reusing `groupId` when given. */
@@ -297,9 +299,9 @@ export type OverlayCommand =
 	| { omp: "overlay"; op: "activity"; activity: TabActivity; role: "main" | "secondary" }
 	| { omp: "overlay"; op: "hide" }
 	| { omp: "overlay"; op: "show" }
-	| { omp: "overlay"; op: "pick"; mode: "element" | "region"; includeHtml?: boolean }
-	/** End a running pick as if the user pressed Esc in the page; the pending `pick` resolves null. */
-	| { omp: "overlay"; op: "cancelPick" }
+	| { omp: "overlay"; op: "pick"; mode: "element" | "region"; includeHtml?: boolean; pickId: string }
+	/** End only the identified pick as if the user pressed Esc; an absent id is reserved for overlay teardown. */
+	| { omp: "overlay"; op: "cancelPick"; pickId?: string }
 	/** Stop reached the session (`delivered`) or not; the overlay shows “Stop didn’t reach omp” on false. */
 	| { omp: "overlay"; op: "stopAck"; delivered: boolean };
 

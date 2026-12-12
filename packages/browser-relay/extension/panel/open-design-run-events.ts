@@ -14,6 +14,8 @@ export interface RunEventLine {
 	kind: RunEventLineKind;
 	/** Human text; `describeRunEvent` never returns an empty one. */
 	text: string;
+	/** Stable display identity, assigned by the panel; merged deltas keep their row's identity. */
+	sequence?: number;
 }
 
 /** Rows the panel keeps while a run streams; older rows fall off the top. */
@@ -25,6 +27,10 @@ const TOOL_ERROR_LIMIT = 400;
 const CHUNK_LIMIT = 2_000;
 /** Every other one-row line keeps at most this many characters. */
 const LINE_LIMIT = 2_000;
+/** A merged text/thinking paragraph never grows without bound. */
+export const RUN_EVENT_MERGED_LINE_LIMIT = 16_000;
+/** Raw frames retained by the panel use the same display bound as other one-line events. */
+export const RUN_EVENT_RAW_DATA_LIMIT = LINE_LIMIT;
 
 type JsonRecord = Record<string, unknown>;
 
@@ -182,9 +188,19 @@ export function describeRunEvent(event: OpenDesignRunEvent): RunEventLine | null
 /** Append one row, merging it into the previous text/thinking paragraph. */
 export function appendRunLine(lines: readonly RunEventLine[], line: RunEventLine): RunEventLine[] {
 	const last = lines.at(-1);
-	const merged =
-		last !== undefined && last.kind === line.kind && (line.kind === "text" || line.kind === "thinking")
-			? [...lines.slice(0, -1), { kind: line.kind, text: last.text + line.text }]
-			: [...lines, line];
+	if (last !== undefined && last.kind === line.kind && (line.kind === "text" || line.kind === "thinking")) {
+		const available = RUN_EVENT_MERGED_LINE_LIMIT - last.text.length;
+		if (available <= 0) return [...lines];
+		const addition = line.text.length <= available ? line.text : `${line.text.slice(0, available - 1)}…`;
+		return [
+			...lines.slice(0, -1),
+			{
+				kind: line.kind,
+				text: last.text + addition,
+				...(last.sequence === undefined ? {} : { sequence: last.sequence }),
+			},
+		];
+	}
+	const merged = [...lines, line];
 	return merged.length <= RUN_EVENT_LINE_LIMIT ? merged : merged.slice(merged.length - RUN_EVENT_LINE_LIMIT);
 }

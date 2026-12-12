@@ -28,12 +28,17 @@ import type {
 	OpenDesignSystem,
 } from "./open-design-model";
 import { previewRemintDelayMs } from "./open-design-preview";
-import { appendRunLine, describeRunEvent, type RunEventLine } from "./open-design-run-events";
+import {
+	appendRunLine,
+	describeRunEvent,
+	RUN_EVENT_RAW_DATA_LIMIT,
+	type RunEventLine,
+} from "./open-design-run-events";
 import type { WorkerClient } from "./worker-client";
 
 type Section = "create" | "projects" | "library";
 type LibraryTab = "systems" | "skills" | "plugins";
-type RunPhase = "idle" | "starting" | "streaming";
+type RunPhase = "idle" | "starting" | "streaming" | "reconnecting";
 type Tone = "ok" | "err" | "busy";
 
 const SECTIONS: readonly { value: Section; label: string }[] = [
@@ -58,9 +63,13 @@ const EXPORTS: readonly { format: OpenDesignExportFormat; label: string }[] = [
 ];
 
 const RUN_LOG_LIMIT = 500;
-const OBJECT_URL_TTL_MS = 10 * 60_000;
+const OBJECT_URL_TTL_MS = 60 * 60_000;
+const RUN_RECONNECT_DELAY_MS = 1_000;
+const DAEMON_STATUS_POLL_MS = 60_000;
+const TERMINAL_RUNS: Readonly<Record<string, true>> = { succeeded: true, failed: true, canceled: true };
 /** Only plain CSS colors reach a swatch's `background`; names, functions and hex are enough. */
-const COLOR = /^(?:#[\da-f]{3,8}|(?:rgb|hsl)a?\([^)]*\)|[a-z]+)$/i;
+const COLOR =
+	/^(?:#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})|(?:rgb|hsl)a?\([^)]*\)|[a-z]+)$/i;
 
 interface LogEntry {
 	key: number;
@@ -75,16 +84,20 @@ function colorSwatches(values: readonly string[]): string[] {
 	const seen = new Set<string>();
 	for (const value of values) {
 		const color = value.trim();
-		if (COLOR.test(color)) seen.add(color);
+		if (COLOR.test(color) && (typeof CSS === "undefined" || CSS.supports("color", color))) seen.add(color);
 	}
 	return [...seen];
 }
 
+const SHORT_DATE = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
 function updatedAtLabel(value: string | number | undefined): string | null {
 	if (value === undefined) return null;
-	const at = typeof value === "number" ? new Date(value < 1e12 ? value * 1000 : value) : new Date(value);
+	const numeric = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+	if (typeof numeric === "number" && numeric <= 0) return null;
+	const at = typeof numeric === "number" ? new Date(numeric < 1e11 ? numeric * 1000 : numeric) : new Date(numeric);
 	if (Number.isNaN(at.getTime())) return null;
-	return at.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+	return SHORT_DATE.format(at);
 }
 
 function Notice(props: { tone: "error" | "ok" | "info"; children: ReactNode }): ReactNode {
@@ -136,6 +149,8 @@ export function OpenDesignPanel(props: {
 	worker: WorkerClient;
 	tab: TabContext | null;
 	relay: RelayStatus | null;
+	/** Hidden surfaces stay mounted so drafts and daemon runs survive a switch. */
+	active?: boolean;
 	onClose(): void;
 	createGateway: OpenDesignGatewayFactory;
 }): ReactNode {
@@ -204,8 +219,25 @@ export function OpenDesignPanel(props: {
 	const [pluginNotice, setPluginNotice] = useState<string | null>(null);
 
 	const generationRef = useRef(0);
+	const gatewayAbortRef = useRef<AbortController | null>(null);
 	const runAbortRef = useRef<AbortController | null>(null);
+	const runRef = useRef<OpenDesignRun | null>(null);
+	const runPhaseRef = useRef<RunPhase>(runPhase);
+	runPhaseRef.current = runPhase;
+	const runLastEventRef = useRef<string | undefined>(undefined);
+	const runRequestRef = useRef<{ key: string; id: string } | null>(null);
+	const pendingRunEventsRef = useRef<LogEntry[]>([]);
+	const pendingRunLinesRef = useRef<RunEventLine[]>([]);
+	const runFrameRef = useRef<number | null>(null);
+	const clipCaptureRef = useRef<{ tabId: number; pickId: string } | null>(null);
+	const previewAbortRef = useRef<AbortController | null>(null);
+	const sectionRef = useRef(section);
+	sectionRef.current = section;
+	const active = props.active ?? true;
+	const activeRef = useRef(active);
+	activeRef.current = active;
 	const logSequenceRef = useRef(0);
+	const lineSequenceRef = useRef(0);
 	const previewRequestRef = useRef(0);
 	const previewTimerRef = useRef<number | null>(null);
 	/** The project on screen, kept across a rebuilt gateway so its preview can be re-minted (a rebuilt gateway means a new bearer, which revoked the old scope). */
@@ -216,6 +248,7 @@ export function OpenDesignPanel(props: {
 	const stagedPluginsRef = useRef(new Map<string, string>());
 	const createGatewayRef = useRef(props.createGateway);
 	const objectUrlsRef = useRef(new Map<number, string>());
+	const downloadListenersRef = useRef(new Map<number, (delta: chrome.downloads.DownloadDelta) => void>());
 	const tabRefs = useRef<Record<Section, HTMLButtonElement | null>>({
 		create: null,
 		projects: null,
@@ -232,8 +265,22 @@ export function OpenDesignPanel(props: {
 
 	useEffect(() => {
 		const generation = ++generationRef.current;
+		const activeRun = runRef.current;
+		const runActive = activeRun !== null && runPhaseRef.current !== "idle";
+		const abandonedCapture = clipCaptureRef.current;
+		clipCaptureRef.current = null;
+		if (abandonedCapture !== null)
+			void props.worker.request("cancelCapture", abandonedCapture).catch(() => {});
+		gatewayAbortRef.current?.abort();
+		const gatewayController = new AbortController();
+		gatewayAbortRef.current = gatewayController;
 		runAbortRef.current?.abort();
 		runAbortRef.current = null;
+		if (runActive) {
+			setRunPhase("reconnecting");
+			setRunNotice("Connection rebuilt; reconnecting to the existing run…");
+		}
+		previewAbortRef.current?.abort();
 		previewRequestRef.current++;
 		if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
 		previewTimerRef.current = null;
@@ -252,12 +299,18 @@ export function OpenDesignPanel(props: {
 		setClipBusy(false);
 		setClipError(null);
 		setClipNotice(null);
-		setRunPhase("idle");
-		setRun(null);
-		setRunEvents([]);
-		setRunLines([]);
+		if (!runActive) {
+			setRunPhase("idle");
+			runRef.current = null;
+			setRun(null);
+			setRunEvents([]);
+			setRunLines([]);
+			pendingRunEventsRef.current = [];
+			pendingRunLinesRef.current = [];
+			runLastEventRef.current = undefined;
+		}
 		setRunError(null);
-		setRunNotice(null);
+		if (!runActive) setRunNotice(null);
 		setRunCancelling(false);
 		setSelectedProjectId(null);
 		setPreview(null);
@@ -277,6 +330,7 @@ export function OpenDesignPanel(props: {
 
 		if (!props.worker.connected || !relayConnected) {
 			setConnecting(false);
+			setConnectionError(!props.worker.connected ? "The extension worker is offline." : "The relay is offline.");
 			return;
 		}
 
@@ -289,12 +343,12 @@ export function OpenDesignPanel(props: {
 				setGateway(client);
 				setConnecting(false);
 				const loaded = await Promise.allSettled([
-					client.status(),
-					client.projects(),
-					client.designSystems(),
-					client.skills(),
-					client.agents(),
-					client.plugins(),
+					client.status(gatewayController.signal),
+					client.projects(gatewayController.signal),
+					client.designSystems(gatewayController.signal),
+					client.skills(gatewayController.signal),
+					client.agents(gatewayController.signal),
+					client.plugins(gatewayController.signal),
 				]);
 				if (cancelled || generation !== generationRef.current) return;
 				const failures: string[] = [];
@@ -323,15 +377,16 @@ export function OpenDesignPanel(props: {
 		void connect();
 		return () => {
 			cancelled = true;
+			gatewayController.abort();
 		};
 	}, [props.worker, relayConnected, attempt, workerGeneration]);
 
 	// Closing the panel ends its work: nothing that lands later may mint, stream, fetch or clip. The tab is read
 	// through a ref, so the pick cancelled is the one on screen when the panel closes, not when it opened.
-	const closeTabRef = useRef(props.tab);
+	const [pageVisible, setPageVisible] = useState(document.visibilityState !== "hidden");
 	const closeWorkerRef = useRef(props.worker);
+	const closeGatewayRef = useRef<OpenDesignGateway | null>(null);
 	useEffect(() => {
-		closeTabRef.current = props.tab;
 		closeWorkerRef.current = props.worker;
 	});
 	useEffect(() => {
@@ -339,17 +394,28 @@ export function OpenDesignPanel(props: {
 			generationRef.current++;
 			previewRequestRef.current++;
 			selectedProjectRef.current = null;
+			gatewayAbortRef.current?.abort();
+			previewAbortRef.current?.abort();
 			runAbortRef.current?.abort();
 			runAbortRef.current = null;
+			const activeRun = runRef.current;
+			if (activeRun !== null && runPhaseRef.current !== "idle")
+				void closeGatewayRef.current?.cancelRun(activeRun.id).catch(() => {});
 			if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
 			previewTimerRef.current = null;
-			const tabId = closeTabRef.current?.tabId;
-			// A pick still up in the page would otherwise complete on the next click and clip into a closed panel.
-			if (tabId !== undefined) void closeWorkerRef.current.request("cancelCapture", { tabId }).catch(() => {});
+			const capture = clipCaptureRef.current;
+			// Cancel the tab and pick actually owned by this clip, not whichever tab happens to be active now.
+			if (capture !== null)
+				void closeWorkerRef.current.request("cancelCapture", capture).catch(() => {});
+			if (runFrameRef.current !== null) cancelAnimationFrame(runFrameRef.current);
+			runFrameRef.current = null;
 			for (const [timer, url] of objectUrlsRef.current) {
 				window.clearTimeout(timer);
+				const listener = downloadListenersRef.current.get(timer);
+				if (listener) chrome.downloads.onChanged.removeListener(listener);
 				URL.revokeObjectURL(url);
 			}
+			downloadListenersRef.current.clear();
 			objectUrlsRef.current.clear();
 		};
 	}, []);
@@ -360,11 +426,48 @@ export function OpenDesignPanel(props: {
 	useEffect(() => {
 		const previous = gatewayRef.current;
 		gatewayRef.current = gateway;
-		const projectId = selectedProjectRef.current;
-		if (gateway === null || projectId === null || gateway === previous) return;
-		chooseProject(projectId, gateway);
-		// `chooseProject` reads refs and the gateway it is handed; only a changed gateway may re-mint.
+		closeGatewayRef.current = gateway;
+		if (gateway !== null && gateway !== previous && runRef.current !== null && runPhaseRef.current === "reconnecting")
+			resumeRun(gateway, runRef.current);
 	}, [gateway]);
+
+	useEffect(() => {
+		const update = (): void => setPageVisible(document.visibilityState !== "hidden");
+		document.addEventListener("visibilitychange", update);
+		return () => document.removeEventListener("visibilitychange", update);
+	}, []);
+
+	useEffect(() => {
+		if (gateway === null || !active || !pageVisible) return;
+		const controller = new AbortController();
+		const poll = async (): Promise<void> => {
+			try {
+				const next = await gateway.status(controller.signal);
+				if (controller.signal.aborted) return;
+				setStatus(next);
+				setStatusError(null);
+			} catch (error) {
+				if (controller.signal.aborted) return;
+				setStatusError(errorText(error));
+			}
+		};
+		const timer = window.setInterval(() => void poll(), DAEMON_STATUS_POLL_MS);
+		return () => {
+			controller.abort();
+			window.clearInterval(timer);
+		};
+	}, [gateway, active, pageVisible]);
+
+	useEffect(() => {
+		if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
+		previewTimerRef.current = null;
+		if (!active || !pageVisible || section !== "projects") {
+			previewAbortRef.current?.abort();
+			return;
+		}
+		const projectId = selectedProjectRef.current;
+		if (gateway !== null && projectId !== null) chooseProject(projectId, gateway, true);
+	}, [active, pageVisible, section, gateway]);
 
 	useEffect(() => {
 		if (preview?.blob === undefined) {
@@ -377,12 +480,18 @@ export function OpenDesignPanel(props: {
 		return () => URL.revokeObjectURL(url);
 	}, [preview]);
 
-	const retry = (): void => setAttempt(value => value + 1);
+	const retry = (): void => {
+		if (connecting || runPhaseRef.current !== "idle" || clipBusy) return;
+		setAttempt(value => value + 1);
+	};
 
-	const reloadProjects = async (client: OpenDesignGateway): Promise<readonly OpenDesignProject[] | null> => {
+	const reloadProjects = async (
+		client: OpenDesignGateway,
+		signal: AbortSignal | undefined = gatewayAbortRef.current?.signal,
+	): Promise<readonly OpenDesignProject[] | null> => {
 		const generation = generationRef.current;
 		try {
-			const list = await client.projects();
+			const list = await client.projects(signal);
 			if (generation !== generationRef.current) return null;
 			setProjects(list);
 			return list;
@@ -392,32 +501,59 @@ export function OpenDesignPanel(props: {
 		}
 	};
 
-	const chooseProject = (projectId: string, client: OpenDesignGateway | null = gateway): void => {
-		selectedProjectRef.current = projectId;
+	const clearSelection = (): void => {
+		selectedProjectRef.current = null;
+		previewRequestRef.current++;
+		previewAbortRef.current?.abort();
+		if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
+		previewTimerRef.current = null;
+		setSelectedProjectId(null);
+		setPreview(null);
+		setPreviewError(null);
+		setPreviewBusy(false);
+	};
+
+	const chooseProject = (
+		projectId: string,
+		client: OpenDesignGateway | null = gateway,
+		background = false,
+	): void => {
+		if (!background) {
+			selectedProjectRef.current = projectId;
+			setSelectedProjectId(projectId);
+			setPreview(null);
+		} else if (selectedProjectRef.current !== projectId) return;
 		setSelectedProjectId(projectId);
 		setProjectError(null);
-		setPreview(null);
 		setPreviewError(null);
 		if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
 		previewTimerRef.current = null;
+		previewAbortRef.current?.abort();
+		previewAbortRef.current = null;
 		if (client === null) return;
 		const generation = generationRef.current;
 		const request = ++previewRequestRef.current;
-		setPreviewBusy(true);
+		const controller = new AbortController();
+		previewAbortRef.current = controller;
+		if (!background) setPreviewBusy(true);
 		client
-			.preview(projectId)
+			.preview(projectId, controller.signal)
 			.then(
 				next => {
 					if (generation !== generationRef.current || request !== previewRequestRef.current) return;
-					// The relay's clock is the only one that knows when the scope dies; this one only knows how long it
-					// has been alive. Renew from the latter, inside the former's window.
 					const receivedAt = Date.now();
 					setPreview(next);
-					if (next.url !== undefined && next.expiresAt !== undefined) {
+					if (
+						next.url !== undefined &&
+						next.expiresAt !== undefined &&
+						activeRef.current &&
+						sectionRef.current === "projects" &&
+						document.visibilityState !== "hidden"
+					) {
 						previewTimerRef.current = window.setTimeout(
 							() => {
 								previewTimerRef.current = null;
-								chooseProject(projectId, client);
+								chooseProject(projectId, client, true);
 							},
 							previewRemintDelayMs(next.expiresAt, receivedAt),
 						);
@@ -425,11 +561,16 @@ export function OpenDesignPanel(props: {
 				},
 				(error: unknown) => {
 					if (generation !== generationRef.current || request !== previewRequestRef.current) return;
+					if (controller.signal.aborted) return;
+					// A failed background renewal leaves the still-valid scope on screen.
 					setPreviewError(errorText(error));
 				},
 			)
 			.finally(() => {
-				if (generation === generationRef.current && request === previewRequestRef.current) setPreviewBusy(false);
+				if (generation === generationRef.current && request === previewRequestRef.current) {
+					setPreviewBusy(false);
+					if (previewAbortRef.current === controller) previewAbortRef.current = null;
+				}
 			});
 	};
 
@@ -443,14 +584,8 @@ export function OpenDesignPanel(props: {
 		try {
 			const list = await reloadProjects(client);
 			if (generation !== generationRef.current || list === null) return;
-			if (selectedProjectId !== null && !list.some(project => project.id === selectedProjectId)) {
-				previewRequestRef.current++;
-				if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
-				previewTimerRef.current = null;
-				setSelectedProjectId(null);
-				setPreview(null);
-				setPreviewError(null);
-			}
+			const selected = selectedProjectRef.current;
+			if (selected !== null && !list.some(project => project.id === selected)) clearSelection();
 			setProjectNotice("Projects refreshed.");
 		} finally {
 			if (generation === generationRef.current) setProjectAction(null);
@@ -465,12 +600,12 @@ export function OpenDesignPanel(props: {
 		setProjectError(null);
 		setProjectNotice(null);
 		try {
-			const copy = await client.duplicateProject(project.id);
+			const copy = await client.duplicateProject(project.id, gatewayAbortRef.current?.signal);
 			if (generation !== generationRef.current) return;
+			setProjectNotice(`Duplicated “${project.name}”.`);
 			const list = await reloadProjects(client);
 			if (generation !== generationRef.current || list === null) return;
 			if (list.some(entry => entry.id === copy.id)) chooseProject(copy.id);
-			setProjectNotice(`Duplicated “${project.name}”.`);
 		} catch (error) {
 			if (generation === generationRef.current) setProjectError(`Duplicate failed: ${errorText(error)}`);
 		} finally {
@@ -487,16 +622,9 @@ export function OpenDesignPanel(props: {
 		setProjectError(null);
 		setProjectNotice(null);
 		try {
-			await client.deleteProject(project.id);
+			await client.deleteProject(project.id, gatewayAbortRef.current?.signal);
 			if (generation !== generationRef.current) return;
-			if (selectedProjectId === project.id) {
-				previewRequestRef.current++;
-				if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
-				previewTimerRef.current = null;
-				setSelectedProjectId(null);
-				setPreview(null);
-				setPreviewError(null);
-			}
+			if (selectedProjectRef.current === project.id) clearSelection();
 			await reloadProjects(client);
 			if (generation !== generationRef.current) return;
 			setProjectNotice(`Deleted “${project.name}”.`);
@@ -515,26 +643,39 @@ export function OpenDesignPanel(props: {
 		setProjectError(null);
 		setProjectNotice(null);
 		try {
-			const download = await client.exportProject(project.id, format);
+			const download = await client.exportProject(project.id, format, gatewayAbortRef.current?.signal);
 			if (generation !== generationRef.current) return;
 			const url = URL.createObjectURL(download.blob);
-			let timer = 0;
-			timer = window.setTimeout(() => {
-				objectUrlsRef.current.delete(timer);
-				URL.revokeObjectURL(url);
-			}, OBJECT_URL_TTL_MS);
-			objectUrlsRef.current.set(timer, url);
+			let downloadId: number;
 			try {
-				await chrome.downloads.download({ url, filename: download.filename, saveAs: true });
-				if (generation === generationRef.current) setProjectNotice(`Saving ${download.filename}.`);
+				downloadId = await chrome.downloads.download({ url, filename: download.filename, saveAs: true });
 			} catch (error) {
-				window.clearTimeout(timer);
-				objectUrlsRef.current.delete(timer);
 				URL.revokeObjectURL(url);
 				throw error;
 			}
+			let timer = 0;
+			const release = (): void => {
+				window.clearTimeout(timer);
+				objectUrlsRef.current.delete(timer);
+				const listener = downloadListenersRef.current.get(timer);
+				if (listener) chrome.downloads.onChanged.removeListener(listener);
+				downloadListenersRef.current.delete(timer);
+				URL.revokeObjectURL(url);
+			};
+			const listener = (delta: chrome.downloads.DownloadDelta): void => {
+				if (delta.id === downloadId && (delta.state?.current === "complete" || delta.state?.current === "interrupted"))
+					release();
+			};
+			timer = window.setTimeout(release, OBJECT_URL_TTL_MS);
+			objectUrlsRef.current.set(timer, url);
+			downloadListenersRef.current.set(timer, listener);
+			chrome.downloads.onChanged.addListener(listener);
+			if (generation === generationRef.current) setProjectNotice(`Saving ${download.filename}.`);
 		} catch (error) {
-			if (generation === generationRef.current) setProjectError(`Export failed: ${errorText(error)}`);
+			if (generation === generationRef.current) {
+				if (/user.{0,8}cancel|cancelled|canceled/i.test(errorText(error))) setProjectNotice("Export cancelled.");
+				else setProjectError(`Export failed: ${errorText(error)}`);
+			}
 		} finally {
 			if (generation === generationRef.current) setExportingFormat(null);
 		}
@@ -563,6 +704,8 @@ export function OpenDesignPanel(props: {
 		const target = resolveTarget();
 		if (tab === null || client === null || target === null || clipBusy) return;
 		const generation = generationRef.current;
+		const pickId = crypto.randomUUID();
+		clipCaptureRef.current = { tabId: tab.tabId, pickId };
 		setClipBusy(true);
 		setClipError(null);
 		setClipNotice(null);
@@ -571,6 +714,7 @@ export function OpenDesignPanel(props: {
 				tabId: tab.tabId,
 				selection: includeSelection,
 				screenshot: includeScreenshot,
+				pickId,
 			});
 			if (generation !== generationRef.current) return;
 			if (page === null) {
@@ -592,13 +736,17 @@ export function OpenDesignPanel(props: {
 				screenshotPng: page.screenshotPng,
 				target,
 				clientRequestId,
-			});
+			}, gatewayAbortRef.current?.signal);
 			// The clip landed: a later clip is a new capture, never a duplicate of this one.
 			clipRequestRef.current = null;
 			if (generation !== generationRef.current) return;
-			setClipNotice("Sent to Open Design.");
+			setClipNotice(
+				page.screenshotError === undefined
+					? "Sent to Open Design."
+					: `Sent to Open Design without a screenshot: ${page.screenshotError}`,
+			);
 			try {
-				const list = await client.projects();
+				const list = await client.projects(gatewayAbortRef.current?.signal);
 				if (generation === generationRef.current) setProjects(list);
 			} catch {
 				// The clip itself succeeded; the next refresh can pick up the new project.
@@ -606,8 +754,110 @@ export function OpenDesignPanel(props: {
 		} catch (error) {
 			if (generation === generationRef.current) setClipError(`Clip failed: ${errorText(error)}`);
 		} finally {
+			if (clipCaptureRef.current?.pickId === pickId) clipCaptureRef.current = null;
 			if (generation === generationRef.current) setClipBusy(false);
 		}
+	};
+
+	const setCurrentRun = (next: OpenDesignRun | null): void => {
+		runRef.current = next;
+		setRun(next);
+	};
+
+	const flushRunEvents = (): void => {
+		runFrameRef.current = null;
+		if (pendingRunEventsRef.current.length > 0) {
+			const events = pendingRunEventsRef.current;
+			pendingRunEventsRef.current = [];
+			setRunEvents(events);
+		}
+		if (pendingRunLinesRef.current.length > 0) {
+			const lines = pendingRunLinesRef.current;
+			pendingRunLinesRef.current = [];
+			setRunLines(lines);
+		}
+	};
+
+	const queueRunEvent = (event: OpenDesignRunEvent): void => {
+		logSequenceRef.current += 1;
+		const line = describeRunEvent(event);
+		const text = event.data.length <= RUN_EVENT_RAW_DATA_LIMIT ? event.data : `${event.data.slice(0, RUN_EVENT_RAW_DATA_LIMIT - 1)}…`;
+		const entry: LogEntry = { key: logSequenceRef.current, event: { ...event, data: text } };
+		pendingRunEventsRef.current = [...pendingRunEventsRef.current.slice(-(RUN_LOG_LIMIT - 1)), entry];
+		if (line !== null)
+			pendingRunLinesRef.current = appendRunLine(pendingRunLinesRef.current, {
+				...line,
+				sequence: ++lineSequenceRef.current,
+			});
+		if (runFrameRef.current === null)
+			runFrameRef.current = requestAnimationFrame(() => flushRunEvents());
+	};
+
+	const followRun = async (
+		client: OpenDesignGateway,
+		started: OpenDesignRun,
+		controller: AbortController,
+		generation: number,
+	): Promise<void> => {
+		let current = started;
+		const owns = (): boolean =>
+			generation === generationRef.current && runAbortRef.current === controller && !controller.signal.aborted;
+		while (owns()) {
+			try {
+				for await (const event of client.runEvents(current.id, controller.signal, runLastEventRef.current)) {
+					if (!owns()) break;
+					if (event.id !== undefined) {
+						if (event.id === runLastEventRef.current) continue;
+						runLastEventRef.current = event.id;
+					}
+					queueRunEvent(event);
+				}
+			} catch (error) {
+				if (!owns() || controller.signal.aborted) return;
+				setRunError(`Run connection interrupted: ${errorText(error)}`);
+			}
+			if (!owns()) return;
+			try {
+				const latest = await client.run(current.id, controller.signal);
+				if (!owns()) return;
+				current = latest;
+				setCurrentRun(latest);
+				if (TERMINAL_RUNS[latest.status] === true) {
+					flushRunEvents();
+					setRunPhase("idle");
+					setRunNotice(`Run ${latest.status}.`);
+					return;
+				}
+			} catch (error) {
+				if (!owns() || controller.signal.aborted) return;
+				setRunError(`Could not refresh the run: ${errorText(error)}`);
+			}
+			setRunPhase("reconnecting");
+			setRunNotice("The stream ended; reconnecting while the daemon run is still active.");
+			const wait = Promise.withResolvers<boolean>();
+			const timer = window.setTimeout(() => wait.resolve(true), RUN_RECONNECT_DELAY_MS);
+			const abort = (): void => {
+				window.clearTimeout(timer);
+				wait.resolve(false);
+			};
+			controller.signal.addEventListener("abort", abort, { once: true });
+			if (!(await wait.promise)) return;
+		}
+	};
+
+	const resumeRun = (client: OpenDesignGateway, activeRun: OpenDesignRun): void => {
+		const generation = generationRef.current;
+		runAbortRef.current?.abort();
+		const controller = new AbortController();
+		runAbortRef.current = controller;
+		setRunPhase("reconnecting");
+		setRunError(null);
+		void followRun(client, activeRun, controller, generation).finally(() => {
+			if (runAbortRef.current === controller) {
+				runAbortRef.current = null;
+				flushRunEvents();
+			}
+		});
 	};
 
 	const startRun = async (): Promise<void> => {
@@ -615,87 +865,101 @@ export function OpenDesignPanel(props: {
 		if (client === null || runPhase !== "idle" || runProjectId === "" || prompt.trim() === "") return;
 		const generation = generationRef.current;
 		const stagedPluginId = stagedPluginsRef.current.get(runProjectId);
+		const requestKey = JSON.stringify([
+			runProjectId,
+			runSkillId,
+			runSystemId,
+			runAgentId,
+			prompt.trim(),
+			stagedPluginId ?? "",
+		]);
+		const previousRequest = runRequestRef.current;
+		const clientRequestId =
+			previousRequest !== null && previousRequest.key === requestKey ? previousRequest.id : crypto.randomUUID();
+		runRequestRef.current = { key: requestKey, id: clientRequestId };
 		const input: OpenDesignRunInput = {
 			projectId: runProjectId,
 			skillId: runSkillId,
 			designSystemId: runSystemId,
 			agentId: runAgentId,
 			prompt: prompt.trim(),
+			clientRequestId,
 			...(stagedPluginId === undefined ? {} : { pluginId: stagedPluginId }),
 		};
 		setRunPhase("starting");
-		setRun(null);
+		setCurrentRun(null);
+		runLastEventRef.current = undefined;
+		pendingRunEventsRef.current = [];
+		pendingRunLinesRef.current = [];
 		setRunEvents([]);
 		setRunLines([]);
 		setRunError(null);
 		setRunNotice(null);
-		// The controller exists before the daemon is asked: closing the panel or starting another run while the
-		// request is in flight must find this run and stop it, not one that does not exist yet.
 		const controller = new AbortController();
 		runAbortRef.current?.abort();
 		runAbortRef.current = controller;
-		/** Whether this run still owns the card: same gateway generation, still the current run, never aborted. */
 		const owns = (): boolean =>
 			generation === generationRef.current && runAbortRef.current === controller && !controller.signal.aborted;
 		try {
-			const started = await client.startRun(input);
-			// The daemon took the plugin: the next run is an ordinary one unless the user stages again.
+			const started = await client.startRun(input, controller.signal);
+			if (!owns()) {
+				// The panel may have closed, switched gateways, or the user may have cancelled "starting" while the
+				// POST was in flight. The daemon created the run; do not leave it orphaned.
+				void client.cancelRun(started.id).catch(() => {});
+				return;
+			}
+			// The daemon accepted this logical start: a later click is a new run, not a retry of this one.
+			runRequestRef.current = null;
 			stagedPluginsRef.current.delete(runProjectId);
-			if (!owns()) return;
-			setRun(started);
+			setCurrentRun(started);
 			setRunPhase("streaming");
-			for await (const event of client.runEvents(started.id, controller.signal)) {
-				if (!owns()) break;
-				logSequenceRef.current += 1;
-				const entry: LogEntry = { key: logSequenceRef.current, event };
-				setRunEvents(current => [...current.slice(-(RUN_LOG_LIMIT - 1)), entry]);
-				const line = describeRunEvent(event);
-				if (line !== null) setRunLines(current => appendRunLine(current, line));
-			}
-			if (owns()) {
-				try {
-					const finished = await client.run(started.id);
-					// A final status fetched for a run that was cancelled or replaced meanwhile is not this card's.
-					if (owns()) setRun(finished);
-				} catch {
-					// The stream still ended; the log and notice remain informative without a final fetch.
-				}
-				if (owns()) setRunNotice("The run stream ended.");
-			}
+			await followRun(client, started, controller, generation);
 		} catch (error) {
-			if (
-				owns() &&
-				!(error instanceof Error && error.name === "AbortError")
-			) {
-				setRunError(`Run failed: ${errorText(error)}`);
-			}
+			if (!owns()) return;
+			setRunPhase("idle");
+			setRunError(
+				`Run failed: ${errorText(error)}. Start again with the same settings to safely reuse the idempotency key.`,
+			);
 		} finally {
 			if (generation === generationRef.current && runAbortRef.current === controller) {
-				setRunPhase("idle");
 				runAbortRef.current = null;
+				flushRunEvents();
+				if (runPhaseRef.current === "starting") setRunPhase("idle");
 			}
 		}
 	};
 
 	const cancelRun = async (): Promise<void> => {
 		const client = gateway;
-		const current = run;
-		if (client === null || current === null || runCancelling) return;
+		const current = runRef.current;
+		if (client === null || runCancelling) return;
+		if (runPhaseRef.current === "starting") {
+			const controller = runAbortRef.current;
+			controller?.abort();
+			if (runAbortRef.current === controller) runAbortRef.current = null;
+			setRunPhase("idle");
+			setRunNotice("Start cancelled; a late daemon run will be cancelled.");
+			return;
+		}
+		if (current === null) return;
 		const generation = generationRef.current;
 		const controller = runAbortRef.current;
 		setRunCancelling(true);
 		setRunError(null);
 		try {
 			const cancelled = await client.cancelRun(current.id);
-			// The daemon accepted: only now is the local stream dropped. A failed cancel leaves the run streaming
-			// and its button up, so it can be cancelled again.
-			controller?.abort();
-			if (runAbortRef.current === controller) runAbortRef.current = null;
 			if (generation !== generationRef.current) return;
-			setRun(cancelled);
-			// The run's own final fetch may still be in flight; the card is settled here, not when that lands.
-			setRunPhase("idle");
-			setRunNotice("Cancel accepted.");
+			if (TERMINAL_RUNS[cancelled.status] === true) {
+				controller?.abort();
+				if (runAbortRef.current === controller) runAbortRef.current = null;
+				setCurrentRun(cancelled);
+				setRunPhase("idle");
+				setRunNotice("Cancel accepted.");
+			} else {
+				setCurrentRun(cancelled);
+				setRunPhase("reconnecting");
+				setRunNotice("Cancel accepted; waiting for the daemon to reach a terminal state.");
+			}
 		} catch (error) {
 			if (generation === generationRef.current) setRunError(`Cancel failed: ${errorText(error)}`);
 		} finally {
@@ -822,8 +1086,16 @@ export function OpenDesignPanel(props: {
 	const clipTarget = resolveTarget();
 	const runBusy = runPhase !== "idle";
 	const runProjectValid = projectList.some(project => project.id === runProjectId);
+	const selectedSkill = skills.find(skill => skill.id === runSkillId);
+	const designSystemMissing = selectedSkill?.designSystemRequired === true && runSystemId === "";
 	const canStart =
-		gateway !== null && !runBusy && !runCancelling && runProjectValid && runProjectId !== "" && prompt.trim() !== "";
+		gateway !== null &&
+		!runBusy &&
+		!runCancelling &&
+		runProjectValid &&
+		runProjectId !== "" &&
+		prompt.trim() !== "" &&
+		!designSystemMissing;
 	const actionsBusy = projectAction !== null || exportingFormat !== null;
 	const tabTitle = props.tab === null ? "No tab attached" : props.tab.title.trim() || props.tab.url;
 
@@ -912,7 +1184,13 @@ export function OpenDesignPanel(props: {
 								disabled={projectList.length === 0}
 								onChange={event => setExistingProjectId(event.target.value)}
 							>
-								<option value="">{projectList.length === 0 ? "No projects yet" : "Choose a project"}</option>
+								<option value="">
+									{projectList.length === 0
+										? catalogError === null
+											? "No projects yet"
+											: "Projects did not load"
+										: "Choose a project"}
+								</option>
 								{projectList.map(project => (
 									<option key={project.id} value={project.id}>
 										{project.name}
@@ -1038,6 +1316,9 @@ export function OpenDesignPanel(props: {
 									</option>
 								))}
 							</select>
+							{designSystemMissing && (
+								<span className="od-hint">Choose a design system for this skill before starting.</span>
+							)}
 						</div>
 						<div className="pn-form-row">
 							<label className="pn-form-label" htmlFor={`${base}-run-agent`}>
@@ -1094,7 +1375,7 @@ export function OpenDesignPanel(props: {
 								</>
 							)}
 						</button>
-						{run !== null && runPhase !== "idle" && (
+						{runPhase !== "idle" && (
 							<button
 								type="button"
 								className="sh-btn sh-btn-stop pn-btn"
@@ -1103,7 +1384,7 @@ export function OpenDesignPanel(props: {
 								onClick={() => void cancelRun()}
 							>
 								<Square size={12} aria-hidden="true" />
-								{runCancelling ? "Cancelling…" : "Cancel run"}
+								{runCancelling ? "Cancelling…" : runPhase === "starting" ? "Cancel start" : "Cancel run"}
 							</button>
 						)}
 					</div>
@@ -1113,9 +1394,7 @@ export function OpenDesignPanel(props: {
 								Run <span className="pn-mono">{run.id}</span>
 							</span>
 							<span className="od-badge">{run.status}</span>
-							{runPhase !== "idle" && (
-								<span className="od-run-phase">{runPhase === "starting" ? "starting" : "streaming"}</span>
-							)}
+							{runPhase !== "idle" && <span className="od-run-phase">{runPhase}</span>}
 						</div>
 					)}
 					{runError !== null && <Notice tone="error">{runError}</Notice>}
@@ -1144,7 +1423,7 @@ export function OpenDesignPanel(props: {
 								hint="Events appear here as the run streams."
 							/>
 						) : (
-							<ol className="od-log" role="log" aria-live="polite" aria-label="Raw Open Design run events">
+							<ol className="od-log" role="log" aria-live="off" aria-label="Raw Open Design run events">
 								{runEvents.map(entry => (
 									<li key={entry.key} className="od-log-row">
 										<span className="od-log-event">{entry.event.event}</span>
@@ -1169,9 +1448,9 @@ export function OpenDesignPanel(props: {
 							}
 						/>
 					) : (
-						<ol className="od-log" role="log" aria-live="polite" aria-label="Readable Open Design run log">
-							{runLines.map((line, index) => (
-								<li key={`${index}:${line.kind}`} className="od-log-row">
+						<ol className="od-log" role="log" aria-live="off" aria-label="Readable Open Design run log">
+						{runLines.map((line, index) => (
+							<li key={line.sequence ?? `${index}:${line.kind}`} className="od-log-row">
 									<span className={`od-log-kind od-log-kind--${line.kind}`}>{line.kind}</span>
 									<span className="od-log-data">{line.text}</span>
 								</li>
@@ -1199,6 +1478,7 @@ export function OpenDesignPanel(props: {
 							className="pn-icon-btn"
 							aria-label="Refresh projects"
 							title="Refresh projects"
+							aria-busy={projectAction === "refresh"}
 							disabled={gateway === null || projectAction !== null}
 							onClick={() => void refreshProjectList()}
 						>
@@ -1209,7 +1489,11 @@ export function OpenDesignPanel(props: {
 				{catalogLoading && projects.length === 0 ? (
 					<Loading label="Loading projects…" />
 				) : projects.length === 0 ? (
-					<EmptyState title="No projects yet" hint="Clip a page or start a run to create one." />
+					catalogError === null ? (
+						<EmptyState title="No projects yet" hint="Clip a page into a new project to get started." />
+					) : (
+						<EmptyState title="Projects did not load" hint="Use Retry above to try the catalog again." />
+					)
 				) : (
 					<ul className="od-list">
 						{projectList.map(project => {
@@ -1279,11 +1563,10 @@ export function OpenDesignPanel(props: {
 							{projectAction === `delete:${selectedProject.id}` ? "Deleting…" : "Delete"}
 						</button>
 					</div>
+					{previewError !== null && <Notice tone="error">{previewError}</Notice>}
 					<div className="od-preview-wrap">
-						{previewBusy ? (
+						{previewBusy && preview === null ? (
 							<Loading label="Loading preview…" />
-						) : previewError !== null ? (
-							<Notice tone="error">{previewError}</Notice>
 						) : preview === null ? (
 							<div className="od-preview-empty">
 								<EmptyState title="No preview loaded" />
@@ -1409,7 +1692,11 @@ export function OpenDesignPanel(props: {
 					{catalogLoading ? (
 						<Loading label="Loading design systems…" />
 					) : designSystems.length === 0 ? (
-						<EmptyState title="No design systems" hint="Import one in Open Design to see it here." />
+						catalogError === null ? (
+							<EmptyState title="No design systems" hint="Import one in Open Design to see it here." />
+						) : (
+							<EmptyState title="Design systems did not load" hint="Use Retry above to try the catalog again." />
+						)
 					) : visibleSystems.length === 0 ? (
 						<EmptyState title="No matches" hint="Try a different search." />
 					) : (
@@ -1469,7 +1756,11 @@ export function OpenDesignPanel(props: {
 					{catalogLoading ? (
 						<Loading label="Loading skills…" />
 					) : skills.length === 0 ? (
-						<EmptyState title="No skills" hint="Skills installed in Open Design appear here." />
+						catalogError === null ? (
+							<EmptyState title="No skills" hint="Skills installed in Open Design appear here." />
+						) : (
+							<EmptyState title="Skills did not load" hint="Use Retry above to try the catalog again." />
+						)
 					) : visibleSkills.length === 0 ? (
 						<EmptyState title="No matches" hint="Try a different search." />
 					) : (
@@ -1514,7 +1805,11 @@ export function OpenDesignPanel(props: {
 					{catalogLoading ? (
 						<Loading label="Loading plugins…" />
 					) : plugins.length === 0 ? (
-						<EmptyState title="No plugins" hint="Plugins installed in Open Design appear here." />
+						catalogError === null ? (
+							<EmptyState title="No plugins" hint="Plugins installed in Open Design appear here." />
+						) : (
+							<EmptyState title="Plugins did not load" hint="Use Retry above to try the catalog again." />
+						)
 					) : visiblePlugins.length === 0 ? (
 						<EmptyState title="No matches" hint="Try a different search." />
 					) : (
@@ -1598,6 +1893,7 @@ export function OpenDesignPanel(props: {
 					className="pn-icon-btn od-retry"
 					aria-label="Retry Open Design connection"
 					title="Retry connection"
+					disabled={connecting || runBusy || clipBusy}
 					onClick={retry}
 				>
 					<RefreshCw size={14} aria-hidden="true" />
@@ -1634,13 +1930,14 @@ export function OpenDesignPanel(props: {
 					<div className="od-banner od-banner--warn" role="alert">
 						<AlertTriangle size={14} className="od-banner-icon" aria-hidden="true" />
 						<div className="od-banner-copy">
-							<strong>Open Design daemon is not reachable.</strong>
+							<strong>Open Design daemon is unreachable or refused authorization.</strong>
 							<span>
 								Daemon: <code>{status.daemonUrl}</code>
 							</span>
 							<span>
-								Start the OD daemon, or set <code>openDesign.daemonUrl</code> (or <code>OD_DAEMON_URL</code>) to
-								its URL, then Retry.
+								Start the OD daemon and set its URL with <code>openDesign.daemonUrl</code> (or{" "}
+								<code>OD_DAEMON_URL</code>); if it requires a token, set <code>openDesign.apiToken</code> (or{" "}
+								<code>OD_API_TOKEN</code>), then Retry.
 							</span>
 						</div>
 					</div>

@@ -22,23 +22,43 @@ const embeddedFile = path.resolve(root, "../coding-agent/src/tools/browser/relay
 
 if (import.meta.main) {
 	const args = process.argv.slice(2);
-	const outDirIndex = args.indexOf("--out-dir");
-	if (outDirIndex !== -1) {
-		const outDir = args[outDirIndex + 1];
-		if (args.includes("--embedded")) {
+	let outDir: string | undefined;
+	let embedded = false;
+	for (let index = 0; index < args.length; index++) {
+		const arg = args[index]!;
+		if (arg === "--embedded" && !embedded) embedded = true;
+		else if (arg === "--out-dir" && outDir === undefined) {
+			outDir = args[++index];
+			if (!outDir || outDir.startsWith("--")) {
+				console.error("`--out-dir` requires a directory path");
+				process.exitCode = 1;
+				break;
+			}
+		} else if (arg.startsWith("--out-dir=") && outDir === undefined) {
+			outDir = arg.slice("--out-dir=".length);
+			if (outDir === "") {
+				console.error("`--out-dir` requires a directory path");
+				process.exitCode = 1;
+				break;
+			}
+		} else {
+			console.error(`Unknown or repeated argument: ${arg}`);
+			process.exitCode = 1;
+			break;
+		}
+	}
+	if (process.exitCode !== 1) {
+		if (outDir !== undefined && embedded) {
 			console.error("`--out-dir` cannot be combined with `--embedded`");
 			process.exitCode = 1;
-		} else if (!outDir || outDir.startsWith("--")) {
-			console.error("`--out-dir` requires a directory path");
-			process.exitCode = 1;
-		} else {
+		} else if (outDir !== undefined) {
 			await buildUnpacked(outDir);
+		} else if (embedded) {
+			await generateEmbeddedExtension();
+			console.log(`Generated ${embeddedFile}`);
+		} else {
+			await buildRelease();
 		}
-	} else if (args.includes("--embedded")) {
-		await generateEmbeddedExtension();
-		console.log(`Generated ${embeddedFile}`);
-	} else {
-		await buildRelease();
 	}
 }
 
@@ -86,9 +106,30 @@ async function buildRelease(): Promise<void> {
 async function buildUnpacked(outDir: string): Promise<void> {
 	const resolved = await canonicalPath(path.resolve(outDir));
 	await assertSafeOutputDirectory(resolved);
-	await fs.rm(resolved, { recursive: true, force: true });
-	await bundleExtension(resolved);
-	console.log(`Built unpacked extension:\n  ${resolved}`);
+	await assertReplaceableOutputDirectory(resolved);
+	const parent = path.dirname(resolved);
+	await fs.mkdir(parent, { recursive: true });
+	const staging = await fs.mkdtemp(path.join(parent, `.${path.basename(resolved)}.tmp-`));
+	let backup: string | null = null;
+	try {
+		await bundleExtension(staging);
+		await Bun.write(path.join(staging, ".omp-relay-build"), "omp browser-relay unpacked build\n");
+		if (await fs.exists(resolved)) {
+			backup = path.join(parent, `.${path.basename(resolved)}.old-${crypto.randomUUID()}`);
+			await fs.rename(resolved, backup);
+		}
+		try {
+			await fs.rename(staging, resolved);
+		} catch (error) {
+			if (backup !== null) await fs.rename(backup, resolved);
+			backup = null;
+			throw error;
+		}
+		if (backup !== null) await fs.rm(backup, { recursive: true, force: true });
+		console.log(`Built unpacked extension:\n  ${resolved}`);
+	} finally {
+		await fs.rm(staging, { recursive: true, force: true });
+	}
 }
 
 /** Canonical path for `target`, resolving symlinks in the deepest part of it that already exists. */
@@ -100,7 +141,8 @@ async function canonicalPath(target: string): Promise<string> {
 			return path.join(await fs.realpath(existing), ...missing.reverse());
 		} catch (error) {
 			const parent = path.dirname(existing);
-			if (parent === existing || (error as { code?: string }).code !== "ENOENT") return target;
+			if (parent === existing) return target;
+			if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
 			missing.push(path.basename(existing));
 			existing = parent;
 		}
@@ -110,7 +152,9 @@ async function canonicalPath(target: string): Promise<string> {
 /** Whether `child` is `parent` or lies inside it. */
 function isAtOrInside(parent: string, child: string): boolean {
 	const relative = path.relative(parent, child);
-	return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+	return (
+		relative === "" || (!(relative === ".." || relative.startsWith(`..${path.sep}`)) && !path.isAbsolute(relative))
+	);
 }
 
 /**
@@ -118,17 +162,37 @@ function isAtOrInside(parent: string, child: string): boolean {
  * canonical: a symlinked checkout or home would otherwise compare against a target `fs.rm` resolves elsewhere.
  */
 export async function assertSafeOutputDirectory(outDir: string): Promise<void> {
+	const target = await canonicalPath(path.resolve(outDir));
 	const checkout = await canonicalPath(path.resolve(root, "../.."));
 	const home = await canonicalPath(os.homedir());
+	const temp = await canonicalPath(os.tmpdir());
 	const unsafe =
-		outDir === path.parse(outDir).root ||
-		isAtOrInside(outDir, home) ||
-		isAtOrInside(outDir, checkout) ||
-		isAtOrInside(checkout, outDir);
+		target === path.parse(target).root ||
+		target === temp ||
+		isAtOrInside(target, home) ||
+		isAtOrInside(target, checkout) ||
+		isAtOrInside(checkout, target);
 	if (unsafe) {
 		throw new Error(
-			`Refusing to clear ${outDir} for --out-dir: it is inside or contains the omp checkout or the home directory`,
+			`Refusing to clear ${target} for --out-dir: it is inside or contains the omp checkout, home, or temporary root`,
 		);
+	}
+}
+
+/** Existing output is replaceable only when it is empty or was produced by this script. */
+async function assertReplaceableOutputDirectory(outDir: string): Promise<void> {
+	let stat;
+	try {
+		stat = await fs.lstat(outDir);
+	} catch (error) {
+		if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
+		return;
+	}
+	if (!stat.isDirectory()) throw new Error(`Refusing to clear ${outDir} for --out-dir: it is not a directory`);
+	const entries = await fs.readdir(outDir);
+	if (entries.length === 0) return;
+	if (!(await Bun.file(path.join(outDir, ".omp-relay-build")).exists())) {
+		throw new Error(`Refusing to clear ${outDir} for --out-dir: a non-empty directory needs an omp build marker`);
 	}
 }
 

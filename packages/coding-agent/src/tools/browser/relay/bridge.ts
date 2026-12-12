@@ -942,7 +942,15 @@ export class RelayBridge {
 		if (!extensionId || !isRelayExtensionId(extensionId))
 			throw new Error("Open Design link requires the extension's id");
 		if (openDesign.isDirectSocket(socket)) {
-			const registered = await openDesign.registeredExtensionIds();
+			let registered: readonly string[];
+			try {
+				registered = await openDesign.registeredExtensionIds();
+			} catch (error) {
+				this.#log("open design install registry could not be read", {
+					error: error instanceof Error ? error.name : typeof error,
+				});
+				throw new Error("Open Design is unavailable: the relay install registry could not be read");
+			}
 			if (!registered.includes(extensionId))
 				throw new Error("Open Design is available to the omp relay extension only");
 			// The registry read awaited: the socket may have been replaced meanwhile, and a token for it would outlive
@@ -1016,8 +1024,13 @@ export class RelayBridge {
 		if (token === undefined) return;
 		this.#openDesignTokenFor.delete(socket);
 		this.#openDesignTokens.delete(token);
-		// A scope minted with this bearer is a capability it granted; it must not outlive the bearer.
-		this.#openDesign?.revokedBearer?.(token);
+		// A scope minted with this bearer is a capability it granted; it must not outlive the bearer. A host
+		// callback must never interrupt the rest of socket teardown.
+		try {
+			this.#openDesign?.revokedBearer?.(token);
+		} catch (error) {
+			this.#log("open design bearer revocation failed", { error: error instanceof Error ? error.name : typeof error });
+		}
 	}
 
 	/** Answer a side-panel call on the socket that made it; a failure answers with its message. */

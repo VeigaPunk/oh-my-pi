@@ -23,7 +23,13 @@ import { resolveOpenDesignConnection } from "../../open-design-config";
 import { RelayBridge } from "./bridge";
 import { extensionIdForPath, installedRelayExtensionStamp } from "./extension-files";
 import { readRelayInstalls, registeredRelayExtensionIds, syncRelayInstalls } from "./installs";
-import { RELAY_RECHECK_PATH, RELAY_RESTART_PATH, relayExtensionIdFromOrigin } from "./protocol";
+import {
+	OPEN_DESIGN_RELAY_AUTH_HEADER,
+	OPEN_DESIGN_RELAY_AUTH_VALUE,
+	RELAY_RECHECK_PATH,
+	RELAY_RESTART_PATH,
+	relayExtensionIdFromOrigin,
+} from "./protocol";
 
 /** Options for {@link startRelayServer}. */
 export interface RelayServerOptions {
@@ -62,6 +68,9 @@ const MAX_PAYLOAD_BYTES = 256 * 1024 * 1024;
 const DEFAULT_GROUP = { title: "omp", color: "cyan" } as const;
 /** Methods the Open Design mount answers; its router still refuses anything outside its own route table. */
 const OPEN_DESIGN_METHODS = "GET, POST, DELETE, OPTIONS";
+/** Finite proxy calls keep an idle deadline; only the two event streams disable it. */
+const OPEN_DESIGN_IDLE_TIMEOUT_S = 120;
+const OPEN_DESIGN_MOUNT_RETRY_MS = 5_000;
 
 /**
  * Build the Open Design proxy on its first request: the operator's daemon URL and the daemon client are only
@@ -113,9 +122,27 @@ function withOpenDesignCors(response: Response, origin: string | null): Response
 	if (origin === null) return response;
 	const headers = new Headers(response.headers);
 	headers.set("Access-Control-Allow-Origin", origin);
-	headers.set("Access-Control-Expose-Headers", "Content-Disposition");
+	headers.set("Access-Control-Expose-Headers", `Content-Disposition, ${OPEN_DESIGN_RELAY_AUTH_HEADER}`);
 	headers.set("Vary", "Origin");
 	return new Response(response.body, { status: response.status, headers });
+}
+
+function isOpenDesignStreamPath(pathname: string): boolean {
+	if (pathname === `${OPEN_DESIGN_PREFIX}/plugins/install`) return true;
+	const runs = `${OPEN_DESIGN_PREFIX}/runs/`;
+	if (!pathname.startsWith(runs)) return false;
+	const rest = pathname.slice(runs.length);
+	const slash = rest.indexOf("/");
+	return slash > 0 && rest.slice(slash) === "/events";
+}
+
+/** Log request context without persisting a scoped-preview capability or arbitrary error text. */
+function openDesignLogContext(req: Request, pathname: string, error: unknown): Record<string, unknown> {
+	return {
+		method: req.method,
+		path: isPreviewScopePath(pathname) ? `${OPEN_DESIGN_PREFIX}/preview/:scope/*` : pathname,
+		error: error instanceof Error ? error.name : typeof error,
+	};
 }
 
 /**
@@ -157,33 +184,41 @@ async function handleOpenDesign(
 	// A preview file under a live scope is a sandboxed iframe navigation: no bearer, no Origin, no CORS.
 	// The scope is the capability, minted by the panel through this same mount; the Host rule above still applies.
 	if (req.method === "GET" && isPreviewScopePath(pathname)) {
-		server.timeout(req, 0);
+		server.timeout(req, OPEN_DESIGN_IDLE_TIMEOUT_S);
 		try {
 			const openDesign = await route();
 			return (await openDesign(req)) ?? new Response("Not found", { status: 404 });
-		} catch {
+		} catch (error) {
 			// Never relay the caught error: it may name a path or the daemon.
-			log("open design preview request failed");
+			log("open design preview request failed", openDesignLogContext(req, pathname, error));
 			return new Response("Open Design request failed", { status: 502 });
 		}
 	}
 	const access = bridge.openDesignAccess(req);
-	if (access.state !== "ok")
-		return new Response(
-			access.state === "unauthorized"
-				? "Open Design requires the paired extension's bearer"
-				: "Open Design requires the paired extension's origin",
-			{ status: access.state === "unauthorized" ? 401 : 403 },
+	if (access.state !== "ok") {
+		const status = access.state === "unauthorized" ? 401 : 403;
+		const refusal = Response.json(
+			{
+				error: {
+					code: status === 401 ? "UNAUTHORIZED" : "FORBIDDEN",
+					message:
+						status === 401
+							? "Open Design requires the paired extension's bearer"
+							: "Open Design requires the paired extension's origin",
+				},
+			},
+			{ status, headers: { [OPEN_DESIGN_RELAY_AUTH_HEADER]: OPEN_DESIGN_RELAY_AUTH_VALUE } },
 		);
-	// The proxy talks to the daemon and streams runs and exports; a pending handler must not count as an idle connection.
-	server.timeout(req, 0);
+		return withOpenDesignCors(refusal, await bridge.openDesignCorsOrigin(origin));
+	}
+	server.timeout(req, isOpenDesignStreamPath(pathname) ? 0 : OPEN_DESIGN_IDLE_TIMEOUT_S);
 	try {
 		const openDesign = await route();
 		const response = (await openDesign(req)) ?? new Response("Not found", { status: 404 });
 		return withOpenDesignCors(response, access.origin);
-	} catch {
+	} catch (error) {
 		// Never relay a caught error: its message is not ours to expose.
-		log("open design request failed");
+		log("open design request failed", openDesignLogContext(req, pathname, error));
 		return new Response("Open Design request failed", { status: 502 });
 	}
 }
@@ -233,11 +268,16 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 		},
 	});
 	const sockets = new Set<RelayWebSocket>();
-	// The Open Design client is built once, on the first request under its prefix; mount failures retry.
+	// The Open Design client is built once, on the first request under its prefix; a persistent settings failure
+	// gets a short cooldown instead of letting every local request drive a full settings reload.
 	let openDesign: Promise<OpenDesignRouter> | null = null;
+	let openDesignFailedAt = 0;
 	const routeOpenDesign = (): Promise<OpenDesignRouter> => {
+		if (openDesign === null && Date.now() - openDesignFailedAt < OPEN_DESIGN_MOUNT_RETRY_MS)
+			return Promise.reject(new Error("Open Design mount is cooling down"));
 		openDesign ??= mountOpenDesign(bridge, openDesignScopes).catch(error => {
 			openDesign = null;
+			openDesignFailedAt = Date.now();
 			throw error;
 		});
 		return openDesign;

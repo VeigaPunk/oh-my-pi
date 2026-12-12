@@ -5,6 +5,7 @@ export interface OpenDesignStatus {
 	reachable: boolean;
 	daemonUrl: string;
 	version?: string;
+	auth?: boolean;
 }
 
 export interface OpenDesignProject {
@@ -94,29 +95,35 @@ export interface OpenDesignRunInput {
 	designSystemId: string;
 	agentId: string;
 	prompt: string;
+	/** Stable across retries of the same logical start, so a lost response cannot create a second run. */
+	clientRequestId?: string;
 	/** Plugin the daemon resolves into an immutable snapshot for this run. */
 	pluginId?: string;
 }
 
 /** Narrow gateway used by the panel; production wraps the authenticated proxy browser client. */
 export interface OpenDesignGateway {
-	status(): Promise<OpenDesignStatus>;
-	projects(): Promise<readonly OpenDesignProject[]>;
-	designSystems(): Promise<readonly OpenDesignSystem[]>;
-	skills(): Promise<readonly OpenDesignSkill[]>;
-	agents(): Promise<readonly OpenDesignAgent[]>;
-	plugins(): Promise<readonly OpenDesignPlugin[]>;
-	clip(input: OpenDesignClipInput): Promise<void>;
-	startRun(input: OpenDesignRunInput): Promise<OpenDesignRun>;
-	run(runId: string): Promise<OpenDesignRun>;
-	cancelRun(runId: string): Promise<OpenDesignRun>;
-	runEvents(runId: string, signal: AbortSignal): AsyncIterable<OpenDesignRunEvent>;
-	preview(projectId: string): Promise<OpenDesignPreview>;
-	exportProject(projectId: string, format: OpenDesignExportFormat): Promise<OpenDesignDownload>;
+	status(signal?: AbortSignal): Promise<OpenDesignStatus>;
+	projects(signal?: AbortSignal): Promise<readonly OpenDesignProject[]>;
+	designSystems(signal?: AbortSignal): Promise<readonly OpenDesignSystem[]>;
+	skills(signal?: AbortSignal): Promise<readonly OpenDesignSkill[]>;
+	agents(signal?: AbortSignal): Promise<readonly OpenDesignAgent[]>;
+	plugins(signal?: AbortSignal): Promise<readonly OpenDesignPlugin[]>;
+	clip(input: OpenDesignClipInput, signal?: AbortSignal): Promise<void>;
+	startRun(input: OpenDesignRunInput, signal?: AbortSignal): Promise<OpenDesignRun>;
+	run(runId: string, signal?: AbortSignal): Promise<OpenDesignRun>;
+	cancelRun(runId: string, signal?: AbortSignal): Promise<OpenDesignRun>;
+	runEvents(runId: string, signal: AbortSignal, after?: string): AsyncIterable<OpenDesignRunEvent>;
+	preview(projectId: string, signal?: AbortSignal): Promise<OpenDesignPreview>;
+	exportProject(
+		projectId: string,
+		format: OpenDesignExportFormat,
+		signal?: AbortSignal,
+	): Promise<OpenDesignDownload>;
 	/** Check that `pluginId` can be applied; the daemon creates the run's snapshot when the run starts. */
-	applyPlugin(projectId: string, pluginId: string): Promise<void>;
-	duplicateProject(projectId: string): Promise<OpenDesignProject>;
-	deleteProject(projectId: string): Promise<void>;
+	applyPlugin(projectId: string, pluginId: string, signal?: AbortSignal): Promise<void>;
+	duplicateProject(projectId: string, signal?: AbortSignal): Promise<OpenDesignProject>;
+	deleteProject(projectId: string, signal?: AbortSignal): Promise<void>;
 }
 
 /** Called after every relay reconnect so short-lived pairing credentials are never persisted or reused. */

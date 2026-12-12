@@ -317,16 +317,17 @@ export function Composer(props: ComposerProps): ReactNode {
 			const id = ++nextId.current;
 			setAttachments(list => [...list, { id, status: "uploading" }]);
 			const tabId = captureTab.tabId;
+			const pickId = crypto.randomUUID();
 			// The picker runs in the page, which only hears Esc once it has focus; Esc in the panel cancels it too.
 			const cancelOnEscape = (event: globalThis.KeyboardEvent): void => {
 				if (event.key !== "Escape") return;
 				event.preventDefault();
 				event.stopPropagation();
-				void worker.request("cancelCapture", { tabId });
+				void worker.request("cancelCapture", { tabId, pickId });
 			};
 			if (mode !== "viewport") window.addEventListener("keydown", cancelOnEscape, true);
 			worker
-				.request("capture", { tabId, mode })
+				.request("capture", { tabId, mode, pickId })
 				.finally(() => window.removeEventListener("keydown", cancelOnEscape, true))
 				.then(async result => {
 					// Null: the user pressed Esc in the picker.
