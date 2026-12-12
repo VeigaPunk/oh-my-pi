@@ -390,6 +390,27 @@ describe("OpenDesignClient", () => {
 		expect(calls).toBe(2);
 	});
 
+	it("flags a timed-out non-idempotent write as an unknown outcome", async () => {
+		let calls = 0;
+		const client = new OpenDesignClient({
+			daemonUrl: "http://127.0.0.1:7456",
+			timeoutMs: 20,
+			fetch: (_input, init) => {
+				calls++;
+				return new Promise<Response>((_resolve, reject) => {
+					init?.signal?.addEventListener("abort", () => reject(new DOMException("timed out", "TimeoutError")), {
+						once: true,
+					});
+				});
+			},
+		});
+		const timedOut = clientError(await rejectionOf(client.request("createProject", { body: { name: "Demo" } })));
+		expect(timedOut.code).toBe("TIMEOUT");
+		expect(timedOut.outcomeUnknown).toBe(true);
+		// A write is never replayed automatically.
+		expect(calls).toBe(1);
+	});
+
 	it("retries a read once and never replays a write", async () => {
 		let reads = 0;
 		const flaky = new OpenDesignClient({

@@ -506,6 +506,20 @@ describe("createOpenDesignRouter", () => {
 		const client = new OpenDesignClient({ daemonUrl: daemon.url });
 		const router = createOpenDesignRouter({ client, authorizeWrite: () => true });
 
+		const declaredTooLarge = await mustRespond(
+			router(
+				proxyRequest(`${OPEN_DESIGN_PREFIX}/projects`, {
+					method: "POST",
+					headers: {
+						"content-type": "application/json",
+						"content-length": String(JSON_BODY_LIMIT + 1),
+					},
+					body: "{}",
+				}),
+			),
+		);
+		await proxyError(declaredTooLarge, 413, "BAD_REQUEST");
+
 		const oversizedStream = new ReadableStream<Uint8Array>({
 			start(controller) {
 				controller.enqueue(new Uint8Array(JSON_BODY_LIMIT + 1));
