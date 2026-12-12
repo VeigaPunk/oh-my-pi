@@ -19,6 +19,7 @@ import { logger, untilAborted } from "@oh-my-pi/pi-utils";
 import { parseHeifImageMimeType } from "@oh-my-pi/pi-utils/mime";
 import type { Browser } from "puppeteer-core";
 import { readImageHeaderDimensions, resizeImage } from "../utils/image-resize";
+import { decodeStillImageJpeg } from "../utils/video";
 import {
 	chromiumNeedsDownload,
 	closeLaunchedBrowser,
@@ -30,7 +31,7 @@ import {
 /** Largest `thumbnailDataUrl` the shared contract permits, prefix and base64 included. */
 const MAX_THUMBNAIL_DATA_URL_BYTES = 64 * 1024;
 /** Largest HTML/SVG document handed to the renderer; bigger previews are not worth a thumbnail. */
-const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
+export const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
 /** Largest raster input decoded; bounds `Bun.Image` and renderer memory. */
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 /** Wall-clock budget for one thumbnail, including browser launch and shutdown. */
@@ -48,7 +49,23 @@ const RASTER_MIME_TYPES: Readonly<Record<string, true>> = {
 	"image/jpeg": true,
 	"image/webp": true,
 	"image/gif": true,
+};
+/**
+ * HEIF-family stills. They are not raster inputs: `Bun.Image` cannot decode them here, and their own
+ * bytes are never emitted, because the collab card renders only the four types in
+ * {@link OUTPUT_MIME_TYPES}. They are transcoded to JPEG first.
+ */
+const HEIF_MIME_TYPES: Readonly<Record<string, true>> = {
 	"image/avif": true,
+	"image/heic": true,
+	"image/heif": true,
+};
+/** The only formats a thumbnail may leave this module in; the collab card rejects every other one. */
+const OUTPUT_MIME_TYPES: Readonly<Record<string, true>> = {
+	"image/png": true,
+	"image/jpeg": true,
+	"image/webp": true,
+	"image/gif": true,
 };
 const HTML_MIME_TYPES: Readonly<Record<string, true>> = {
 	"text/html": true,
@@ -186,6 +203,27 @@ async function renderDocument(html: string, signal: AbortSignal): Promise<Uint8A
 	}
 }
 
+/** The MIME type a `data:` URL declares, or an empty string when it is not one. */
+function dataUrlMimeType(url: string): string {
+	const match = /^data:([^;,]+);base64,/i.exec(url);
+	return (match?.[1] ?? "").toLowerCase();
+}
+
+/**
+ * AVIF/HEIC/HEIF still bytes as JPEG bytes, decoded by the system ffmpeg the agent already uses for
+ * stills. An absent or too-old ffmpeg throws, which the caller turns into "no thumbnail".
+ */
+async function transcodeHeif(bytes: Uint8Array, signal: AbortSignal): Promise<Uint8Array> {
+	const dir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-od-heif-"));
+	try {
+		const input = path.join(dir, "input.heif");
+		await Bun.write(input, bytes);
+		return await decodeStillImageJpeg(input, MAX_IMAGE_BYTES, signal);
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+	}
+}
+
 /** Fit raster bytes into a contract-sized data URL, scaling through the native image pipeline. */
 async function encodeThumbnail(bytes: Uint8Array, signal: AbortSignal): Promise<string | undefined> {
 	signal.throwIfAborted();
@@ -210,12 +248,37 @@ async function encodeThumbnail(bytes: Uint8Array, signal: AbortSignal): Promise<
 	return resizedMimeType ? dataUrlWithinBudget(resized.buffer, resizedMimeType) : undefined;
 }
 
+/** One thumbnail attempt for a decoded media type, without the caller's signal handling. */
+async function produceThumbnail(
+	content: string | Uint8Array,
+	mediaType: string,
+	signal: AbortSignal,
+): Promise<string | undefined> {
+	if (HTML_MIME_TYPES[mediaType] === true || mediaType === SVG_MIME_TYPE) {
+		if (typeof content !== "string") return undefined;
+		const pageHtml = mediaType === SVG_MIME_TYPE ? svgDocument(content) : withCsp(content);
+		if (Buffer.byteLength(pageHtml, "utf8") > MAX_DOCUMENT_BYTES) return undefined;
+		const shot = await renderDocument(pageHtml, signal);
+		return shot ? await encodeThumbnail(shot, signal) : undefined;
+	}
+	if (!(content instanceof Uint8Array) || content.length === 0 || content.length > MAX_IMAGE_BYTES) return undefined;
+	if (RASTER_MIME_TYPES[mediaType] === true) return await encodeThumbnail(content, signal);
+	if (HEIF_MIME_TYPES[mediaType] === true) {
+		// The decoded bytes win over the declared type: a PNG served as `image/avif` still thumbnails as
+		// the PNG it is, while real HEIF bytes are transcoded.
+		if (sniffRasterMimeType(content) !== undefined) return await encodeThumbnail(content, signal);
+		return await encodeThumbnail(await transcodeHeif(content, signal), signal);
+	}
+	return undefined;
+}
+
 /**
  * Build a bounded inline thumbnail for an Open Design preview.
  *
- * `content` is the preview body: HTML/SVG markup as a string, or raster image bytes. `mimeType`
- * selects the pipeline; unknown types, bytes for markup, and strings for raster yield no thumbnail.
- * The result is a raster `data:` URL of at most 64 KiB, or undefined when none can be produced.
+ * `content` is the preview body: HTML/SVG markup as a string, or image bytes. `mimeType` selects the
+ * pipeline; unknown types, bytes for markup, and strings for raster yield no thumbnail. The result is
+ * a `data:` URL of at most 64 KiB in one of {@link OUTPUT_MIME_TYPES} — AVIF/HEIF inputs are transcoded
+ * to JPEG first and never emitted as their own format — or undefined when none can be produced.
  * Aborting `signal` cancels the work and rejects with the abort reason.
  */
 export async function openDesignThumbnail(
@@ -228,20 +291,9 @@ export async function openDesignThumbnail(
 	const deadline = AbortSignal.timeout(THUMBNAIL_DEADLINE_MS);
 	const lifetime = signal ? AbortSignal.any([signal, deadline]) : deadline;
 	try {
-		if (HTML_MIME_TYPES[mediaType] === true || mediaType === SVG_MIME_TYPE) {
-			if (typeof content !== "string") return undefined;
-			const pageHtml = mediaType === SVG_MIME_TYPE ? svgDocument(content) : withCsp(content);
-			if (Buffer.byteLength(pageHtml, "utf8") > MAX_DOCUMENT_BYTES) return undefined;
-			const shot = await renderDocument(pageHtml, lifetime);
-			return shot ? await encodeThumbnail(shot, lifetime) : undefined;
-		}
-		if (RASTER_MIME_TYPES[mediaType] === true) {
-			if (!(content instanceof Uint8Array) || content.length === 0 || content.length > MAX_IMAGE_BYTES) {
-				return undefined;
-			}
-			return await encodeThumbnail(content, lifetime);
-		}
-		return undefined;
+		const url = await produceThumbnail(content, mediaType, lifetime);
+		// Last line of defence: a thumbnail the collab card cannot render is worse than none.
+		return url !== undefined && OUTPUT_MIME_TYPES[dataUrlMimeType(url)] === true ? url : undefined;
 	} catch (error) {
 		if (signal?.aborted) throw signal.reason ?? error;
 		logger.debug("Open Design thumbnail unavailable", { mimeType: mediaType });

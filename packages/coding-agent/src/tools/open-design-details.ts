@@ -42,7 +42,10 @@ import type {
 	RunStatus,
 	Skill,
 } from "@oh-my-pi/open-design";
-import { openDesignThumbnail } from "./open-design-thumbnail";
+import { MAX_DOCUMENT_BYTES, openDesignThumbnail } from "./open-design-thumbnail";
+
+/** Markup the thumbnail renderer reads as an SVG document rather than as raster bytes. */
+const SVG_MIME_TYPE = "image/svg+xml";
 
 /** Bound on inline HTML carried in `artifact.content`; the transcript renders offline. */
 const MAX_INLINE_HTML_BYTES = 64 * 1024;
@@ -195,7 +198,7 @@ export async function openDesignDetails(
 			return {
 				kind: "project",
 				project,
-				...(files ? { files: files.items } : {}),
+				...(files ? { files: files.items, fileCount: files.total } : {}),
 				...(previewFile ? { previewUrl: projectFilePreviewPath(project.id, previewFile) } : {}),
 				...(hint.thumbnailDataUrl ? { thumbnailDataUrl: hint.thumbnailDataUrl } : {}),
 				summary: projectSummary(project, files?.total),
@@ -226,6 +229,8 @@ export async function openDesignDetails(
 					kind: "project",
 					project,
 					files: files.items,
+					// `files` is capped at MAX_PROJECT_FILES; the real total is what the card must show.
+					fileCount: files.total,
 					...(previewUrl ? { previewUrl } : {}),
 					...(hint?.thumbnailDataUrl ? { thumbnailDataUrl: hint.thumbnailDataUrl } : {}),
 					summary: projectSummary(project, files.total),
@@ -830,9 +835,14 @@ export async function openDesignDetails(
 			const record = asRecord(result);
 			const routine = asRecord(record?.routine);
 			const run = asRecord(record?.run);
-			const runId = text(run?.id) ?? text(options.id) ?? "routine-run";
+			// `GET /api/runs/:id` knows chat runs only, so `waitRun` takes the agent run's id, not the
+			// routine-run record's.
+			const agentRunId = text(record?.agentRunId);
+			const runId = agentRunId ?? text(run?.id) ?? text(options.id) ?? "routine-run";
 			const name = text(routine?.name) ?? runId;
-			return fallbackArtifact(runId, `Routine run: ${name}`, `status ${text(run?.status) ?? "queued"}`);
+			const status = text(run?.status) ?? "queued";
+			const followUp = agentRunId === undefined ? "" : `; follow with waitRun ${agentRunId}`;
+			return fallbackArtifact(runId, `Routine run: ${name}`, `status ${status}${followUp}`);
 		}
 
 		case "clip": {
@@ -866,6 +876,8 @@ export async function openDesignDetails(
  */
 interface PreviewBody {
 	getReader(): PreviewReader;
+	/** Cancels the stream; the promise may settle only once the response's other branch is cancelled too. */
+	cancel(reason?: unknown): Promise<void>;
 }
 
 interface PreviewReader {
@@ -918,19 +930,37 @@ function previewFallbackArtifact(id: string, name: string, previewUrl: string): 
 
 /** Read a preview response clone; the consumer keeps the original stream. */
 async function readResponsePreview(response: PreviewResponse): Promise<PreviewSnapshot | undefined> {
+	let clone: PreviewResponse | undefined;
 	try {
-		const clone = response.clone();
+		clone = response.clone();
 		const mime = responseMime(clone);
 		if (mime === "text/html") {
-			const bytes = await readBoundedBytes(clone, MAX_INLINE_HTML_BYTES);
-			const content = clampInlineHtml(decodeText(bytes));
+			// The thumbnail renderer accepts a 2 MiB document while the inline `content` is capped at
+			// 64 KiB, so the body is read once at the larger bound and only the copy that travels in the
+			// details is clamped. Truncating first produced a blank thumbnail for any page whose body
+			// starts past the cap.
+			const bytes = await readBoundedBytes(clone, MAX_DOCUMENT_BYTES);
+			const document = decodeText(bytes);
+			const content = clampInlineHtml(document);
 			if (content.trim().length === 0) return { mime };
 			return {
 				mime: "text/html",
 				content,
-				thumbnailContent: content,
+				thumbnailContent: document,
 				thumbnailMime: "text/html",
 				summary: `HTML preview (${bytes.byteLength} bytes)`,
+			};
+		}
+		if (mime === SVG_MIME_TYPE) {
+			// SVG is markup: the thumbnail pipeline renders it, and it only takes a string.
+			const bytes = await readBoundedBytes(clone, MAX_DOCUMENT_BYTES);
+			const markup = decodeText(bytes);
+			if (markup.trim().length === 0) return { mime };
+			return {
+				mime,
+				thumbnailContent: markup,
+				thumbnailMime: SVG_MIME_TYPE,
+				summary: `SVG preview (${bytes.byteLength} bytes)`,
 			};
 		}
 		if (mime.startsWith("image/")) {
@@ -946,6 +976,11 @@ async function readResponsePreview(response: PreviewResponse): Promise<PreviewSn
 	} catch {
 		// A preview that cannot be read is optional: details omit it instead of failing.
 		return undefined;
+	} finally {
+		// A branch above that reads nothing (video, audio, any other type) leaves the clone as a second
+		// unconsumed stream. Cancel it, but never await it: a clone's cancel settles only once the original
+		// is cancelled too, and the original belongs to the caller.
+		clone?.body?.cancel().catch(() => {});
 	}
 }
 
@@ -954,11 +989,17 @@ async function previewHint(
 	response: Response,
 	signal: AbortSignal | undefined,
 ): Promise<OpenDesignToolDetailsBase | undefined> {
-	if (!response.ok) return undefined;
-	const preview = await readResponsePreview(response);
-	if (!preview) return undefined;
-	const thumbnailDataUrl = await previewThumbnail(preview, signal);
-	return thumbnailDataUrl ? { thumbnailDataUrl } : {};
+	try {
+		if (!response.ok) return undefined;
+		const preview = await readResponsePreview(response);
+		if (!preview) return undefined;
+		const thumbnailDataUrl = await previewThumbnail(preview, signal);
+		return thumbnailDataUrl ? { thumbnailDataUrl } : {};
+	} finally {
+		// This response was fetched for the details alone; its own stream is never consumed. The cancel
+		// is issued, not awaited: its clone may still be cancelling, and the two settle together.
+		response.body?.cancel().catch(() => {});
+	}
 }
 
 /** Render a thumbnail from real preview bytes; unknown or failing previews yield `undefined`. */
@@ -1044,10 +1085,15 @@ async function projectPreviewHint(
 	request.name = fileName;
 	const response = await optionalRequest(client, "filePreview", request);
 	if (!(response instanceof Response)) return {};
-	const snapshot = await readResponsePreview(response);
-	if (!snapshot) return {};
-	const thumbnailDataUrl = await previewThumbnail(snapshot, signal);
-	return thumbnailDataUrl ? { thumbnailDataUrl } : {};
+	try {
+		const snapshot = await readResponsePreview(response);
+		if (!snapshot) return {};
+		const thumbnailDataUrl = await previewThumbnail(snapshot, signal);
+		return thumbnailDataUrl ? { thumbnailDataUrl } : {};
+	} finally {
+		// The preview fetch exists only for this hint; leaving its stream open would keep the socket busy.
+		response.body?.cancel().catch(() => {});
+	}
 }
 
 /** Fetch a project's files for details, tolerating an unavailable daemon read. */
@@ -1339,16 +1385,34 @@ function runDetails(run: Run, raw: unknown, suffix?: string): OpenDesignRunDetai
 	const record = asRecord(raw);
 	const progress = number(record?.progress);
 	const events = runEventLines(record?.events);
+	const outcome = runOutcome(run);
 	const details: OpenDesignRunDetails = {
 		kind: "run",
 		run,
 		...(progress !== undefined && progress >= 0 && progress <= 1 ? { progress } : {}),
 		...(events ? { events } : {}),
 		summary: clampSummary(
-			`run ${run.id} ${run.status}${run.agentId ? `, agent ${run.agentId}` : ""}${suffix ? `; ${suffix}` : ""}`,
+			`run ${run.id} ${run.status}${run.agentId ? `, agent ${run.agentId}` : ""}${suffix ? `; ${suffix}` : ""}${outcome ? `; ${outcome}` : ""}`,
 		),
 	};
 	return details;
+}
+
+/**
+ * Why a run failed, or why its deliverable was rejected. Renderers and the model's text both read the
+ * summary, so a reason that lived only in the fallback text never reached either.
+ */
+function runOutcome(run: Run): string | undefined {
+	const parts: string[] = [];
+	const failure = [run.errorCode, run.error]
+		.filter((part): part is string => typeof part === "string" && part.length > 0)
+		.join(": ");
+	if (failure.length > 0) parts.push(failure);
+	if (typeof run.exitCode === "number" && run.exitCode !== 0) parts.push(`exit ${run.exitCode}`);
+	if (run.deliverableValid === false) {
+		parts.push(`deliverable invalid${run.deliverableValidation ? ` (${run.deliverableValidation})` : ""}`);
+	}
+	return parts.length > 0 ? parts.join("; ") : undefined;
 }
 
 function runEventLines(value: unknown): string[] | undefined {

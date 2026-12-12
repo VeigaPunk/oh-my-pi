@@ -60,7 +60,7 @@ deliverable; read the run's deliverable fields before claiming the project is fi
 
 ### Projects, files, and runs
 
-- `projects`: list projects. Optional `query` filters are passed through.
+- `projects`: list projects. The pinned daemon's list route reads no filter, so it takes no `query`.
 - `createProject`: requires `body.name`. `body.id` may be omitted — the client generates a UUID. Other
   fields include `skillId`, `designSystemId`, `pendingPrompt`, `metadata`, `customInstructions`, and
   `skipDiscoveryBrief`. Returns the project and any seeded conversation.
@@ -150,12 +150,15 @@ deliverable; read the run's deliverable fields before claiming the project is fi
 - `critique`: `id`; the proxy starts an OD critique run (a normal run with the critique panel enabled).
   Pass run fields such as `body.message`, then follow the returned run id with `waitRun`.
 - `conformance`: critique conformance history and ratchet decision.
--- `routines`: list saved automation routines. `runRoutine`: `id`; runs a routine (exec) and returns its
-  `agentRunId`; follow that id with `waitRun`.
+- `routines`: list saved automation routines. `runRoutine`: `id`; runs a routine (exec) and returns its
+  `agentRunId`; the result's id is that agent run id — follow it with `waitRun`.
 - `clip`: `body.url`, `body.title`, optional `body.html`, `body.selectionHtml`, `body.screenshotPng`
-  (base64 relay capture, no `data:` prefix), and `body.target` (`{ projectId?, newProjectName?,
-  asBrand? }`). Creates a project and/or extracts a brand. Use this only with relay-captured content,
-  never model-fabricated screenshots.
+  (base64 relay capture, no `data:` prefix), optional `body.clientRequestId` (idempotency key: becomes
+  the new project's id, so a retried clip does not create a second project), and `body.target` (`{
+  projectId?, newProjectName?, asBrand? }`). Creates a project and/or extracts a brand. Use this only
+  with relay-captured content, never model-fabricated screenshots. `target.asBrand` makes the daemon
+  fetch the clipped URL, so it is an exec-tier call, and it accepts only `html`: the picked selection and
+  the screenshot are project-clip fields.
 
 ## Result handling
 

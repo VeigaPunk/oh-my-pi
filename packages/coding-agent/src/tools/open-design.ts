@@ -12,6 +12,7 @@ import {
 	type OpenDesignExportDetails,
 	type OpenDesignRequest,
 	type OpenDesignToolDetails,
+	type Run,
 	readPluginInstall,
 } from "@oh-my-pi/open-design";
 import {
@@ -145,6 +146,15 @@ function clampWaitTimeout(value: number | undefined): number {
 
 function formatTimeout(timeoutMs: number): string {
 	return timeoutMs < 1_000 ? `${timeoutMs}ms` : `${Math.round(timeoutMs / 1_000)}s`;
+}
+
+/** The `waitRun` deadline answer: the last status seen plus how to continue. */
+function stillRunning(id: string, status: string, timeoutMs: number): OpenDesignError {
+	return new OpenDesignError(
+		"TIMEOUT",
+		`run ${id} is still ${status} after ${formatTimeout(timeoutMs)}; call waitRun again with a larger timeoutMs`,
+		0,
+	);
 }
 
 function validateParams(params: OpenDesignParams): void {
@@ -385,15 +395,27 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 	 * cross into exec because they cause external or executable work.
 	 */
 	readonly approval = (args: unknown): ToolApprovalDecision => {
-		const requested = paramsOf(args).action;
+		const params = paramsOf(args);
+		const requested = params.action;
 		if (typeof requested !== "string") return "exec";
 		if (requested === "waitRun" || requested === "wait_media_task") return "read";
 		const action = routeAction(requested);
 		const reason = EXEC_ACTION_REASONS[action];
 		if (reason) return { tier: "exec", reason };
 		// A local design-system import reads a host directory, like `importFolder`.
-		if (action === "importDesignSystem" && paramsOf(args).body?.source === "local") {
+		if (action === "importDesignSystem" && params.body?.source === "local") {
 			return { tier: "exec", reason: "reads a host directory into the daemon" };
+		}
+		// A brand clip posts to `/api/brands`, which makes the daemon fetch the clipped URL itself: the
+		// same effect that makes `extractBrand` an exec action, whatever the proxy route's method is.
+		const target = isRecord(params.body?.target) ? params.body.target : undefined;
+		if (action === "clip" && target?.asBrand === true) {
+			return { tier: "exec", reason: "makes the daemon fetch the clipped URL to extract a brand" };
+		}
+		// `ensureDir` asks the daemon to materialise the project's directory on disk, so it is not a read.
+		const ensureDir = params.query?.ensureDir;
+		if (action === "project" && (ensureDir === "1" || ensureDir === "true")) {
+			return { tier: "write", reason: "creates the project directory on the daemon" };
 		}
 		const route = OPEN_DESIGN_ROUTES[action];
 		if (!route) return "exec";
@@ -530,8 +552,16 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 	): Promise<AgentToolResult<OpenDesignToolDetails>> {
 		const options = requestOptions(params, signal);
 		const result = await this.#client.request(action, options);
-		const details = await openDesignDetails(this.#client, action, options, result);
-		return this.#result(details);
+		try {
+			const details = await openDesignDetails(this.#client, action, options, result);
+			return this.#result(details);
+		} finally {
+			// A raw preview, export or stream response is read through a clone only; its own body is never
+			// consumed here, so cancel it instead of leaving the connection busy until the socket times out.
+			// The cancel is issued, not awaited: the clone's cancel settles only together with this one, and
+			// waiting on either alone would keep the call open.
+			if (result instanceof Response) result.body?.cancel().catch(() => {});
+		}
 	}
 
 	async #waitForRun(
@@ -541,25 +571,35 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 		const id = requireId(params);
 		const timeoutMs = clampWaitTimeout(params.timeoutMs);
 		const deadline = Date.now() + timeoutMs;
-		const options: OpenDesignRequest = { id };
-		if (signal) options.signal = signal;
+		let status = "running";
 
 		while (true) {
 			throwIfAborted(signal);
-			const run = await this.#client.request("run", options);
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) throw stillRunning(id, status, timeoutMs);
+			// Each poll is bounded by what is left of the caller's deadline. Without this the client's own
+			// 30 s budget applies per poll, so a `timeoutMs` of one second could block for thirty and report
+			// a transport timeout instead of the guidance below.
+			const poll = AbortSignal.timeout(remaining);
+			const pollOptions: OpenDesignRequest = { id, signal: signal ? AbortSignal.any([signal, poll]) : poll };
+			let run: Run;
+			try {
+				run = await this.#client.request("run", pollOptions);
+			} catch (error) {
+				// Only the poll's own deadline ends the wait here; a caller abort stays an abort.
+				if (poll.aborted && !signal?.aborted) throw stillRunning(id, status, timeoutMs);
+				throw error;
+			}
+			status = run.status;
 			if (TERMINAL_RUN_STATUSES[run.status] === true) {
+				const options: OpenDesignRequest = { id };
+				if (signal) options.signal = signal;
 				const details = await openDesignDetails(this.#client, "run", options, run);
 				return this.#result(details);
 			}
-			const remaining = deadline - Date.now();
-			if (remaining <= 0) {
-				throw new OpenDesignError(
-					"TIMEOUT",
-					`run ${id} is still ${run.status} after ${formatTimeout(timeoutMs)}; call waitRun again with a larger timeoutMs`,
-					0,
-				);
-			}
-			await Bun.sleep(Math.min(WAIT_POLL_MS, remaining));
+			const left = deadline - Date.now();
+			if (left <= 0) throw stillRunning(id, run.status, timeoutMs);
+			await Bun.sleep(Math.min(WAIT_POLL_MS, left));
 		}
 	}
 

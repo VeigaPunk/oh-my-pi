@@ -101,8 +101,10 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   server-side and expose only the fixed route table under `/api/open-design`. Browser code receives neither
   the daemon URL nor `OD_API_TOKEN`.
 - **No open proxy.** Only routes in `OPEN_DESIGN_ROUTES` are forwarded, and only with the query keys the
-  pinned daemon reads for that route (`projectId` and `variant` for live artifacts, `view`/`owner`/
-  `visibility` for the project list, and so on). Unknown paths inside the prefix are `404`; paths outside it
+  pinned daemon reads for that route (`projectId`, `conversationId` and `status` for the run list,
+  `projectId` and `variant` for live artifacts, and so on). A filter the daemon does not read — `view`,
+  `owner` or `visibility` on the project list — is refused with `BAD_REQUEST` rather than forwarded and
+  silently ignored. Unknown paths inside the prefix are `404`; paths outside it
   are untouched. Redirects and foreign headers (cookies, authorization, origin, range) are not passed
   through, hop-by-hop and cookie headers are stripped from responses, and daemon errors are reduced to
   `{ error: { code, message } }` with token-shaped text redacted and absolute filesystem paths replaced.
@@ -158,8 +160,10 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   path traversal. The stats mount still requires a loopback peer for these URLs. A leaked scope URL is a
   short-lived read of one local project: treat it like a signed link.
 - **Thumbnails are isolated.** When a result carries `thumbnailDataUrl`, it is a raster data URL of at most
-  64 KiB. HTML/SVG thumbnails are captured in a throwaway headless Chromium with JavaScript disabled,
-  network requests blocked, and a temporary profile. A missing browser, timeout, or failure simply omits
+  64 KiB in one of `image/png`, `image/jpeg`, `image/webp` or `image/gif` — the formats the collab card
+  renders. HTML/SVG thumbnails are captured in a throwaway headless Chromium with JavaScript disabled,
+  network requests blocked, and a temporary profile; an AVIF/HEIC preview is transcoded to JPEG first and
+  is never emitted as its own format. A missing browser, missing `ffmpeg`, timeout, or failure simply omits
   the thumbnail; it never fails the Open Design call and never downloads a browser.
 - **Upload limits.** JSON request bodies are capped at 16 MiB and Claude Design ZIP uploads at 100 MiB.
   Clip page/selection HTML is capped at 16 MiB and screenshots at 10 MiB (PNG signature checked).
@@ -454,7 +458,7 @@ data. Imports happen inside the daemon's filesystem, not inside omp.
 | `conformance`           | `conformance`         | None.                                                                                                                       |
 | `routines`              | `routines`            | None.                                                                                                                       |
 | `run-routine`           | `runRoutine`          | `id` routine (exec).                                                                                                        |
-| `clip`                  | `clip`                | `body: { url, title, html?, selectionHtml?, screenshotPng?, target: { projectId?, newProjectName?, asBrand? } }` (write).   |
+| `clip`                  | `clip`                | `body: { url, title, html?, selectionHtml?, screenshotPng?, clientRequestId?, target: { projectId?, newProjectName?, asBrand? } }` (write; `target.asBrand` is exec). |
 
 `critique` on the pinned daemon is an **ordinary agent run**, because there is no separate critique-start
 HTTP route. The proxy starts a run and returns its creation result (`runId`, `conversationId`, …). Whether
@@ -469,9 +473,13 @@ conformance history when available.
 - `target.projectId` appends to an existing project without overwriting files.
 - `target.newProjectName` (or an absent project target) creates a new project; the capture becomes
   `index.html`.
+- `clientRequestId` is an optional idempotency key for a clip that creates a project: it is used verbatim
+  as the new project's id, and a retry that meets the daemon's "project id already exists" answer adopts
+  that project and adds the next free `clip[-n].html` instead of failing or creating a second project.
 - `target.asBrand: true` runs the brand pipeline and cannot be combined with `target.projectId`. A URL-only
   brand clip returns `{}` while extraction continues in the background; supplying `html` finishes it from
-  the rendered page.
+  the rendered page. `target.newProjectName` is the brand's `description`; the daemon's brand routes take
+  no selection or screenshot, so `selectionHtml` and `screenshotPng` are project-clip fields only.
 - `screenshotPng` is base64 PNG **without** a `data:` prefix; the proxy validates the PNG signature.
 - Without `html`, the clip stores a small reference page (title/URL/selection) instead of page markup.
 

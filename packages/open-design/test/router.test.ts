@@ -485,7 +485,11 @@ describe("createOpenDesignRouter", () => {
 		expect(search.get("status")).toBe("running");
 
 		// The list route never reads `after`; it belongs to the event stream alone.
-		await proxyError(await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/runs?after=5`))), 400, "BAD_REQUEST");
+		await proxyError(
+			await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/runs?after=5`))),
+			400,
+			"BAD_REQUEST",
+		);
 
 		const events = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/runs/r1/events?after=5`)));
 		expect(events.status).toBe(200);

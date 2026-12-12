@@ -12,6 +12,7 @@ import { type } from "@oh-my-pi/omptype";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { OpenDesignTool } from "@oh-my-pi/pi-coding-agent/tools/open-design";
 import { openDesignThumbnail } from "@oh-my-pi/pi-coding-agent/tools/open-design-thumbnail";
+import { decodePixels } from "@oh-my-pi/pi-coding-agent/utils/image-resize";
 import { encodeRawPng } from "@oh-my-pi/pi-coding-agent/utils/png-encode";
 import { openDesignPresenter } from "../../src/ui/tools/open-design";
 import { resultText, toolSession } from "../helpers/Ucodingagen5";
@@ -95,7 +96,7 @@ const DESIGN_SYSTEM_DETAIL = {
 	body: "# Agentic\n\nEditorial, high-contrast, restrained.",
 };
 
-function runRecord(status: "queued" | "running" | "succeeded" | "canceled", updatedAt = 2) {
+function runRecord(status: "queued" | "running" | "succeeded" | "canceled" | "failed", updatedAt = 2) {
 	return {
 		id: "r1",
 		projectId: "p1",
@@ -172,6 +173,22 @@ function approvalTier(tool: OpenDesignTool, args: Record<string, unknown>): stri
 	if (typeof approval !== "function") throw new Error("open_design must choose its approval tier per call");
 	const decision = approval(args);
 	return typeof decision === "string" ? decision : decision.tier;
+}
+
+/** Share of a thumbnail's pixels that are the pure green only the document's late body paints. */
+async function greenShare(dataUrl: string | undefined): Promise<number> {
+	if (dataUrl === undefined) return 0;
+	const bytes = new Uint8Array(Buffer.from(dataUrl.slice(dataUrl.indexOf(",") + 1), "base64"));
+	const decoded = await decodePixels(bytes, 200);
+	if (!decoded) return 0;
+	let green = 0;
+	for (let offset = 0; offset < decoded.pixels.length; offset += 4) {
+		const red = decoded.pixels[offset] ?? 0;
+		const greenChannel = decoded.pixels[offset + 1] ?? 0;
+		const blue = decoded.pixels[offset + 2] ?? 0;
+		if (greenChannel > 120 && red < 90 && blue < 90) green += 1;
+	}
+	return green / (decoded.pixels.length / 4);
 }
 
 let scratch: string;
@@ -253,6 +270,23 @@ describe("open_design activation", () => {
 			"write",
 		);
 		expect(approvalTier(tool, { action: "waitRun", id: "r1" })).toBe("read");
+	});
+
+	it("tiers a brand clip as exec and a directory-creating project read as write", () => {
+		const tool = enabledTool("http://127.0.0.1:9", scratch);
+		// A brand clip posts to `/api/brands`, which makes the daemon fetch the clipped URL: the same
+		// effect that makes `extractBrand` exec, whatever the proxy route's method is.
+		expect(
+			approvalTier(tool, { action: "clip", body: { url: "https://example.com", target: { asBrand: true } } }),
+		).toBe("exec");
+		expect(
+			approvalTier(tool, { action: "clip", body: { url: "https://example.com", target: { asBrand: false } } }),
+		).toBe("write");
+		expect(approvalTier(tool, { action: "clip", body: { url: "https://example.com" } })).toBe("write");
+		// `ensureDir` materialises the project directory on the daemon, so it is not a read.
+		expect(approvalTier(tool, { action: "project", id: "p1", query: { ensureDir: "1" } })).toBe("write");
+		expect(approvalTier(tool, { action: "project", id: "p1", query: { ensureDir: "true" } })).toBe("write");
+		expect(approvalTier(tool, { action: "project", id: "p1" })).toBe("read");
 	});
 });
 
@@ -447,6 +481,205 @@ describe("open_design against a fake daemon", () => {
 		}
 	});
 
+	it("bounds an in-flight waitRun poll by the caller's deadline", async () => {
+		// A poll that never answers: only the waitRun deadline can end it, and the client would otherwise
+		// wait its own 30 s per poll. The handler resolves on the request's abort signal, so the stall
+		// ends exactly when the tool gives up instead of after a guessed delay.
+		const daemon = startFakeDaemon(request => {
+			if (new URL(request.url).pathname !== "/api/runs/r1") {
+				return Response.json({ error: { code: "NOT_FOUND", message: "no route" } }, { status: 404 });
+			}
+			const { promise, resolve } = Promise.withResolvers<Response>();
+			request.signal.addEventListener("abort", () => resolve(Response.json(runRecord("running"))), { once: true });
+			return promise;
+		});
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const startedAt = Bun.nanoseconds();
+			const result = await tool.execute("waitRun", { action: "waitRun", id: "r1", timeoutMs: 1_000 });
+			const elapsedMs = (Bun.nanoseconds() - startedAt) / 1_000_000;
+			// The deadline is real here: an integration test of the platform clock, so the bound is the
+			// only wall-clock assertion. Without the per-poll bound this waits the client's 30 s.
+			expect(elapsedMs).toBeLessThan(5_000);
+			expect(result.isError).toBe(true);
+			const details = result.details;
+			expect(details?.kind).toBe("error");
+			if (details?.kind !== "error") throw new Error("expected error details");
+			expect(details.code).toBe("TIMEOUT");
+			// The guidance the model needs, not the client's transport text.
+			expect(resultText(result)).toContain("is still running after 1s");
+			expect(resultText(result)).toContain("call waitRun again with a larger timeoutMs");
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("reports a failed run's reason and an invalid deliverable in the summary", async () => {
+		const daemon = startFakeDaemon(request => {
+			const url = new URL(request.url);
+			if (url.pathname === "/api/runs/failed") {
+				return Response.json({
+					...runRecord("failed"),
+					error: "agent exited 1",
+					errorCode: "AGENT_EXITED",
+					exitCode: 1,
+				});
+			}
+			if (url.pathname === "/api/runs/invalid") {
+				return Response.json({
+					...runRecord("succeeded"),
+					deliverableValid: false,
+					deliverableValidation: "entry_not_touched",
+				});
+			}
+			if (url.pathname === "/api/runs/clean") return Response.json(runRecord("succeeded"));
+			return Response.json({ error: { code: "NOT_FOUND", message: "no route" } }, { status: 404 });
+		});
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+
+			const failed = await tool.execute("failed", { action: "run", id: "failed" });
+			expect(failed.isError).toBeUndefined();
+			expect(resultText(failed)).toContain("AGENT_EXITED");
+			expect(resultText(failed)).toContain("agent exited 1");
+			expect(resultText(failed)).toContain("exit 1");
+
+			const invalid = await tool.execute("invalid", { action: "run", id: "invalid" });
+			expect(resultText(invalid)).toContain("deliverable invalid (entry_not_touched)");
+
+			const clean = await tool.execute("clean", { action: "run", id: "clean" });
+			expect(resultText(clean)).toBe("run r1 succeeded");
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("returns the agent run id a routine starts and the real file total of a project", async () => {
+		const files = Array.from({ length: 60 }, (_, index) => ({
+			name: `page-${index}.html`,
+			path: `page-${index}.html`,
+			kind: "html",
+			size: index,
+			type: "file",
+		}));
+		const daemon = startFakeDaemon(request => {
+			const url = new URL(request.url);
+			switch (`${request.method} ${url.pathname}`) {
+				case "POST /api/routines/routine-1/run":
+					return Response.json({
+						routine: { id: "routine-1", name: "Nightly" },
+						run: { id: "routine-run-1", status: "queued" },
+						projectId: "p1",
+						conversationId: "c1",
+						agentRunId: "agent-run-9",
+					});
+				case "GET /api/projects/p1":
+					return Response.json({ project: PROJECT });
+				case "GET /api/projects/p1/files":
+					return Response.json({ files });
+				default:
+					return Response.json({ error: { code: "NOT_FOUND", message: "no route" } }, { status: 404 });
+			}
+		});
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+
+			const routine = await tool.execute("routine", { action: "runRoutine", id: "routine-1" });
+			const routineDetails = routine.details;
+			expect(routineDetails?.kind).toBe("artifact");
+			if (routineDetails?.kind !== "artifact") throw new Error("expected artifact details");
+			// `waitRun` only knows chat runs: the id the details carry is the agent run's.
+			expect(routineDetails.id).toBe("agent-run-9");
+			expect(resultText(routine)).toContain("follow with waitRun agent-run-9");
+
+			const project = await tool.execute("project", { action: "project", id: "p1" });
+			const projectDetails = project.details;
+			expect(projectDetails?.kind).toBe("project");
+			if (projectDetails?.kind !== "project") throw new Error("expected project details");
+			expect(projectDetails.files).toHaveLength(50);
+			expect(projectDetails.fileCount).toBe(60);
+			expect(resultText(project)).toContain("60 files");
+
+			const listing = await tool.execute("files", { action: "files", id: "p1" });
+			const listingDetails = listing.details;
+			if (listingDetails?.kind !== "project") throw new Error("expected project details");
+			expect(listingDetails.fileCount).toBe(60);
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("thumbnails a preview document past the inline cap and an SVG preview", async () => {
+		// The green block sits past the 64 KiB inline budget, so a thumbnail rendered from a truncated
+		// document is blank white while one rendered from the whole document shows the block.
+		const lateBody = `<!doctype html><html><head><title>late</title></head><body>${" ".repeat(70 * 1024)}<div style="height:300px;background:#0a0"></div></body></html>`;
+		// Sized to the thumbnail viewport so the rendered share is unambiguous.
+		const svg =
+			'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="750"><rect width="1200" height="750" fill="#0a0"/></svg>';
+		const daemon = startFakeDaemon(request => {
+			const url = new URL(request.url);
+			if (url.pathname === "/api/projects/p1/raw/index.html") {
+				return new Response(lateBody, { headers: { "content-type": "text/html; charset=utf-8" } });
+			}
+			if (url.pathname === "/api/projects/p1/raw/hero.svg") {
+				return new Response(svg, { headers: { "content-type": "image/svg+xml" } });
+			}
+			return Response.json({ error: { code: "NOT_FOUND", message: "no route" } }, { status: 404 });
+		});
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+
+			const html = await tool.execute("html", { action: "filePreview", id: "p1", name: "index.html" });
+			const htmlDetails = html.details;
+			if (htmlDetails?.kind !== "artifact") throw new Error("expected artifact details");
+			// The inline copy stays inside the 64 KiB details budget…
+			expect(Buffer.byteLength(htmlDetails.content ?? "", "utf8")).toBeLessThanOrEqual(64 * 1024);
+			expect(htmlDetails.content).not.toContain("#0a0");
+			// …while the thumbnail is rendered from the whole document.
+			expect(htmlDetails.thumbnailDataUrl?.startsWith("data:image/jpeg;base64,")).toBe(true);
+			expect(await greenShare(htmlDetails.thumbnailDataUrl)).toBeGreaterThan(0.1);
+
+			// SVG previews are markup: their bytes are decoded to text and rendered, instead of yielding
+			// no thumbnail at all.
+			const vector = await tool.execute("svg", { action: "filePreview", id: "p1", name: "hero.svg" });
+			const svgDetails = vector.details;
+			if (svgDetails?.kind !== "artifact") throw new Error("expected artifact details");
+			expect(svgDetails.thumbnailDataUrl?.startsWith("data:image/jpeg;base64,")).toBe(true);
+			expect(await greenShare(svgDetails.thumbnailDataUrl)).toBeGreaterThan(0.1);
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("releases the preview response body the details never consumed", async () => {
+		// A video preview is never read for details, so both its clone and the original must be
+		// cancelled; otherwise the daemon keeps streaming until the socket gives up.
+		const { promise: released, resolve: markReleased } = Promise.withResolvers<void>();
+		const daemon = startFakeDaemon(request => {
+			if (new URL(request.url).pathname !== "/api/projects/p1/raw/clip.mp4") {
+				return Response.json({ error: { code: "NOT_FOUND", message: "no route" } }, { status: 404 });
+			}
+			const stream = new ReadableStream<Uint8Array>({
+				pull(controller) {
+					controller.enqueue(new Uint8Array(1024));
+				},
+				cancel() {
+					markReleased();
+				},
+			});
+			return new Response(stream, { headers: { "content-type": "video/mp4" } });
+		});
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const result = await tool.execute("preview", { action: "filePreview", id: "p1", name: "clip.mp4" });
+			expect(result.details?.kind).toBe("artifact");
+			// Never settles without the cancels, so a regression fails as a test timeout rather than a pass.
+			await released;
+		} finally {
+			await daemon.close();
+		}
+	});
+
 	it("maps daemon denial to error details without leaking credentials or internals", async () => {
 		const daemon = startFakeDaemon(() =>
 			Response.json({ error: { code: "FORBIDDEN", message: "denied by fake policy" } }, { status: 403 }),
@@ -605,6 +838,31 @@ describe("openDesignThumbnail", () => {
 
 	it("omits preview types it cannot thumbnail instead of throwing", async () => {
 		expect(await openDesignThumbnail("plain text preview", "text/plain")).toBeUndefined();
+	});
+
+	it("never emits a thumbnail in a format the collab card rejects", async () => {
+		// A real 16×8 AVIF still. The card renders png/jpeg/webp/gif only, so the producer must
+		// transcode it or produce nothing — never a `data:image/avif` URL.
+		const avif = new Uint8Array(
+			Buffer.from(
+				"AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUEAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAAAyAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAAACAAAAAgAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EgAAAAAAATY29scm5jbHgAAgACAACAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAAA6bWRhdAoHOAA20BDQAjInF4AAAEjm4ADxs1i+XWoJvgn/K0JYHWi4OvN1lPbtS77RwMUfqj8Q",
+				"base64",
+			),
+		);
+		for (const mimeType of ["image/avif", "image/heic", "image/heif"]) {
+			const url = await openDesignThumbnail(avif, mimeType);
+			// `ffmpeg` transcodes it to JPEG; a machine without one yields nothing. Both are acceptable;
+			// a format outside the card's set is not.
+			if (url !== undefined) expect(url.startsWith("data:image/jpeg;base64,")).toBe(true);
+		}
+
+		// A mislabeled raster is still thumbnailed from its own bytes.
+		const png = noisyPng(2, 2);
+		expect(await openDesignThumbnail(png, "image/avif")).toBe(
+			`data:image/png;base64,${Buffer.from(png).toString("base64")}`,
+		);
+		// Bytes for a markup type are still refused.
+		expect(await openDesignThumbnail(png, "image/svg+xml")).toBeUndefined();
 	});
 
 	it("respects cancellation", async () => {
