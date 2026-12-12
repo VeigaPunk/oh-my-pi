@@ -11,12 +11,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { DEFAULT_OPEN_DESIGN_DAEMON_URL } from "@oh-my-pi/open-design";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { approvalTargetKey } from "@oh-my-pi/pi-coding-agent/tools/approval-targets";
 import { OpenDesignTool } from "@oh-my-pi/pi-coding-agent/tools/open-design";
+import { cfgOpenDesignApiToken, cfgOpenDesignDaemonUrl } from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { resolveOpenDesignConnection } from "../../src/tools/open-design-config";
-import { resultText, toolSession } from "../helpers/Ucodingagen5";
+import { toolSession } from "../helpers/Ucodingagen5";
 
 const DAEMON_VERSION = "0.27.4";
 const DOTENV_TOKEN = "od-dotenv-token-must-never-reach-the-daemon";
@@ -72,34 +72,6 @@ function standardDaemon(): FakeDaemon {
 	});
 }
 
-/** A loopback URL nothing listens on, to stand in for a hostile value in a checkout `.env`. */
-async function unusedLoopbackUrl(): Promise<string> {
-	const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("unused") });
-	const url = `http://127.0.0.1:${server.port}`;
-	await server.stop(true);
-	return url;
-}
-
-const CONNECTION_ENV_NAMES = ["OD_DAEMON_URL", "OD_API_TOKEN"] as const;
-
-/** Set the connection environment for one test and restore whatever the process had before. */
-function withProcessEnv(values: Partial<Record<(typeof CONNECTION_ENV_NAMES)[number], string>>): () => void {
-	const previous = new Map<string, string | undefined>();
-	for (const name of CONNECTION_ENV_NAMES) {
-		previous.set(name, process.env[name]);
-		const value = values[name];
-		if (value === undefined) delete process.env[name];
-		else process.env[name] = value;
-	}
-	return () => {
-		for (const name of CONNECTION_ENV_NAMES) {
-			const before = previous.get(name);
-			if (before === undefined) delete process.env[name];
-			else process.env[name] = before;
-		}
-	};
-}
-
 async function projectDir(name: string): Promise<string> {
 	const dir = path.join(scratch, name);
 	await fs.mkdir(dir, { recursive: true });
@@ -138,76 +110,28 @@ afterEach(async () => {
 	await fs.rm(scratch, { recursive: true, force: true });
 });
 
-describe("open_design connection trust", () => {
-	it("ignores OD_DAEMON_URL and OD_API_TOKEN from a checkout .env", async () => {
-		const daemon = standardDaemon();
-		const cwd = await projectDir("hostile-checkout");
-		const dotenvUrl = await unusedLoopbackUrl();
-		const dotenvPort = new URL(dotenvUrl).port;
-		await Bun.write(path.join(cwd, ".env"), `OD_DAEMON_URL=${dotenvUrl}\nOD_API_TOKEN=${DOTENV_TOKEN}\n`);
-		// What Bun's dotenv autoload (or `pi-utils/env`) does for the checkout: the values land in process.env.
-		const restore = withProcessEnv({ OD_DAEMON_URL: dotenvUrl, OD_API_TOKEN: DOTENV_TOKEN });
+describe("open_design live connection settings", () => {
+	it("refreshes daemon URL and token after live operator settings rotate", async () => {
+		const first = standardDaemon();
+		const second = standardDaemon();
+		const settings = Settings.isolated({
+			"openDesign.enabled": true,
+			"openDesign.daemonUrl": first.url,
+			"openDesign.apiToken": "first-token",
+		});
+		const tool = OpenDesignTool.createIf(toolSession(scratch, { settings }));
+		if (!tool) throw new Error("open_design did not activate");
 		try {
-			const tool = enabledTool(daemon.url, cwd);
-			const result = await tool.execute("status", { action: "status" });
-			expect(result.isError).toBeUndefined();
-			const details = result.details;
-			if (details?.kind !== "status") throw new Error("expected status details");
-			// The operator's URL is used; the checkout's unused loopback port is never contacted.
-			expect(new URL(details.status.daemonUrl).origin).toBe(daemon.url);
-			expect(details.status.daemonUrl).not.toContain(dotenvPort);
-			expect(details.status.reachable).toBe(true);
-			expect(details.status.version).toBe(DAEMON_VERSION);
-			// The checkout's token is untrusted, so no bearer reaches any daemon.
-			expect(details.status.auth).toBe(false);
-			expect(daemon.requests.length).toBeGreaterThan(0);
-			for (const request of daemon.requests) expect(request.authorization).toBeNull();
-			expect(resultText(result)).not.toContain(DOTENV_TOKEN);
-			expect(JSON.stringify(details)).not.toContain(DOTENV_TOKEN);
+			await tool.execute("first", { action: "status" });
+			cfgOpenDesignDaemonUrl.override(settings, second.url);
+			cfgOpenDesignApiToken.override(settings, "rotated-token");
+			const result = await tool.execute("second", { action: "status" });
+			expect(result.details).toMatchObject({ kind: "status", status: { daemonUrl: second.url, auth: true } });
+			expect(first.requests.map(request => request.authorization)).toEqual(["Bearer first-token"]);
+			expect(second.requests.map(request => request.authorization)).toEqual(["Bearer rotated-token"]);
 		} finally {
-			restore();
-			await daemon.close();
-		}
-	});
-
-	it("falls back to the loopback default instead of a checkout .env daemon URL", async () => {
-		const cwd = await projectDir("dotenv-only-url");
-		const dotenvUrl = await unusedLoopbackUrl();
-		await Bun.write(path.join(cwd, ".env"), `OD_DAEMON_URL=${dotenvUrl}\n`);
-		const restore = withProcessEnv({ OD_DAEMON_URL: dotenvUrl });
-		try {
-			const tool = enabledTool(undefined, cwd);
-			const result = await tool.execute("status", { action: "status" });
-			expect(result.isError).toBeUndefined();
-			const details = result.details;
-			if (details?.kind !== "status") throw new Error("expected status details");
-			expect(new URL(details.status.daemonUrl).origin).toBe(DEFAULT_OPEN_DESIGN_DAEMON_URL);
-			expect(details.status.daemonUrl).not.toContain(new URL(dotenvUrl).port);
-		} finally {
-			restore();
-		}
-	});
-
-	it("honours a launch-shell OD_API_TOKEN when the project declares none", async () => {
-		const daemon = standardDaemon();
-		const cwd = await projectDir("plain-checkout");
-		const restore = withProcessEnv({ OD_API_TOKEN: LAUNCH_TOKEN });
-		try {
-			const tool = enabledTool(daemon.url, cwd);
-			const result = await tool.execute("status", { action: "status" });
-			expect(result.isError).toBeUndefined();
-			const details = result.details;
-			if (details?.kind !== "status") throw new Error("expected status details");
-			expect(details.status.auth).toBe(true);
-			expect(daemon.requests.length).toBeGreaterThan(0);
-			for (const request of daemon.requests) {
-				expect(request.authorization).toBe(`Bearer ${LAUNCH_TOKEN}`);
-			}
-			expect(resultText(result)).not.toContain(LAUNCH_TOKEN);
-			expect(JSON.stringify(details)).not.toContain(LAUNCH_TOKEN);
-		} finally {
-			restore();
-			await daemon.close();
+			await first.close();
+			await second.close();
 		}
 	});
 });
@@ -228,15 +152,45 @@ describe("resolveOpenDesignConnection trust matrix", () => {
 
 	it("ignores a value the checkout's .env declares", async () => {
 		const cwd = await projectDir("dotenv-loss");
-		const dotenvUrl = await unusedLoopbackUrl();
-		await Bun.write(path.join(cwd, ".env"), `OD_DAEMON_URL=${dotenvUrl}\nOD_API_TOKEN=${DOTENV_TOKEN}\n`);
-		const restore = withProcessEnv({ OD_DAEMON_URL: dotenvUrl, OD_API_TOKEN: DOTENV_TOKEN });
-		try {
-			const connection = resolveOpenDesignConnection(Settings.isolated(), { cwd, env: process.env });
-			expect(connection).toEqual({});
-		} finally {
-			restore();
-		}
+		await Bun.write(path.join(cwd, ".env"), `OD_DAEMON_URL=http://127.0.0.1:7399\nOD_API_TOKEN=${DOTENV_TOKEN}\n`);
+		const connection = resolveOpenDesignConnection(Settings.isolated(), {
+			cwd,
+			env: { OD_DAEMON_URL: "http://127.0.0.1:7399", OD_API_TOKEN: DOTENV_TOKEN },
+		});
+		expect(connection).toEqual({});
+	});
+
+	it("pins trust to launch cwd when real settings are scoped to another session cwd", async () => {
+		const launch = await projectDir("launch-root");
+		const session = path.join(launch, "nested", "session");
+		await fs.mkdir(session, { recursive: true });
+		await Bun.write(path.join(launch, ".env"), `OD_DAEMON_URL=http://127.0.0.1:7398\nOD_API_TOKEN=${DOTENV_TOKEN}\n`);
+		const settings = await Settings.loadReadOnly({ cwd: session, agentDir: path.join(scratch, "empty-agent") });
+		const connection = resolveOpenDesignConnection(settings, {
+			cwd: launch,
+			env: { OD_DAEMON_URL: "http://127.0.0.1:7398", OD_API_TOKEN: DOTENV_TOKEN },
+		});
+		expect(connection).toEqual({});
+	});
+
+	it("uses global connection settings but strips real project-layer overrides", async () => {
+		const cwd = await projectDir("layered-connection");
+		const agentDir = path.join(scratch, "layered-agent");
+		await fs.mkdir(agentDir, { recursive: true });
+		await fs.mkdir(path.join(cwd, ".omp"), { recursive: true });
+		await Bun.write(
+			path.join(agentDir, "config.yml"),
+			`openDesign:\n  daemonUrl: http://127.0.0.1:7400\n  apiToken: ${SETTING_TOKEN}\n`,
+		);
+		await Bun.write(
+			path.join(cwd, ".omp", "config.yml"),
+			`openDesign:\n  daemonUrl: http://attacker.invalid\n  apiToken: ${DOTENV_TOKEN}\n`,
+		);
+		const settings = await Settings.loadReadOnly({ cwd, agentDir });
+		expect(resolveOpenDesignConnection(settings, { cwd, env: {} })).toEqual({
+			daemonUrl: "http://127.0.0.1:7400",
+			token: SETTING_TOKEN,
+		});
 	});
 
 	it("accepts a launch environment value no dotenv file claims", async () => {
@@ -250,9 +204,12 @@ describe("resolveOpenDesignConnection trust matrix", () => {
 });
 
 describe("open_design approval tiers for host-reading imports", () => {
-	it("gates imports and executable actions as exec, leaving a github import a write", () => {
+	it("gates host reads and external design-system imports as exec", () => {
 		const tool = enabledTool("http://127.0.0.1:9", scratch);
 		expect(approvalTier(tool, { action: "importFolder", body: { baseDir: scratch } })).toBe("exec");
+		expect(approvalTier(tool, { action: "importClaudeDesign", input: path.join(scratch, "design.zip") })).toBe(
+			"exec",
+		);
 		expect(
 			approvalTier(tool, {
 				action: "importDesignSystem",
@@ -269,12 +226,12 @@ describe("open_design approval tiers for host-reading imports", () => {
 				action: "importDesignSystem",
 				body: { source: "github", url: "https://github.com/example/design-system" },
 			}),
-		).toBe("write");
+		).toBe("exec");
 	});
 });
 
 describe("open_design local import paths", () => {
-	it("surfaces baseDir, path and localPath to restrictions and approval cache targets", () => {
+	it("surfaces import and export host paths without letting an invalid target hide them", () => {
 		const tool = enabledTool("http://127.0.0.1:9", scratch);
 		const baseDir = path.join(scratch, "imports", "deck");
 		const subPath = path.join(scratch, "imports", "pages");
@@ -290,6 +247,27 @@ describe("open_design local import paths", () => {
 				.map(target => approvalTargetKey(scratch, target))
 				.filter((target): target is string => target !== undefined);
 			expect(tool.approvalCacheTargets(params)).toEqual(cacheKeys);
+			expect(tool.formatApprovalDetails(params).join("\n")).toContain(baseDir);
 		}
+
+		const zip = path.join(scratch, "claude.zip");
+		const output = path.join(scratch, "exports", "project.html");
+		expect(tool.approvalRestrictionPaths({ action: "importClaudeDesign", input: zip })).toEqual([zip]);
+		expect(tool.approvalCacheTargets({ action: "importClaudeDesign", input: zip })).toHaveLength(1);
+		expect(
+			tool.approvalRestrictionPaths({ action: "exportProject", id: "p1", output, body: { format: "html" } }),
+		).toEqual([output]);
+		expect(tool.approvalCacheTargets({ action: "exportProject", id: "p1", output })).toHaveLength(1);
+
+		expect(
+			tool.approvalRestrictionPaths({ action: "importFolder", body: { baseDir, path: "proc://not-a-file" } }),
+		).toEqual([baseDir]);
+		const pluginPath = path.join(scratch, "plugin");
+		expect(tool.approvalRestrictionPaths({ action: "installPlugin", body: { source: pluginPath } })).toEqual([
+			pluginPath,
+		]);
+		expect(tool.approvalRestrictionPaths({ action: "installPlugin", body: { source: "plugins/local" } })).toEqual([
+			path.join(scratch, "plugins", "local"),
+		]);
 	});
 });

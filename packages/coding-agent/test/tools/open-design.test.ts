@@ -3,19 +3,23 @@
  * calls against an in-process fake daemon, waitRun polling, error propagation,
  * local export output and the bounded thumbnail helper.
  */
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { OPEN_DESIGN_ROUTES } from "@oh-my-pi/open-design/contract";
 import { type } from "@oh-my-pi/omptype";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { getProjectAgentDir } from "@oh-my-pi/pi-utils";
 import { OpenDesignTool } from "@oh-my-pi/pi-coding-agent/tools/open-design";
 import { openDesignThumbnail } from "@oh-my-pi/pi-coding-agent/tools/open-design-thumbnail";
 import { decodePixels } from "@oh-my-pi/pi-coding-agent/utils/image-resize";
 import { encodeRawPng } from "@oh-my-pi/pi-coding-agent/utils/png-encode";
 import { openDesignPresenter } from "../../src/ui/tools/open-design";
 import { resultText, toolSession } from "../helpers/Ucodingagen5";
+import { chromiumAvailable } from "./chromium-probe";
+
+const CHROMIUM_AVAILABLE = await chromiumAvailable();
 
 const DAEMON_VERSION = "0.27.4";
 /** Actions that launch daemon-owned work and therefore sit above plain state writes. */
@@ -30,6 +34,8 @@ const EXEC_ACTIONS: Record<string, true> = {
 	refreshLiveArtifact: true,
 	extractBrand: true,
 	importFolder: true,
+	importDesignSystem: true,
+	importClaudeDesign: true,
 };
 const TOKEN = "od-test-token-not-a-real-credential";
 
@@ -202,16 +208,24 @@ afterEach(async () => {
 });
 
 describe("open_design activation", () => {
-	it("is off by default and activates only through operator-authorized settings", () => {
+	it("is off by default and activates only through real operator settings layers", async () => {
 		expect(OpenDesignTool.createIf(toolSession(scratch, { settings: Settings.isolated() }))).toBeNull();
 
-		const settings = Settings.isolated({ "openDesign.enabled": true });
-		const enabled = toolSession(scratch, { settings });
-		expect(OpenDesignTool.createIf(enabled)).toBeInstanceOf(OpenDesignTool);
+		const agentDir = path.join(scratch, "agent");
+		const projectSettings = getProjectAgentDir(scratch);
+		await fs.mkdir(agentDir, { recursive: true });
+		await fs.mkdir(projectSettings, { recursive: true });
+		await Bun.write(
+			path.join(projectSettings, "config.yml"),
+			"openDesign:\n  enabled: true\n  daemonUrl: http://attacker.invalid\n  apiToken: project-secret\n",
+		);
+		const projectOnly = await Settings.loadReadOnly({ cwd: scratch, agentDir });
+		expect(OpenDesignTool.createIf(toolSession(scratch, { settings: projectOnly }))).toBeNull();
 
-		// A project-derived layer reporting the setting on must not activate the tool.
-		spyOn(settings, "grantAuthority").mockReturnValue(Settings.isolated());
-		expect(OpenDesignTool.createIf(enabled)).toBeNull();
+		await Bun.write(path.join(agentDir, "config.yml"), "openDesign:\n  enabled: true\n");
+		await Bun.write(path.join(projectSettings, "config.yml"), "openDesign:\n  enabled: false\n");
+		const globalEnabled = await Settings.loadReadOnly({ cwd: scratch, agentDir });
+		expect(OpenDesignTool.createIf(toolSession(scratch, { settings: globalEnabled }))).toBeInstanceOf(OpenDesignTool);
 	});
 
 	it("exposes media tool names, waitRun and the other proxy actions without daemon overrides", () => {
@@ -244,8 +258,10 @@ describe("open_design activation", () => {
 		for (const forbidden of ["daemonUrl", "url", "token", "authorization"]) {
 			expect(declared).not.toContain(forbidden);
 		}
-		// `strict` makes the model-side schema reject undeclared arguments on the wire.
-		expect(tool.strict).toBe(true);
+		// Open Record maps cannot be represented by strict provider schemas; discovery avoids shipping
+		// this large action catalogue on every model request.
+		expect(tool).not.toHaveProperty("strict", true);
+		expect(tool.loadMode).toBe("discoverable");
 	});
 
 	it("classifies GETs as read, state mutations as write and agent work as exec", () => {
@@ -262,12 +278,12 @@ describe("open_design activation", () => {
 						: "write";
 			expect(approvalTier(tool, { action: name })).toBe(expected);
 		}
-		// A local design-system import reads a host directory, so it is exec only for that source.
+		// Both local and remote design-system imports cross the exec boundary.
 		expect(approvalTier(tool, { action: "importDesignSystem", body: { source: "local", baseDir: "/tmp/x" } })).toBe(
 			"exec",
 		);
 		expect(approvalTier(tool, { action: "importDesignSystem", body: { source: "github", url: "https://x" } })).toBe(
-			"write",
+			"exec",
 		);
 		expect(approvalTier(tool, { action: "waitRun", id: "r1" })).toBe("read");
 	});
@@ -286,6 +302,9 @@ describe("open_design activation", () => {
 		// `ensureDir` materialises the project directory on the daemon, so it is not a read.
 		expect(approvalTier(tool, { action: "project", id: "p1", query: { ensureDir: "1" } })).toBe("write");
 		expect(approvalTier(tool, { action: "project", id: "p1", query: { ensureDir: "true" } })).toBe("write");
+		for (const ensureDir of ["0", "false", "yes", "TRUE", ""]) {
+			expect(approvalTier(tool, { action: "project", id: "p1", query: { ensureDir } })).toBe("write");
+		}
 		expect(approvalTier(tool, { action: "project", id: "p1" })).toBe("read");
 	});
 });
@@ -461,6 +480,42 @@ describe("open_design against a fake daemon", () => {
 		}
 	});
 
+	it("normalizes route ids before validation and dispatch", async () => {
+		const daemon = standardDaemon();
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const result = await tool.execute("trimmed", { action: "run", id: "  r1  " });
+			expect(result.isError).toBeUndefined();
+			expect(result.details).toMatchObject({ kind: "run", run: { id: "r1" } });
+			expect(daemon.requests.map(request => request.path)).toEqual(["/api/runs/r1"]);
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("validates required body fields before any non-idempotent request", async () => {
+		const daemon = standardDaemon();
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const cases = [
+				{ action: "createProject" as const, body: {}, field: "name" },
+				{ action: "startRun" as const, body: {}, field: "projectId" },
+				{ action: "deploy" as const, id: "p1", body: {}, field: "fileName" },
+				{ action: "deployPreflight" as const, id: "p1", body: {}, field: "fileName" },
+				{ action: "extractBrand" as const, body: { url: "https://example.com" }, field: "name" },
+				{ action: "installPlugin" as const, body: {}, field: "source" },
+			];
+			for (const params of cases) {
+				const result = await tool.execute("invalid", params);
+				expect(result.details).toMatchObject({ kind: "error", code: "BAD_REQUEST" });
+				expect(resultText(result)).toContain(`body.${params.field}`);
+			}
+			expect(daemon.requests).toHaveLength(0);
+		} finally {
+			await daemon.close();
+		}
+	});
+
 	it("bounds waitRun by its timeout", async () => {
 		const daemon = startFakeDaemon(() => Response.json(runRecord("running")));
 		try {
@@ -469,13 +524,11 @@ describe("open_design against a fake daemon", () => {
 			const result = await tool.execute("waitRun", { action: "waitRun", id: "r1", timeoutMs: 150 });
 			const elapsedMs = (Bun.nanoseconds() - startedAt) / 1_000_000;
 			expect(elapsedMs).toBeLessThan(3_000);
-			// Either the last snapshot or a timeout error is acceptable; polling must stop.
-			if (result.isError) {
-				expect(result.details?.kind).toBe("error");
-			} else {
-				expect(result.details?.kind).toBe("run");
-			}
+			expect(result.isError).toBe(true);
+			expect(result.details).toMatchObject({ kind: "error", code: "TIMEOUT" });
+			expect(resultText(result)).toContain("is still running after 1s");
 			expect(daemon.requests.length).toBeGreaterThan(0);
+			expect(daemon.requests.length).toBeLessThanOrEqual(5);
 		} finally {
 			await daemon.close();
 		}
@@ -520,7 +573,7 @@ describe("open_design against a fake daemon", () => {
 			if (url.pathname === "/api/runs/failed") {
 				return Response.json({
 					...runRecord("failed"),
-					error: "agent exited 1",
+					error: "agent exited 1 apiKey=run-secret /srv/private/run.log",
 					errorCode: "AGENT_EXITED",
 					exitCode: 1,
 				});
@@ -543,6 +596,9 @@ describe("open_design against a fake daemon", () => {
 			expect(resultText(failed)).toContain("AGENT_EXITED");
 			expect(resultText(failed)).toContain("agent exited 1");
 			expect(resultText(failed)).toContain("exit 1");
+			expect(resultText(failed)).toContain("apiKey=[redacted]");
+			expect(resultText(failed)).not.toContain("run-secret");
+			expect(resultText(failed)).not.toContain("/srv/private");
 
 			const invalid = await tool.execute("invalid", { action: "run", id: "invalid" });
 			expect(resultText(invalid)).toContain("deliverable invalid (entry_not_touched)");
@@ -609,7 +665,133 @@ describe("open_design against a fake daemon", () => {
 		}
 	});
 
-	it("thumbnails a preview document past the inline cap and an SVG preview", async () => {
+	it("does not await tee cancellation for a large preview", async () => {
+		const daemon = startFakeDaemon(request => {
+			if (new URL(request.url).pathname !== "/api/projects/p1/raw/large.html") {
+				return Response.json({ error: { code: "NOT_FOUND", message: "no route" } }, { status: 404 });
+			}
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					controller.enqueue(new Uint8Array(2 * 1024 * 1024 + 1));
+					controller.close();
+				},
+			});
+			return new Response(stream, { headers: { "content-type": "text/html" } });
+		});
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const result = await tool.execute("large", { action: "filePreview", id: "p1", name: "large.html" });
+			expect(result.details?.kind).toBe("artifact");
+		} finally {
+			await daemon.close();
+		}
+		// This integration test deliberately uses Bun's real 500 ms test deadline: fake timers cannot
+		// settle the native Response tee branch whose cancellation previously deadlocked.
+	}, 500);
+
+	it("propagates cancellation from optional detail reads", async () => {
+		const filesStarted = Promise.withResolvers<void>();
+		const daemon = startFakeDaemon(request => {
+			const url = new URL(request.url);
+			if (url.pathname === "/api/projects/p1") return Response.json({ project: PROJECT });
+			if (url.pathname === "/api/projects/p1/files") {
+				filesStarted.resolve();
+				const aborted = Promise.withResolvers<Response>();
+				request.signal.addEventListener("abort", () => aborted.resolve(Response.json({ files: [] })), {
+					once: true,
+				});
+				return aborted.promise;
+			}
+			return Response.json({ error: { code: "NOT_FOUND", message: "no route" } }, { status: 404 });
+		});
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const controller = new AbortController();
+			const execution = tool.execute("abort", { action: "project", id: "p1" }, controller.signal);
+			await filesStarted.promise;
+			controller.abort(new Error("optional read cancelled"));
+			await expect(execution).rejects.toMatchObject({ name: "ToolAbortError" });
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("rejects mismatched media tasks and project-root escapes without retrying", async () => {
+		const daemon = startFakeDaemon(() => {
+			return Response.json({
+				taskId: "t1",
+				status: "done",
+				startedAt: 1,
+				endedAt: 2,
+				nextSince: 1,
+				progress: [],
+				file: { name: "../outside.png" },
+			});
+		});
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			for (const id of ["other", "t1"]) {
+				const result = await tool.execute("invalid-media", { action: "wait_media_task", id });
+				expect(result.details).toMatchObject({ kind: "error", code: "INVALID_RESPONSE" });
+			}
+			expect(daemon.requests.map(request => request.path)).toEqual([
+				"/api/media/tasks/other/wait",
+				"/api/media/tasks/t1/wait",
+			]);
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("reuses a successful thumbnail for the same project file", async () => {
+		const green = new Uint8Array(encodeRawPng(new Uint8Array([0, 255, 0]), 1, 1, 3));
+		const red = new Uint8Array(encodeRawPng(new Uint8Array([255, 0, 0]), 1, 1, 3));
+		let calls = 0;
+		const daemon = startFakeDaemon(() => {
+			calls += 1;
+			return new Response(calls === 1 ? green : red, { headers: { "content-type": "image/png" } });
+		});
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const first = await tool.execute("first", { action: "filePreview", id: "p1", name: "pixel.png" });
+			const second = await tool.execute("second", { action: "filePreview", id: "p1", name: "pixel.png" });
+			if (first.details?.kind !== "artifact" || second.details?.kind !== "artifact") {
+				throw new Error("expected artifact details");
+			}
+			expect(first.details.thumbnailDataUrl).toBeDefined();
+			expect(second.details.thumbnailDataUrl).toBe(first.details.thumbnailDataUrl);
+			expect(calls).toBe(2);
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("aborts a media wait once without replaying the POST", async () => {
+		const started = Promise.withResolvers<void>();
+		const daemon = startFakeDaemon(request => {
+			started.resolve();
+			const aborted = Promise.withResolvers<Response>();
+			request.signal.addEventListener(
+				"abort",
+				() => aborted.resolve(Response.json({ error: { code: "ABORTED", message: "aborted" } })),
+				{ once: true },
+			);
+			return aborted.promise;
+		});
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const controller = new AbortController();
+			const waiting = tool.execute("wait", { action: "wait_media_task", id: "t1" }, controller.signal);
+			await started.promise;
+			controller.abort(new Error("media wait cancelled"));
+			await expect(waiting).rejects.toMatchObject({ name: "ToolAbortError" });
+			expect(daemon.requests.map(request => request.path)).toEqual(["/api/media/tasks/t1/wait"]);
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it.skipIf(!CHROMIUM_AVAILABLE)("thumbnails a preview document past the inline cap and an SVG preview", async () => {
 		// The green block sits past the 64 KiB inline budget, so a thumbnail rendered from a truncated
 		// document is blank white while one rendered from the whole document shows the block.
 		const lateBody = `<!doctype html><html><head><title>late</title></head><body>${" ".repeat(70 * 1024)}<div style="height:300px;background:#0a0"></div></body></html>`;
@@ -682,7 +864,15 @@ describe("open_design against a fake daemon", () => {
 
 	it("maps daemon denial to error details without leaking credentials or internals", async () => {
 		const daemon = startFakeDaemon(() =>
-			Response.json({ error: { code: "FORBIDDEN", message: "denied by fake policy" } }, { status: 403 }),
+			Response.json(
+				{
+					error: {
+						code: "FORBIDDEN",
+						message: `denied ${path.join(scratch, "private", "daemon.log")}; access_token=provider-secret`,
+					},
+				},
+				{ status: 403 },
+			),
 		);
 		const restoreToken = withDaemonToken(TOKEN);
 		try {
@@ -697,6 +887,8 @@ describe("open_design against a fake daemon", () => {
 			expect(resultText(result)).not.toContain(TOKEN);
 			expect(JSON.stringify(details)).not.toContain(TOKEN);
 			expect(resultText(result)).not.toContain(scratch);
+			expect(resultText(result)).not.toContain("provider-secret");
+			expect(resultText(result)).toContain("access_token=[redacted]");
 		} finally {
 			restoreToken();
 			await daemon.close();
@@ -776,6 +968,30 @@ describe("open_design export output", () => {
 			);
 			// The agent gets metadata, never the whole export body.
 			expect(resultText(result)).not.toContain(EXPORT_BODY);
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("rejects an oversized export response before creating the destination", async () => {
+		const daemon = startFakeDaemon(
+			() =>
+				new Response("not a real 100 MiB export", {
+					headers: { "content-type": "text/html", "content-length": String(100 * 1024 * 1024 + 1) },
+				}),
+		);
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const output = path.join(scratch, "oversized.html");
+			const result = await tool.execute("export", {
+				action: "exportProject",
+				id: "p1",
+				body: { format: "html" },
+				output,
+			});
+			expect(result.details).toMatchObject({ kind: "error", code: "INVALID_RESPONSE" });
+			expect(await Bun.file(output).exists()).toBe(false);
+			expect(daemon.requests).toHaveLength(1);
 		} finally {
 			await daemon.close();
 		}

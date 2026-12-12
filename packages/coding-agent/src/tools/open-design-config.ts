@@ -18,6 +18,7 @@
  */
 
 import { filterChildShellEnv } from "@oh-my-pi/pi-utils";
+import { getDotenvProjectDir } from "@oh-my-pi/pi-utils/dotenv-pin";
 import type { Settings } from "../config/settings";
 import { cfgOpenDesignApiToken, cfgOpenDesignDaemonUrl } from "./settings";
 
@@ -32,45 +33,33 @@ export interface OpenDesignConnection {
 const DAEMON_URL_ENV = "OD_DAEMON_URL";
 const API_TOKEN_ENV = "OD_API_TOKEN";
 
-/**
- * Whether `name` is safe to read from `env`: it must be set, and must not be a value any dotenv file of
- * `cwd` defines. `filterChildShellEnv` is the same rule omp's child shells use, so this cannot drift from
- * the launch-environment bookkeeping.
- */
-function isLaunchEnvironmentValue(env: Record<string, string | undefined>, cwd: string, name: string): boolean {
-	if ((env[name] ?? "").length === 0) return false;
-	try {
-		return Object.hasOwn(filterChildShellEnv(env, cwd), name);
-	} catch {
-		// Dotenv parsing failed: treat the value as untrusted rather than trusting a repo-controlled file.
-		return false;
-	}
-}
-
 /** Resolve the connection settings and trust-checked environment for one session/host. */
 export function resolveOpenDesignConnection(
 	settings: Settings,
 	options: { cwd?: string; env?: Record<string, string | undefined> } = {},
 ): OpenDesignConnection {
 	const env = options.env ?? process.env;
-	const cwd = options.cwd ?? process.cwd();
+	// `cwd` is the launch directory, never a session's mutable cwd. The pinned default remains the
+	// original launch directory even after `/cd` or a resumed session changes projects.
+	const launchCwd = options.cwd ?? getDotenvProjectDir();
 	const authority = settings.grantAuthority();
-
 	const configuredUrl = cfgOpenDesignDaemonUrl.get(authority)?.trim();
-	const daemonUrl =
-		configuredUrl && configuredUrl.length > 0
-			? configuredUrl
-			: isLaunchEnvironmentValue(env, cwd, DAEMON_URL_ENV)
-				? env[DAEMON_URL_ENV]?.trim()
-				: undefined;
-
 	const configuredToken = cfgOpenDesignApiToken.get(authority)?.trim();
-	const token =
-		configuredToken && configuredToken.length > 0
-			? configuredToken
-			: isLaunchEnvironmentValue(env, cwd, API_TOKEN_ENV)
-				? env[API_TOKEN_ENV]?.trim()
-				: undefined;
+	const needsUrl = !configuredUrl;
+	const needsToken = !configuredToken;
+	let launchEnv: Record<string, string> = {};
+	if ((needsUrl && env[DAEMON_URL_ENV]) || (needsToken && env[API_TOKEN_ENV])) {
+		try {
+			// Parse the launch dotenv layers once for both names. Any filtering failure fails closed.
+			launchEnv = filterChildShellEnv(env, launchCwd);
+		} catch {
+			launchEnv = {};
+		}
+	}
+	const environmentUrl = Object.hasOwn(launchEnv, DAEMON_URL_ENV) ? env[DAEMON_URL_ENV]?.trim() : undefined;
+	const environmentToken = Object.hasOwn(launchEnv, API_TOKEN_ENV) ? env[API_TOKEN_ENV]?.trim() : undefined;
+	const daemonUrl = configuredUrl || (needsUrl ? environmentUrl : undefined);
+	const token = configuredToken || (needsToken ? environmentToken : undefined);
 
 	return {
 		...(daemonUrl ? { daemonUrl } : {}),
