@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Open Design inline artifact previews now carry their Content-Security-Policy as a real `<head>` element. Head-like text inside scripts, styles, textareas, comments and quoted attribute values no longer swallows the policy, and `<meta http-equiv="refresh">` pragmas are removed, so expanding a preview cannot fetch remote resources or navigate the frame.
+- Open Design project cards show the producer's real file total instead of the capped list length, and the expand toggle states how many of the total files it can show.
+
 ### Added
 
 - Shared sessions and static HTML exports now render read-only Open Design project/run/artifact/export/catalog/deploy/status/error cards with offline thumbnails and sandboxed inline previews.

@@ -82,9 +82,13 @@ describe("safeImageDataUrl", () => {
 		expect(safeImageDataUrl("data:image/png;base64,AA==")).toBe("data:image/png;base64,AA==");
 	});
 
-	it("rejects SVG, other schemes and malformed base64", () => {
+	it("rejects SVG, AVIF, other schemes and malformed base64", () => {
 		for (const value of [
 			"data:image/svg+xml;base64,PHN2Zy8+",
+			// The host producer transcodes AVIF/HEIF input; a card never receives one.
+			"data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAA",
+			"data:image/heic;base64,AAAA",
+			"data:image/heif;base64,AAAA",
 			"data:text/html;base64,PGI+",
 			"https://example.com/a.png",
 			"data:image/png,AAAA",
@@ -195,6 +199,90 @@ describe("sandboxedPreviewDocument", () => {
 		expect(sandboxedPreviewDocument("   \n\t")).toBeNull();
 		expect(sandboxedPreviewDocument(null)).toBeNull();
 		expect(sandboxedPreviewDocument(42)).toBeNull();
+	});
+
+	it("never injects the meta into a script string, where it would be text and not a policy", () => {
+		const input = '<script>var h="<head>";</script><img src="https://example.com/b.png">';
+		const result = preview(input);
+		expect(result).toBe(`<meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">${input}`);
+		expect(cspOf(result)).toContain("default-src 'none'");
+	});
+
+	it("never injects the meta into a quoted attribute value", () => {
+		const input = '<div title="<head>"></div><img src="https://example.com/a.png">';
+		const result = preview(input);
+		expect(result).toBe(`<meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">${input}`);
+	});
+
+	it("skips head-like text in comments, style and textarea", () => {
+		const input =
+			'<!-- <head> --><style>.a::before{content:"<head>"}</style><textarea><head></textarea>' +
+			'<img src="https://example.com/e.png">';
+		const result = preview(input);
+		expect(result).toBe(`<meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">${input}`);
+	});
+
+	it("keeps the real head when a comment containing one precedes it", () => {
+		const input =
+			"<!-- <head><title>fake</title></head> --><!doctype html><html><head><title>T</title></head><body>x</body></html>";
+		const result = preview(input);
+		expect(result).toBe(
+			"<!-- <head><title>fake</title></head> -->" +
+				`<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">` +
+				"<title>T</title></head><body>x</body></html>",
+		);
+	});
+
+	it("finds the head after an attribute value that contains a closing bracket", () => {
+		const input = '<html data-note="a>b"><head data-x="c>d"><title>T</title></head><body>y</body></html>';
+		const result = preview(input);
+		expect(result).toBe(
+			`<html data-note="a>b"><head data-x="c>d"><meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">` +
+				"<title>T</title></head><body>y</body></html>",
+		);
+	});
+
+	it("puts the meta after the doctype when no head or html element exists", () => {
+		const input = '<!doctype html><body><img src="https://example.com/c.png"></body>';
+		const result = preview(input);
+		expect(result).toBe(
+			`<!doctype html><meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">` +
+				'<body><img src="https://example.com/c.png"></body>',
+		);
+	});
+
+	it("wraps the meta in a head after html, never inside a head-like attribute or comment", () => {
+		const input = '<!-- <html> --><html data-note="<head>"><body>x</body></html>';
+		const result = preview(input);
+		expect(result).toBe(
+			`<!-- <html> --><html data-note="<head>"><head><meta http-equiv="Content-Security-Policy" content="${cspOf(result)}">` +
+				"</head><body>x</body></html>",
+		);
+	});
+
+	it("drops real refresh pragmas, including entity-spelled and unquoted ones", () => {
+		const input =
+			'<!doctype html><html><head><meta charset="utf-8">' +
+			'<meta http-equiv="refresh" content="0;url=https://example.com/">' +
+			"<META HTTP-EQUIV=refresh CONTENT='0;url=https://example.com/2'>" +
+			'<meta http-equiv="&#114;efresh" content="0;url=https://example.com/3">' +
+			"</head><body>x</body></html>";
+		const result = preview(input);
+		expect(result).not.toContain("example.com");
+		expect(result).not.toMatch(/http-equiv="?(?:&#114;)?refresh/i);
+		expect(result).toContain('<meta charset="utf-8">');
+		expect(result).toContain("<body>x</body>");
+		expect(result.startsWith('<!doctype html><html><head><meta http-equiv="Content-Security-Policy"')).toBe(true);
+	});
+
+	it("keeps refresh pragmas that are only text inside comments, scripts and attributes", () => {
+		const input =
+			'<!-- <meta http-equiv="refresh" content="0;url=https://example.com/1"> -->' +
+			'<script>var m=\'<meta http-equiv="refresh" content="0;url=https://example.com/2">\';</script>' +
+			'<div title="<meta http-equiv=refresh content=0;url=https://example.com/3>"></div><p>x</p>';
+		expect(preview(input)).toBe(
+			`<meta http-equiv="Content-Security-Policy" content="${cspOf(preview(input))}">${input}`,
+		);
 	});
 });
 
