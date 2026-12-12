@@ -172,8 +172,10 @@ export interface OpenDesignStatusDetails extends OpenDesignToolDetailsBase {
 export interface OpenDesignProjectDetails extends OpenDesignToolDetailsBase {
 	kind: "project";
 	project: Project;
-	/** Files of the project when the daemon reports them. */
+	/** Files of the project when the daemon reports them; at most 50 entries. */
 	files?: { name: string; kind?: string; bytes?: number }[];
+	/** Every file the daemon reports, which exceeds `files.length` when that list is capped. */
+	fileCount?: number;
 }
 
 export interface OpenDesignProjectListDetails extends OpenDesignToolDetailsBase {

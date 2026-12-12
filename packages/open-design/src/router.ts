@@ -85,14 +85,23 @@ const COMPILED_ROUTES: readonly CompiledRoute[] = (
 	};
 });
 
+/** A host refusal that names extra response headers for the 403 the router answers with. */
+export interface OpenDesignWriteRefusal {
+	authorized: false;
+	headers?: Readonly<Record<string, string>>;
+}
+
+export type OpenDesignWriteDecision = boolean | OpenDesignWriteRefusal;
+
 export interface OpenDesignRouterOptions {
 	/** Client used for daemon calls. A default {@link OpenDesignClient} is created when omitted. */
 	client?: OpenDesignClient;
 	/**
 	 * Host-server authorization/CSRF gate for `POST` and `DELETE` routes. It runs
-	 * before the request body is read. Omitting it denies every write.
+	 * before the request body is read. Omitting it denies every write. Only the
+	 * literal `true` authorizes; a refusal may attach headers to the resulting 403.
 	 */
-	authorizeWrite?: (request: Request) => boolean | Promise<boolean>;
+	authorizeWrite?: (request: Request) => OpenDesignWriteDecision | Promise<OpenDesignWriteDecision>;
 	/**
 	 * Preview-scope store, replaced by hosts and tests that need their own lifetime or clock.
 	 * Defaults to a fresh store with {@link PREVIEW_SCOPE_TTL_MS} and the built-in cap.
@@ -136,16 +145,14 @@ export function createOpenDesignRouter(options: OpenDesignRouterOptions = {}): O
 
 			const { route, params } = candidates[0]!;
 			if (route.method === "POST" || route.method === "DELETE") {
-				let authorized = false;
-				if (options.authorizeWrite) {
-					try {
-						authorized = (await options.authorizeWrite(request)) === true;
-					} catch {
-						authorized = false;
-					}
-				}
-				if (!authorized) {
-					return errorResponse(403, "FORBIDDEN", "Open Design writes require host authorization");
+				const authorization = await authorizeWrite(options, request);
+				if (!authorization.authorized) {
+					return errorResponse(
+						403,
+						"FORBIDDEN",
+						"Open Design writes require host authorization",
+						authorization.headers,
+					);
 				}
 			}
 
@@ -155,6 +162,43 @@ export function createOpenDesignRouter(options: OpenDesignRouterOptions = {}): O
 			return errorResponseFrom(error);
 		}
 	};
+}
+
+/**
+ * Runs the host write gate. Only the literal `true` authorizes; an object refusal may name response
+ * headers for the 403, letting a host distinguish its own refusal (such as a stale write token) from a
+ * daemon refusal. A throwing gate is a header-less refusal, and a malformed header is skipped, so a host
+ * bug can never turn the gate into a router failure.
+ */
+async function authorizeWrite(
+	options: OpenDesignRouterOptions,
+	request: Request,
+): Promise<{ authorized: boolean; headers?: Record<string, string> }> {
+	if (!options.authorizeWrite) return { authorized: false };
+	let decision: OpenDesignWriteDecision;
+	try {
+		decision = await options.authorizeWrite(request);
+	} catch {
+		return { authorized: false };
+	}
+	if (decision === true) return { authorized: true };
+	if (typeof decision !== "object" || decision === null || decision.authorized !== false) {
+		return { authorized: false };
+	}
+	if (decision.headers === undefined) return { authorized: false };
+	const validated = new Headers();
+	for (const [name, value] of Object.entries(decision.headers)) {
+		try {
+			validated.set(name, value);
+		} catch {
+			// A malformed host header must not turn its refusal into a router failure.
+		}
+	}
+	const headers: Record<string, string> = {};
+	validated.forEach((value, name) => {
+		headers[name] = value;
+	});
+	return Object.keys(headers).length === 0 ? { authorized: false } : { authorized: false, headers };
 }
 
 /**
@@ -196,15 +240,10 @@ async function handlePreviewCapability(
 	if (projectId.length === 0 || projectId.length > 200 || /[\\/\0]/.test(projectId) || /^\.+$/.test(projectId)) {
 		return errorResponse(400, "BAD_REQUEST", "Invalid project id");
 	}
-	let authorized = false;
-	if (options.authorizeWrite) {
-		try {
-			authorized = (await options.authorizeWrite(request)) === true;
-		} catch {
-			authorized = false;
-		}
+	const authorization = await authorizeWrite(options, request);
+	if (!authorization.authorized) {
+		return errorResponse(403, "FORBIDDEN", "Open Design writes require host authorization", authorization.headers);
 	}
-	if (!authorized) return errorResponse(403, "FORBIDDEN", "Open Design writes require host authorization");
 
 	const body = await readJsonBody(request);
 	const entry = previewEntry(body);

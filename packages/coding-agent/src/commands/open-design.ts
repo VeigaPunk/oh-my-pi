@@ -332,7 +332,7 @@ function formatProject(project: Record<string, unknown>): string {
 }
 
 /** Human-readable summary; unrecognized bodies fall back to pretty JSON. */
-function formatResult(action: OpenDesignAction, result: unknown): string {
+export function formatResult(action: OpenDesignAction, result: unknown): string {
 	if (!isRecord(result)) return JSON.stringify(result, null, 2);
 
 	if (action === "status") {
@@ -388,15 +388,18 @@ function formatResult(action: OpenDesignAction, result: unknown): string {
 
 	const run = result.run;
 	if (isRecord(run)) return formatRun(run);
+
+	// A deployment carries `id`/`projectId`/`status` exactly like a run, so it is matched first; without
+	// this a deploy prints `run: <deployment id> [status]` and never shows the URL.
+	if (text(result.url) !== undefined && text(result.status) !== undefined && text(result.projectId) !== undefined) {
+		return `deployment: ${text(result.url)}  [${text(result.status)}]`;
+	}
 	if (text(result.projectId) !== undefined && text(result.status) !== undefined && text(result.id) !== undefined) {
 		return formatRun(result);
 	}
 
 	if (text(result.url) !== undefined && text(result.file) !== undefined && text(result.csp) !== undefined) {
 		return [`url: ${text(result.url)}`, `file: ${text(result.file)}`].join("\n");
-	}
-	if (text(result.url) !== undefined && text(result.status) !== undefined && text(result.projectId) !== undefined) {
-		return `deployment: ${text(result.url)}  [${text(result.status)}]`;
 	}
 
 	for (const [key, label] of LIST_LABELS) {

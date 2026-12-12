@@ -136,14 +136,18 @@ const PREVIEW_RAW_EXTENSIONS: Record<string, true> = {
  * Query keys each action may forward, derived from what the pinned daemon actually reads per route.
  * Workspace identity (`workspaceId`, `workspaceMemberId`) and preview-bridge switches are deliberately
  * absent: the proxy does not forward workspace headers, and `odPreviewBridge` would hand the daemon's own
- * preview scope to a browser. An action absent from this table forwards no query at all.
+ * preview scope to a browser. An action absent from this table forwards no query at all, so a caller that
+ * passes one gets an explicit `BAD_REQUEST` instead of a silently unfiltered daemon answer.
  */
 const QUERY_KEYS: Partial<Record<OpenDesignAction, readonly string[]>> = {
-	projects: ["view", "owner", "visibility"],
+	// `GET /api/projects` is `async (_req, res)` in the pinned daemon: it reads no filter, so `view`,
+	// `owner` and `visibility` are refused here rather than forwarded and ignored.
 	project: ["ensureDir"],
 	files: ["since"],
 	previewUrl: ["file"],
-	runs: ["after"],
+	// `GET /api/runs` reads exactly these three (`apps/daemon/src/routes/runs.ts`); `after` belongs to
+	// the event stream alone.
+	runs: ["projectId", "conversationId", "status"],
 	runEvents: ["after"],
 	liveArtifacts: ["projectId"],
 	liveArtifactPreview: ["projectId", "variant"],
@@ -823,13 +827,20 @@ function requestHeaders(source: ConstructorParameters<typeof Headers>[0] | undef
 	return headers;
 }
 
+/**
+ * Route id grammar. The daemon's own catalog ids contain `:` — a user design system is `user:<dir>`
+ * (`apps/daemon/src/design-systems/server-services.ts`) and a derived skill card is `<parent>:<child>`
+ * (`apps/daemon/src/skills.ts`) — so the separator is allowed. Every caller passes the result through
+ * `encodeURIComponent`, which escapes it as `%3A` and keeps it inside one path segment. Path separators,
+ * backslashes, control characters, whitespace, dot-only ids and anything over 128 characters stay refused.
+ */
 function requireId(id: string | undefined): string {
 	if (
 		typeof id !== "string" ||
 		id.length === 0 ||
 		id.length > 128 ||
 		/^\.+$/.test(id) ||
-		!/^[A-Za-z0-9._-]+$/.test(id)
+		!/^[A-Za-z0-9._:-]+$/.test(id)
 	) {
 		throw new OpenDesignError("BAD_REQUEST", "Open Design id is missing or invalid", 400);
 	}

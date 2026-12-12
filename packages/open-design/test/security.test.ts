@@ -137,10 +137,19 @@ describe("Open Design security boundaries", () => {
 		expect(workspaceError.status).toBe(400);
 		expect(daemon.requests).toHaveLength(beforeRejected);
 
-		await client.request("projects", { query: { view: "all" } });
-		const projectsCall = daemon.requests[beforeRejected];
-		expect(projectsCall?.path).toBe("/api/projects");
-		expect(projectsCall?.search).toBe("?view=all");
+		// `GET /api/projects` reads no filter in the pinned daemon, so a filter is refused here rather than
+		// forwarded and silently ignored: the caller learns nothing was applied.
+		const beforeProjects = daemon.requests.length;
+		const projectsError = clientError(await rejectionOf(client.request("projects", { query: { view: "all" } })));
+		expect(projectsError.code).toBe("BAD_REQUEST");
+		expect(projectsError.status).toBe(400);
+		expect(projectsError.message).toContain("no query parameters");
+		expect(daemon.requests).toHaveLength(beforeProjects);
+
+		// The same route with no query still reads the list.
+		await client.request("projects");
+		expect(daemon.requests[beforeProjects]?.path).toBe("/api/projects");
+		expect(daemon.requests[beforeProjects]?.search).toBe("");
 
 		const beforeAgents = daemon.requests.length;
 		const agentsError = clientError(await rejectionOf(client.request("agents", { query: { view: "all" } })));

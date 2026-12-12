@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { OpenDesignClient } from "../src/client";
+import { OPEN_DESIGN_PREFIX } from "../src/contract";
 import { createOpenDesignRouter, type OpenDesignRouter } from "../src/router";
 
 interface DaemonRequest {
@@ -432,5 +433,63 @@ describe("createOpenDesignRouter", () => {
 		expect(call?.path).toBe("/api/import/claude-design");
 		expect(call?.headers.get("content-type")).toContain("multipart/form-data");
 		expect(call?.body).toContain('filename="claude-design.zip"');
+	});
+
+	it("routes a colon-bearing design-system id and keeps refusing the traversal ids", async () => {
+		const daemon = startDaemon(request => {
+			if (request.path === "/api/design-systems/user%3Aacme-brand") {
+				return Response.json({ designSystem: { id: "user:acme-brand", title: "Acme" } });
+			}
+			return new Response(`unexpected ${request.method} ${request.path}`, { status: 500 });
+		});
+		const router = routerFor(daemon.url);
+
+		const response = await mustRespond(
+			router(proxyRequest(`${OPEN_DESIGN_PREFIX}/design-systems/user%3Aacme-brand`)),
+		);
+		expect(response.status).toBe(200);
+		await response.body?.cancel();
+		expect(daemon.requests[0]?.path).toBe("/api/design-systems/user%3Aacme-brand");
+
+		// `..` and its percent-encoded forms never reach the router: the URL parser resolves them away,
+		// so `...` (which survives) is the case that exercises the dot-only refusal.
+		for (const segment of ["a%2Fb", "a%5Cb", "...", "a%00b", "x".repeat(129)]) {
+			const before = daemon.requests.length;
+			await proxyError(
+				await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/design-systems/${segment}`))),
+				400,
+				"BAD_REQUEST",
+			);
+			expect(daemon.requests).toHaveLength(before);
+		}
+	});
+
+	it("forwards the run filters the pinned daemon reads and keeps `after` for the event stream", async () => {
+		const daemon = startDaemon(request => {
+			if (request.path === "/api/runs") return Response.json({ runs: [] });
+			if (request.path === "/api/runs/r1/events") {
+				return new Response("event: done\n\n", { headers: { "content-type": "text/event-stream" } });
+			}
+			return new Response(`unexpected ${request.path}`, { status: 500 });
+		});
+		const router = routerFor(daemon.url);
+
+		const filtered = await mustRespond(
+			router(proxyRequest(`${OPEN_DESIGN_PREFIX}/runs?projectId=p1&conversationId=c1&status=running`)),
+		);
+		expect(filtered.status).toBe(200);
+		await filtered.body?.cancel();
+		const search = new URLSearchParams(daemon.requests[0]?.search ?? "");
+		expect(search.get("projectId")).toBe("p1");
+		expect(search.get("conversationId")).toBe("c1");
+		expect(search.get("status")).toBe("running");
+
+		// The list route never reads `after`; it belongs to the event stream alone.
+		await proxyError(await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/runs?after=5`))), 400, "BAD_REQUEST");
+
+		const events = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/runs/r1/events?after=5`)));
+		expect(events.status).toBe(200);
+		await events.body?.cancel();
+		expect(daemon.requests.at(-1)?.search).toBe("?after=5");
 	});
 });

@@ -270,4 +270,30 @@ describe("OpenDesignClient", () => {
 		expect(daemon.requests[3]?.path).toBe("/api/projects/p1/files");
 		expect(daemon.requests[3]?.search).toBe("?since=5");
 	});
+
+	it("accepts the daemon's colon-bearing catalog ids and still refuses unsafe ids", async () => {
+		// A user design system is `user:<dir>` and a derived skill card is `<parent>:<child>`; both list
+		// fine but every id route rejected them while `requireId` refused the separator.
+		const daemon = startDaemon(request => Response.json({ id: request.path }));
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+
+		const accepted: Array<[Parameters<OpenDesignClient["execute"]>[0], string, string]> = [
+			["designSystem", "user:acme-brand", "/api/design-systems/user%3Aacme-brand"],
+			["designSystemShowcase", "user:acme-brand", "/api/design-systems/user%3Aacme-brand/showcase"],
+			["skillExample", "live-artifact:social-post", "/api/skills/live-artifact%3Asocial-post/example"],
+		];
+		for (const [action, id, path] of accepted) {
+			const response = await client.execute(action, { id });
+			await response.body?.cancel();
+			expect(daemon.requests.at(-1)?.path).toBe(path);
+		}
+
+		const before = daemon.requests.length;
+		for (const id of ["a/b", "a\\b", "..", ".", "", "a b", "a%2Fb", "a\tb", "x".repeat(129)]) {
+			const error = clientError(await rejectionOf(client.execute("designSystem", { id })));
+			expect(error.code).toBe("BAD_REQUEST");
+			expect(error.status).toBe(400);
+		}
+		expect(daemon.requests).toHaveLength(before);
+	});
 });

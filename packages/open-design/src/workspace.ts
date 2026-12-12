@@ -640,6 +640,13 @@ export interface ClipInput {
 	selectionHtml?: string;
 	/** Base64 PNG bytes (no `data:` prefix), as captured by the relay. */
 	screenshotPng?: string;
+	/**
+	 * Caller-chosen idempotency key for a clip that creates a project (a UUID, for instance). It is
+	 * reused verbatim as the new project's id, so retrying a clip whose response was lost lands on the
+	 * same project instead of creating a second one. It is ignored when the clip targets an existing
+	 * project or a brand, which are already addressed by `target`.
+	 */
+	clientRequestId?: string;
 	target: ClipTarget;
 }
 

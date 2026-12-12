@@ -48,6 +48,8 @@ interface ParsedClip {
 	html?: string;
 	selectionHtml?: string;
 	screenshotPng?: Buffer;
+	/** Caller idempotency key that becomes the created project's id. */
+	clientRequestId?: string;
 	target: ParsedClipTarget;
 }
 
@@ -116,13 +118,21 @@ async function clip(client: OpenDesignClient, options: OpenDesignRequest): Promi
  * Brand-targeted clip: reserve a brand, then run the programmatic extraction
  * against the rendered page the browser captured. Without `html` the daemon
  * only starts the URL-driven background pass, so there is no kit to return yet.
+ *
+ * The brand name is the `description` slot of `POST /api/brands` (the daemon
+ * reads `url`, `description`, `designMd` and `locale`); the panel's mandatory
+ * "Brand name" therefore lands in `target.newProjectName`. Neither brand route
+ * takes the picked element or a screenshot — `POST /api/brands/:id/extract-from-html`
+ * reads `html`, `css` and `baseUrl` only — so `selectionHtml` and
+ * `screenshotPng` stay project-clip fields and are never forwarded here.
  */
 async function clipAsBrand(
 	client: OpenDesignClient,
 	input: ParsedClip,
 	signal: AbortSignal | undefined,
 ): Promise<Response> {
-	const created = await client.send("/api/brands", jsonInit({ url: input.url, description: input.title }, signal));
+	const description = input.target.newProjectName ?? input.title;
+	const created = await client.send("/api/brands", jsonInit({ url: input.url, description }, signal));
 	if (input.html === undefined) return Response.json({} satisfies ClipResponse);
 
 	const brandId = requireResponseId(await readJsonRecord(created, "brand extraction"), "brand extraction");
@@ -137,8 +147,9 @@ async function clipAsBrand(
 /**
  * Project-targeted clip. An existing `target.projectId` is verified and its
  * file inventory read first so the capture never overwrites an existing file;
- * otherwise a fresh UUID project is created and the capture becomes its
- * `index.html` entry.
+ * otherwise a project is created — under `clientRequestId` when the caller
+ * supplied one, so a retried clip lands on the project its first attempt made
+ * instead of minting a second one.
  */
 async function clipToProject(
 	client: OpenDesignClient,
@@ -146,21 +157,26 @@ async function clipToProject(
 	signal: AbortSignal | undefined,
 ): Promise<Response> {
 	const existingId = input.target.projectId;
-	const created = existingId === undefined;
-	const projectId = existingId ?? crypto.randomUUID();
+	const projectId = existingId ?? input.clientRequestId ?? crypto.randomUUID();
+	let created = false;
 	let usedNames = new Set<string>();
 
 	try {
 		let project: Project;
-		if (created) {
-			project = await createProject(client, projectId, input, signal);
-		} else {
+		if (existingId !== undefined) {
 			const [fetched, names] = await Promise.all([
 				fetchProject(client, projectId, signal),
 				listProjectFileNames(client, projectId, signal),
 			]);
 			project = fetched;
 			usedNames = names;
+		} else {
+			const outcome = await createOrAdoptProject(client, projectId, input, signal);
+			project = outcome.project;
+			created = outcome.created;
+			// A retried clip continues in the project the first attempt created, so the capture must
+			// land beside that attempt's files instead of replacing its `index.html`.
+			if (!created) usedNames = await listProjectFileNames(client, projectId, signal);
 		}
 
 		const pageName = nextFileName(usedNames, created ? "index" : "clip", ".html");
@@ -193,6 +209,35 @@ async function clipToProject(
 		// an existing project is left exactly as it was before the clip.
 		if (created) await deleteProjectQuietly(client, projectId, signal);
 		throw error;
+	}
+}
+
+/**
+ * Create the clip's project, or adopt the one a previous attempt with the same
+ * `clientRequestId` created. The daemon refuses a second create for the same id
+ * (`UNIQUE constraint failed: projects.id`), which is exactly the lost-response
+ * retry this key exists for; the project is then verified through the detail
+ * route so only an existing project is adopted. Any other create failure, and
+ * every clip without a key, keeps its original error.
+ */
+async function createOrAdoptProject(
+	client: OpenDesignClient,
+	id: string,
+	input: ParsedClip,
+	signal: AbortSignal | undefined,
+): Promise<{ project: Project; created: boolean }> {
+	try {
+		return { project: await createProject(client, id, input, signal), created: true };
+	} catch (error) {
+		if (input.clientRequestId === undefined) throw error;
+		let adopted: Project;
+		try {
+			adopted = await fetchProject(client, id, signal);
+		} catch {
+			// The id names no project, so the create failed for its own reason.
+			throw error;
+		}
+		return { project: adopted, created: false };
 	}
 }
 
@@ -281,6 +326,7 @@ function parseClip(body: unknown): ParsedClip {
 	const html = optionalHtml(record.html, "html");
 	const selectionHtml = optionalHtml(record.selectionHtml, "selectionHtml");
 	const screenshotPng = optionalPng(record.screenshotPng);
+	const clientRequestId = optionalClientRequestId(record.clientRequestId);
 	const target = parseTarget(record.target);
 	return {
 		url,
@@ -288,8 +334,21 @@ function parseClip(body: unknown): ParsedClip {
 		...(html === undefined ? {} : { html }),
 		...(selectionHtml === undefined ? {} : { selectionHtml }),
 		...(screenshotPng === undefined ? {} : { screenshotPng }),
+		...(clientRequestId === undefined ? {} : { clientRequestId }),
 		target,
 	};
+}
+
+/**
+ * The caller's idempotency key for a clip that creates a project. It becomes
+ * the project id, so it must satisfy the daemon's project id grammar; an empty
+ * value is treated as absent.
+ */
+function optionalClientRequestId(value: unknown): string | undefined {
+	if (value === undefined || value === null) return undefined;
+	if (typeof value !== "string") throw badRequest("clientRequestId must be a string");
+	if (value.trim().length === 0) return undefined;
+	return requireProjectId(value, "clientRequestId");
 }
 
 function parseTarget(value: unknown): ParsedClipTarget {
@@ -328,10 +387,10 @@ function parseTarget(value: unknown): ParsedClipTarget {
 }
 
 /** Constrain an id to the daemon's safe project id grammar (no traversal). */
-function requireProjectId(value: string): string {
+function requireProjectId(value: string, field = "target.projectId"): string {
 	const id = value.trim();
 	if (id.length === 0 || id.length > 128 || /^\.+$/.test(id) || !/^[A-Za-z0-9._-]+$/.test(id)) {
-		throw badRequest("target.projectId is not a safe Open Design project id");
+		throw badRequest(`${field} is not a safe Open Design project id`);
 	}
 	return id;
 }

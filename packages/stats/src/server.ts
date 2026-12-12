@@ -512,6 +512,9 @@ function readAllowedHosts(bindHostname: string): AllowedHosts {
 /** Header a same-origin dashboard page must echo on Open Design writes; minted per serving process. */
 const OPEN_DESIGN_TOKEN_HEADER = "X-Omp-OpenDesign-Token";
 
+/** Refusal signal for a write whose origin and action header are fine but whose write token is missing or stale. */
+const OPEN_DESIGN_TOKEN_STALE_HEADER = "X-Omp-OpenDesign-Token-Stale";
+
 /** Header names that prove a request came through a proxy; Open Design refuses those outright. */
 function hasProxyHeaders(req: Request): boolean {
 	for (const name of req.headers.keys()) {
@@ -608,10 +611,14 @@ function createDashboardServer(
 		}),
 		// Origin and the action header are forgeable by curl; the per-process token is what proves the caller is
 		// this dashboard's own page. It gates every write, so preview-scope minting is covered by the same rule.
-		authorizeWrite: req =>
-			req.headers.get("origin") === new URL(req.url).origin &&
-			req.headers.get(STATS_ACTION_HEADER) === "1" &&
-			req.headers.get(OPEN_DESIGN_TOKEN_HEADER) === openDesignSession,
+		authorizeWrite: req => {
+			const originOk = req.headers.get("origin") === new URL(req.url).origin;
+			const actionOk = req.headers.get(STATS_ACTION_HEADER) === "1";
+			if (!originOk || !actionOk) return false;
+			return req.headers.get(OPEN_DESIGN_TOKEN_HEADER) === openDesignSession
+				? true
+				: { authorized: false, headers: { [OPEN_DESIGN_TOKEN_STALE_HEADER]: "1" } };
+		},
 	});
 	const server = Bun.serve({
 		port,
