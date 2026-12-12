@@ -246,8 +246,14 @@ describe("OpenDesignClient", () => {
 					headers: { "content-type": "image/png" },
 				});
 			}
-			if (request.path === "/api/projects/p1/files/notes.md/preview") {
-				return Response.json({ kind: "markdown", content: "# notes" });
+			if (request.path === "/api/projects/p1/raw/notes.md") {
+				return new Response("# notes", { headers: { "content-type": "text/markdown; charset=utf-8" } });
+			}
+			if (request.path === "/api/projects/p1/raw/document.pdf") {
+				return new Response("%PDF-1.4", { headers: { "content-type": "application/pdf" } });
+			}
+			if (request.path === "/api/projects/p1/files/report.docx/preview") {
+				return Response.json({ kind: "document", title: "report.docx", sections: [] });
 			}
 			if (request.path === "/api/projects/p1/files") return Response.json({ files: [] });
 			return new Response(`unexpected ${request.path}`, { status: 500 });
@@ -262,13 +268,21 @@ describe("OpenDesignClient", () => {
 		expect(image.headers.get("content-type")).toBe("image/png");
 		expect(daemon.requests[1]?.path).toBe("/api/projects/p1/raw/folder/hero.png");
 
-		const document = await client.request("filePreview", { id: "p1", name: "notes.md" });
+		const markdown = await client.request("filePreview", { id: "p1", name: "notes.md" });
+		expect(await markdown.text()).toBe("# notes");
+		expect(daemon.requests[2]?.path).toBe("/api/projects/p1/raw/notes.md");
+
+		const pdf = await client.request("filePreview", { id: "p1", name: "document.pdf" });
+		expect(pdf.headers.get("content-type")).toBe("application/pdf");
+		expect(daemon.requests[3]?.path).toBe("/api/projects/p1/raw/document.pdf");
+
+		const document = await client.request("filePreview", { id: "p1", name: "report.docx" });
 		expect(document.headers.get("content-type")).toContain("application/json");
-		expect(daemon.requests[2]?.path).toBe("/api/projects/p1/files/notes.md/preview");
+		expect(daemon.requests[4]?.path).toBe("/api/projects/p1/files/report.docx/preview");
 
 		await client.request("files", { id: "p1", query: { since: "5" } });
-		expect(daemon.requests[3]?.path).toBe("/api/projects/p1/files");
-		expect(daemon.requests[3]?.search).toBe("?since=5");
+		expect(daemon.requests[5]?.path).toBe("/api/projects/p1/files");
+		expect(daemon.requests[5]?.search).toBe("?since=5");
 	});
 
 	it("accepts the daemon's colon-bearing catalog ids and still refuses unsafe ids", async () => {
@@ -295,5 +309,196 @@ describe("OpenDesignClient", () => {
 			expect(error.status).toBe(400);
 		}
 		expect(daemon.requests).toHaveLength(before);
+	});
+
+	it("bounds error bodies, redacts paths and refuses spoofed transport codes", async () => {
+		let produced = 0;
+		let cancelled = false;
+		const bounded = new OpenDesignClient({
+			daemonUrl: "http://127.0.0.1:7456",
+			fetch: async () =>
+				new Response(
+					new ReadableStream<Uint8Array>({
+						pull(controller) {
+							produced++;
+							controller.enqueue(new Uint8Array(128 * 1024));
+						},
+						cancel() {
+							cancelled = true;
+						},
+					}),
+					{ status: 500 },
+				),
+		});
+		const oversized = clientError(await rejectionOf(bounded.request("projects")));
+		expect(oversized.code).toBe("DAEMON_ERROR");
+		expect(oversized.message.length).toBeLessThanOrEqual(300);
+		expect(produced).toBeLessThanOrEqual(2);
+		expect(cancelled).toBe(true);
+
+		const daemon = startDaemon(request => {
+			if (request.path === "/api/runs/r1") {
+				return Response.json(
+					{ error: "FORBIDDEN", message: "Team owns '/home/u/My Projects/x.html'" },
+					{ status: 403 },
+				);
+			}
+			return Response.json({ error: { code: "TIMEOUT", message: "timed out remotely" } }, { status: 400 });
+		});
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+		const refused = clientError(await rejectionOf(client.request("run", { id: "r1" })));
+		expect(refused.code).toBe("FORBIDDEN");
+		expect(refused.status).toBe(403);
+		expect(refused.message).toContain("Team owns");
+		expect(refused.message).not.toContain("/home");
+		expect(refused.message).not.toContain("My Projects");
+
+		// A daemon body cannot impersonate the client's transport-only categories.
+		const spoofed = clientError(await rejectionOf(client.request("projects")));
+		expect(spoofed.code).toBe("BAD_REQUEST");
+		expect(spoofed.status).toBe(400);
+	});
+
+	it("maps caller aborts to typed timeouts and marks write outcomes unknown", async () => {
+		let calls = 0;
+		const client = new OpenDesignClient({
+			daemonUrl: "http://127.0.0.1:7456",
+			fetch: (_input, init) => {
+				calls++;
+				return new Promise<Response>((_resolve, reject) => {
+					init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), {
+						once: true,
+					});
+				});
+			},
+		});
+
+		const read = new AbortController();
+		const readPending = client.request("projects", { signal: read.signal });
+		read.abort();
+		const aborted = clientError(await rejectionOf(readPending));
+		expect(aborted.code).toBe("TIMEOUT");
+		expect(aborted.status).toBe(408);
+		expect(aborted.outcomeUnknown).toBeUndefined();
+
+		const write = new AbortController();
+		const writePending = client.request("createProject", { body: { name: "Demo" }, signal: write.signal });
+		write.abort();
+		const abortedWrite = clientError(await rejectionOf(writePending));
+		expect(abortedWrite.code).toBe("TIMEOUT");
+		expect(abortedWrite.outcomeUnknown).toBe(true);
+		expect(calls).toBe(2);
+	});
+
+	it("flags a timed-out non-idempotent write as an unknown outcome", async () => {
+		let calls = 0;
+		const client = new OpenDesignClient({
+			daemonUrl: "http://127.0.0.1:7456",
+			timeoutMs: 20,
+			fetch: (_input, init) => {
+				calls++;
+				return new Promise<Response>((_resolve, reject) => {
+					init?.signal?.addEventListener("abort", () => reject(new DOMException("timed out", "TimeoutError")), {
+						once: true,
+					});
+				});
+			},
+		});
+		const timedOut = clientError(await rejectionOf(client.request("createProject", { body: { name: "Demo" } })));
+		expect(timedOut.code).toBe("TIMEOUT");
+		expect(timedOut.outcomeUnknown).toBe(true);
+		// A write is never replayed automatically.
+		expect(calls).toBe(1);
+	});
+
+	it("retries a read once and never replays a write", async () => {
+		let reads = 0;
+		const flaky = new OpenDesignClient({
+			daemonUrl: "http://127.0.0.1:7456",
+			fetch: async () => {
+				reads++;
+				if (reads === 1) throw new TypeError("connection reset");
+				return Response.json({ projects: [] });
+			},
+		});
+		expect((await flaky.request("projects")).projects).toEqual([]);
+		expect(reads).toBe(2);
+
+		let writes = 0;
+		const write = new OpenDesignClient({
+			daemonUrl: "http://127.0.0.1:7456",
+			fetch: async () => {
+				writes++;
+				throw new TypeError("connection reset");
+			},
+		});
+		const unreachable = clientError(await rejectionOf(write.request("createProject", { body: { name: "Demo" } })));
+		expect(unreachable.code).toBe("UNREACHABLE");
+		expect(writes).toBe(1);
+	});
+
+	it("forwards a stable critique request id and the daemon's reasoning field", async () => {
+		const daemon = startDaemon(() => Response.json({ runId: "r1" }));
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+		const body = {
+			clientRequestId: "critique-request-7",
+			effort: "high",
+			fileName: 'a"b.html',
+			message: "tighten the hierarchy",
+		};
+
+		await client.request("critique", { id: "p1", body });
+		await client.request("critique", { id: "p1", body });
+
+		for (const request of daemon.requests) {
+			const sent = JSON.parse(request.body) as Record<string, unknown>;
+			expect(sent.clientRequestId).toBe("critique-request-7");
+			expect(sent.reasoning).toBe("high");
+			expect(sent).not.toHaveProperty("effort");
+			expect(String(sent.message)).toContain(JSON.stringify('a"b.html'));
+		}
+	});
+
+	it("rejects a colon project id while keeping colon catalog ids valid", async () => {
+		let calls = 0;
+		const client = new OpenDesignClient({
+			daemonUrl: "http://127.0.0.1:7456",
+			fetch: async () => {
+				calls++;
+				return Response.json({ project: { id: "unused", name: "Demo" } });
+			},
+		});
+		const error = clientError(await rejectionOf(client.request("createProject", { body: { id: "a:b" } })));
+		expect(error.code).toBe("BAD_REQUEST");
+		expect(calls).toBe(0);
+	});
+
+	it("applies the ZIP ceiling to a caller-provided FormData and rejects invalid tokens", async () => {
+		let calls = 0;
+		const client = new OpenDesignClient({
+			daemonUrl: "http://127.0.0.1:7456",
+			fetch: async () => {
+				calls++;
+				return Response.json({});
+			},
+		});
+		const form = new FormData();
+		form.set("file", new Blob([], { type: "application/zip" }), "empty.zip");
+		const empty = clientError(await rejectionOf(client.request("importClaudeDesign", { body: form })));
+		expect(empty.code).toBe("BAD_REQUEST");
+		expect(empty.status).toBe(400);
+
+		const invalid = new OpenDesignClient({
+			daemonUrl: "http://127.0.0.1:7456",
+			token: "秘密",
+			fetch: async () => {
+				calls++;
+				return Response.json({});
+			},
+		});
+		expect(invalid.hasToken).toBe(false);
+		const status = await invalid.status();
+		expect(status.errorCode).toBe("BAD_REQUEST");
+		expect(calls).toBe(0);
 	});
 });

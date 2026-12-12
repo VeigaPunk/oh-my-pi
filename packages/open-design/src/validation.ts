@@ -6,6 +6,17 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** The pinned daemon's project-id grammar (`apps/daemon/src/projects.ts#isSafeId`). */
+export function isSafeProjectId(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		value.length > 0 &&
+		value.length <= 128 &&
+		!/^\.+$/.test(value) &&
+		/^[A-Za-z0-9._-]+$/.test(value)
+	);
+}
+
 /** Validate a project-relative path, including its percent-encoded form. */
 export function isProjectRelativePath(name: unknown): name is string {
 	const control = /[\u0000-\u001f\u007f]/;
@@ -26,11 +37,12 @@ export function isProjectRelativePath(name: unknown): name is string {
 		try {
 			decoded = decodeURIComponent(segment);
 		} catch {
-			continue;
+			return false;
 		}
 		if (
 			decoded.includes("\\") ||
 			control.test(decoded) ||
+			/%[0-9a-f]{2}/i.test(decoded) ||
 			decoded.split("/").some(part => part.length === 0 || part === "." || part === "..")
 		) {
 			return false;
@@ -39,11 +51,28 @@ export function isProjectRelativePath(name: unknown): name is string {
 	return true;
 }
 
-/** Absolute POSIX paths (two or more segments), Windows paths, file URLs and home-relative paths. */
+/**
+ * Absolute POSIX paths (quoted ones survive spaces), Windows paths, UNC paths,
+ * file URLs and home-relative paths. Proxy URL paths (`/api/…`, `/preview/…`)
+ * are not filesystem paths and stay readable for diagnostics.
+ */
 export function redactPaths(message: string): string {
-	return message
+	const text = message
 		.replace(/\bfile:\/\/[^\s"']+/gi, "[path]")
+		// Quoted paths keep their spaces: daemon errors quote absolute paths.
+		.replace(/(['"])([^'"\n]*\/[^'"\n]*)\1/g, (match, quote: string, inner: string) =>
+			inner.startsWith("/") || inner.startsWith("~/") || /^[A-Za-z]:\\/.test(inner) || inner.startsWith("\\\\")
+				? `${quote}[path]${quote}`
+				: match,
+		)
 		.replace(/\b[A-Za-z]:\\[^\s"']+/g, "[path]")
-		.replace(/~\/[^\s"']*/g, "[path]")
-		.replace(/\/(?:[A-Za-z0-9._@%+~-]+\/)+[A-Za-z0-9._@%+~-]*/g, "[path]");
+		.replace(/\\\\[^\s"'`\\]+(?:\\[^\s"'`\\]+)+/g, "[path]")
+		.replace(
+			/\/(?:etc|tmp|root|home|Users|var|usr|opt|mnt|media|srv|private|System|Volumes|fast|scratch)\b[^\s"'`]*/g,
+			"[path]",
+		)
+		.replace(/~\/[^\s"'`]+/g, "[path]");
+	return text.replace(/\/(?:[^\s"'`]+\/)+[^\s"'`]*/g, token =>
+		token === "/api" || token.startsWith("/api/") || token.startsWith("/preview/") ? token : "[path]",
+	);
 }

@@ -21,6 +21,10 @@ export interface OpenDesignStatus {
 	version: string | null;
 	/** True when the proxy has a daemon token configured (never the token itself). */
 	auth: boolean;
+	/** Typed failure code when the health probe failed; absent while reachable. */
+	errorCode?: string;
+	/** Short sanitized reason for a failed probe; never carries the token or raw daemon text. */
+	detail?: string;
 }
 
 // ── Projects ────────────────────────────────────────────────────────────────

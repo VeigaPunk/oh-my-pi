@@ -17,6 +17,8 @@ import {
 	type OpenDesignResponses,
 	previewScopePath,
 } from "./contract";
+import { isSafePreviewPath, PREVIEW_SCOPE_PATTERN } from "./preview-scope";
+import { isRecord } from "./validation";
 
 /** Fetch shape accepted by the client, injected for browsers and tests. */
 export type OpenDesignBrowserFetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -118,6 +120,9 @@ const STREAM_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
 	installPlugin: true,
 };
 
+/** A daemon SSE line or event may not grow without bound in browser memory. */
+const SSE_BUFFER_LIMIT = 1024 * 1024;
+
 /** Whether an action resolves to a raw `Response` on both sides of the proxy. */
 export function isRawResponse(action: OpenDesignAction): boolean {
 	return RAW_RESPONSE_ACTIONS[action] === true;
@@ -167,9 +172,18 @@ export function createOpenDesignBrowserClient(options: OpenDesignBrowserClientOp
 		if (!response.ok) throw await createHttpError(response, action);
 		if (isRawResponse(action)) return response as OpenDesignResponses[K];
 
+		let payload: unknown;
 		try {
-			return (await response.json()) as OpenDesignResponses[K];
+			payload = await response.json();
 		} catch (error) {
+			if (isAbortError(error) || requestOptions.signal?.aborted) {
+				throw new OpenDesignBrowserError(`Open Design ${action} response was aborted`, {
+					code: "TIMEOUT",
+					status: 408,
+					action,
+					cause: error,
+				});
+			}
 			throw new OpenDesignBrowserError(`Open Design returned invalid JSON for ${action}`, {
 				code: "INVALID_RESPONSE",
 				status: response.status,
@@ -177,6 +191,14 @@ export function createOpenDesignBrowserClient(options: OpenDesignBrowserClientOp
 				cause: error,
 			});
 		}
+		if (!isRecord(payload)) {
+			throw new OpenDesignBrowserError(`Open Design returned a non-object body for ${action}`, {
+				code: "INVALID_RESPONSE",
+				status: response.status,
+				action,
+			});
+		}
+		return payload as unknown as OpenDesignResponses[K];
 	};
 
 	const events = async function* (
@@ -186,11 +208,17 @@ export function createOpenDesignBrowserClient(options: OpenDesignBrowserClientOp
 		yield* readOpenDesignEvents(await request("runEvents", { id, signal }));
 	};
 
-	const previewScopeUrl = (scope: string, path = "index.html"): string =>
-		`${baseUrl}/${OPEN_DESIGN_PREVIEW_SEGMENT}/${encodeURIComponent(scope)}/${path
-			.split("/")
-			.map(segment => encodeURIComponent(segment))
-			.join("/")}`;
+	const previewScopeUrl = (scope: string, path = "index.html"): string => {
+		if (!PREVIEW_SCOPE_PATTERN.test(scope)) {
+			throw new OpenDesignBrowserError("Open Design preview scope id is malformed", { code: "BAD_REQUEST" });
+		}
+		if (!isSafePreviewPath(path)) {
+			throw new OpenDesignBrowserError("Open Design preview path must be project-relative", {
+				code: "BAD_REQUEST",
+			});
+		}
+		return `${baseUrl}/${OPEN_DESIGN_PREVIEW_SEGMENT}/${scope}/${path.replace(/[^/]+/g, encodeURIComponent)}`;
+	};
 
 	const createPreviewScope = async (
 		projectId: string,
@@ -229,7 +257,7 @@ export function createOpenDesignBrowserClient(options: OpenDesignBrowserClientOp
 				cause: error,
 			});
 		}
-		if (!isPreviewScopePayload(payload)) {
+		if (!isPreviewScopePayload(payload, baseUrl)) {
 			throw new OpenDesignBrowserError("Open Design returned an invalid preview scope", {
 				code: "INVALID_RESPONSE",
 				status: response.status,
@@ -238,20 +266,20 @@ export function createOpenDesignBrowserClient(options: OpenDesignBrowserClientOp
 		return payload;
 	};
 
-	const client = { request, url, events, createPreviewScope, previewScopeUrl } as OpenDesignBrowserClient;
-	for (const action of Object.keys(OPEN_DESIGN_ROUTES) as OpenDesignAction[]) {
-		Object.defineProperty(client, action, {
-			enumerable: true,
-			value: (requestOptions?: OpenDesignRequestOptions) => request(action, requestOptions),
-		});
-	}
-	return client;
+	const actions = Object.fromEntries(
+		(Object.keys(OPEN_DESIGN_ROUTES) as OpenDesignAction[]).map(action => [
+			action,
+			(requestOptions?: OpenDesignRequestOptions) => request(action, requestOptions),
+		]),
+	);
+	return { request, url, events, createPreviewScope, previewScopeUrl, ...actions } as OpenDesignBrowserClient;
 }
 
 /** Decode one SSE response body (run events, plugin install progress). */
 export async function* readOpenDesignEvents(
 	response: Response,
 ): AsyncGenerator<OpenDesignServerSentEvent, void, undefined> {
+	if (!response.ok) throw await createHttpError(response);
 	if (!response.body) {
 		throw new OpenDesignBrowserError("Open Design event stream has no body", {
 			code: "INVALID_RESPONSE",
@@ -269,7 +297,15 @@ export async function* readOpenDesignEvents(
 	try {
 		for (;;) {
 			const { done, value } = await reader.read();
-			if (value) buffer += decoder.decode(value, { stream: true });
+			if (value) {
+				buffer += decoder.decode(value, { stream: true });
+				if (buffer.length > SSE_BUFFER_LIMIT) {
+					throw new OpenDesignBrowserError("Open Design event stream sent an oversized line", {
+						code: "INVALID_RESPONSE",
+						status: response.status,
+					});
+				}
+			}
 			if (done) buffer += decoder.decode();
 
 			for (;;) {
@@ -318,6 +354,12 @@ export async function* readOpenDesignEvents(
 						break;
 					case "data":
 						data += `${fieldValue}\n`;
+						if (data.length > SSE_BUFFER_LIMIT) {
+							throw new OpenDesignBrowserError("Open Design event stream sent an oversized event", {
+								code: "INVALID_RESPONSE",
+								status: response.status,
+							});
+						}
 						break;
 					case "id":
 						if (!fieldValue.includes("\0")) eventId = fieldValue;
@@ -347,7 +389,17 @@ function normalizeBaseUrl(baseUrl: string): string {
 			code: "BAD_REQUEST",
 		});
 	}
-	return trimmed.replace(/\/+$/, "");
+	const normalized = trimmed.replace(/\/+$/, "");
+	if (
+		normalized.length === 0 ||
+		normalized.startsWith("//") ||
+		(!normalized.startsWith("/") && !/^https?:\/\//.test(normalized))
+	) {
+		throw new OpenDesignBrowserError("Open Design base URL must be root-relative or absolute http(s)", {
+			code: "BAD_REQUEST",
+		});
+	}
+	return normalized;
 }
 
 function buildUrl(baseUrl: string, action: OpenDesignAction, options: OpenDesignRequestOptions): string {
@@ -495,18 +547,20 @@ function errorCode(status: number, serverCode: unknown): OpenDesignErrorCode {
 
 function isAbortError(error: unknown): boolean {
 	if (typeof error !== "object" || error === null || !("name" in error)) return false;
-	return error.name === "AbortError";
+	return error.name === "AbortError" || error.name === "TimeoutError";
 }
 
-/** Shape check for a minted scope: opaque token, prefixed URL path, numeric expiry. */
-function isPreviewScopePayload(value: unknown): value is OpenDesignPreviewScope {
+/** A minted scope must stay under this proxy's preview prefix before it reaches an iframe src. */
+function isPreviewScopePayload(value: unknown, baseUrl: string): value is OpenDesignPreviewScope {
 	if (value === null || typeof value !== "object") return false;
 	const record: Record<string, unknown> = value as Record<string, unknown>;
+	const relativePrefix = `${OPEN_DESIGN_PREFIX}/${OPEN_DESIGN_PREVIEW_SEGMENT}/${record.scope}/`;
+	const proxyPrefix = `${baseUrl}/${OPEN_DESIGN_PREVIEW_SEGMENT}/${record.scope}/`;
 	return (
 		typeof record.scope === "string" &&
-		record.scope.length > 0 &&
+		PREVIEW_SCOPE_PATTERN.test(record.scope) &&
 		typeof record.url === "string" &&
-		record.url.length > 0 &&
+		(record.url.startsWith(relativePrefix) || record.url.startsWith(proxyPrefix)) &&
 		typeof record.expiresAt === "number" &&
 		Number.isFinite(record.expiresAt)
 	);

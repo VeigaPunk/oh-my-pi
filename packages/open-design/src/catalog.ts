@@ -110,7 +110,10 @@ export interface DesignSystem {
 	teamSynced?: boolean;
 	/** Present in the caller's team-resource index; display membership only. */
 	teamShared?: boolean;
-	/** Per-caller mutation verdict; only the single-item GET computes it. */
+	/**
+	 * Per-caller mutation verdict. The single-item GET always computes it; the list computes it only
+	 * for `teamSynced` entries, and its absence on a personal or built-in entry means mutable.
+	 */
 	canMutate?: boolean;
 }
 
