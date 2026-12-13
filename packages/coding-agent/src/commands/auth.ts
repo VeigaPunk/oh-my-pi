@@ -5,7 +5,7 @@
  * store (`agent.db`) as JSON — API keys and OAuth logins, refresh tokens
  * included. `omp auth import <file>` merges such a file into the local store:
  * an imported OAuth login replaces the stored login of the same provider
- * account, an imported API key replaces the provider's stored API key, and
+ * account, the file's API keys replace the provider's stored API keys, and
  * everything else is kept. `omp auth key` prints the master key that encrypts
  * `agent.db`; `omp auth key <key|->` installs one and re-encrypts under it.
  */
@@ -130,8 +130,8 @@ export function parseAuthExport(text: string, source = "credential file"): AuthE
 
 /**
  * Whether importing `incoming` for `provider` replaces the stored `existing`
- * credential: an API key replaces the provider's API key; an OAuth login
- * replaces the stored login of the same account.
+ * credential: an API key replaces any stored API key of the provider; an
+ * OAuth login replaces the stored login of the same account.
  */
 function replacesCredential(provider: string, existing: AuthCredential, incoming: AuthCredential): boolean {
 	if (incoming.type === "api_key") return existing.type === "api_key";
@@ -143,9 +143,35 @@ function replacesCredential(provider: string, existing: AuthCredential, incoming
 }
 
 /**
- * Merge `data` into `store`, one provider at a time: stored credentials that
- * an imported one replaces (same provider and account) are swapped for it,
- * all others are kept. Each provider is written in one store transaction.
+ * Whether `later` in an import file supersedes the `earlier` entry: an API key
+ * the store treats as the same key, or an OAuth login that would replace
+ * `earlier` in the store.
+ */
+function supersedesImported(provider: string, earlier: AuthCredential, later: AuthCredential): boolean {
+	if (later.type === "api_key") return matchesReplacementCredential(provider, earlier, null, later);
+	return replacesCredential(provider, earlier, later);
+}
+
+/**
+ * Collapse credentials of one file that supersede each other (the same API
+ * key, or the same OAuth account), keeping the last one in the file.
+ */
+function dedupeCredentials(provider: string, credentials: AuthCredential[]): AuthCredential[] {
+	let unique: AuthCredential[] = [];
+	for (const credential of credentials) {
+		unique = unique.filter(earlier => !supersedesImported(provider, earlier, credential));
+		unique.push(credential);
+	}
+	return unique;
+}
+
+/**
+ * Merge `data` into `store`, one provider at a time. Against the credentials
+ * stored before the import, the file's API keys replace the provider's API
+ * keys and each imported OAuth login replaces the stored login of the same
+ * account; all other stored credentials are kept. Credentials repeated in the
+ * file collapse to the last one. Each provider is written in one store
+ * transaction, and `imported` counts the file's credentials that were stored.
  */
 export async function importAuthCredentials(
 	store: Pick<AuthCredentialStore, "listAuthCredentials" | "replaceAuthCredentials">,
@@ -157,15 +183,18 @@ export async function importAuthCredentials(
 		if (list) list.push(credential);
 		else byProvider.set(provider, [credential]);
 	}
-	for (const [provider, incoming] of byProvider) {
-		let merged = store.listAuthCredentials(provider).map(row => row.credential);
-		for (const credential of incoming) {
-			merged = merged.filter(existing => !replacesCredential(provider, existing, credential));
-			merged.push(credential);
-		}
+	let imported = 0;
+	for (const [provider, fileCredentials] of byProvider) {
+		const stored = store.listAuthCredentials(provider).map(row => row.credential);
+		const incoming = dedupeCredentials(provider, fileCredentials);
+		const merged = stored.filter(
+			existing => !fileCredentials.some(credential => replacesCredential(provider, existing, credential)),
+		);
+		merged.push(...incoming);
 		await store.replaceAuthCredentials(provider, merged);
+		imported += incoming.length;
 	}
-	return { imported: data.credentials.length, providers: [...byProvider.keys()] };
+	return { imported, providers: [...byProvider.keys()] };
 }
 
 /**
