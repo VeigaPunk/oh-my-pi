@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Mistral requests made with a `/login mistral` (Vibe sign-in) key now count against the plan's Vibe Code quota instead of pay-as-you-go API credits
+
 ## [19.6.0] - 2026-12-12
 
 ### Added

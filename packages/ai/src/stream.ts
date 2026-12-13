@@ -976,6 +976,7 @@ function streamSimpleRequest<TApi extends Api>(
 					apiKey: resolvedApiKeyBearer(resolved),
 					credentialId,
 					oauthIdentity: credential?.oauthIdentity,
+					loginSubscription: credential?.loginSubscription,
 					...(withheldTier ? { serviceTier: undefined } : {}),
 				};
 				const inner = streamSimpleRequest(model, context, attemptOptions);
@@ -1555,6 +1556,7 @@ function mapOptionsForApi<TApi extends Api>(
 		apiKey: apiKey ?? (typeof options?.apiKey === "string" ? options.apiKey : undefined),
 		credentialId: options?.credentialId,
 		oauthIdentity: options?.oauthIdentity,
+		loginSubscription: options?.loginSubscription,
 		cacheRetention: options?.cacheRetention,
 		headers: options?.headers,
 		initiatorOverride: options?.initiatorOverride,

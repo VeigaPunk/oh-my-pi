@@ -5,6 +5,9 @@
 ### Added
 
 - `keys.setConfig` accepts an ordered list of key references; requests use the first unblocked entry, and `limits.rotate`/`limits.markReached` block a rejected entry so requests fall over to the next one ([#18247](https://github.com/can1357/oh-my-pi/pull/18247) by [@VeigaPunk](https://github.com/VeigaPunk))
+### Fixed
+
+- Fixed `/login mistral` (Mistral Vibe sign-in) requests being billed to pay-as-you-go API credits, failing with 402 `billing_api_budget_exhausted` once those ran out, instead of the plan's Vibe Code quota
 
 ## [19.6.0] - 2026-12-12
 
