@@ -33,7 +33,7 @@ console.log("The export test skips itself when the pinned export libraries canno
 
 const child = Bun.spawn([process.execPath, "test", "test/e2e/export.test.ts"], {
 	cwd: packageRoot,
-	env: { ...process.env, OMP_E2E_CHROME: chromium, OMP_E2E_SHOTS: shots },
+	env: { ...process.env, OMP_E2E: "1", OMP_E2E_CHROME: chromium, OMP_E2E_SHOTS: shots },
 	stdin: "inherit",
 	stdout: "inherit",
 	stderr: "inherit",

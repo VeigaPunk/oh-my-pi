@@ -230,7 +230,9 @@ describe("Open Design project media", () => {
 			...snapshot,
 			status: "failed",
 			endedAt: 210,
+			elapsed: 110,
 			progress: [message],
+			progressCount: 1,
 			error: { message, nextStep: "confirm-paid-resubmission", retryable: false, code: "WAIVER", apiKey: "never" },
 		};
 		const { browser } = setup(request => Response.json(request.method === "POST" ? failure : { tasks: [failure] }));
@@ -316,6 +318,79 @@ describe("Open Design project media", () => {
 		)) as OpenDesignError;
 		expect(read).toMatchObject({ code: "INVALID_RESPONSE" });
 		expect(read.outcomeUnknown).toBeUndefined();
+	});
+
+	it("validates media task list rows and keeps a valid row's progress metadata", async () => {
+		const row = {
+			taskId: "t1",
+			sequence: 2,
+			batchId: "batch-1",
+			batchIndex: 0,
+			batchSize: 2,
+			runId: "run-1",
+			status: "failed" as const,
+			startedAt: 100,
+			endedAt: 200,
+			elapsed: 100,
+			surface: "image",
+			model: generation.model,
+			progress: ["rendering", "saving"],
+			progressCount: 5,
+			file: { name: "outputs/movie.mp4", size: 401, path: "/home/private" },
+			error: { message: "provider unavailable", nextStep: "retry-later", retryable: true, apiKey: "never" },
+		};
+		const listed = (tasks: unknown[]) => {
+			const { browser } = setup(() => Response.json({ tasks }));
+			return browser.mediaTasks({ id: "p1" });
+		};
+
+		expect((await listed([row])).tasks).toEqual([
+			{
+				...row,
+				file: { name: "outputs/movie.mp4", size: 401 },
+				error: { message: "provider unavailable", nextStep: "retry-later", retryable: true },
+			},
+		]);
+		await expect(listed([])).resolves.toEqual({ tasks: [] });
+
+		for (const task of [
+			null,
+			"row",
+			{ ...row, taskId: 7 },
+			{ ...row, taskId: "." },
+			{ ...row, status: "exploded" },
+			{ ...row, startedAt: "100" },
+			{ ...row, endedAt: "soon" },
+			{ ...row, elapsed: "100" },
+			{ ...row, progress: [42] },
+			{ ...row, progressCount: -1 },
+			{ ...row, progress: ["a", "b"], progressCount: 1 },
+			{ ...row, progress: Array(9).fill("line"), progressCount: 9 },
+			{ ...row, sequence: 1.5 },
+			{ ...row, batchId: 7 },
+			{ ...row, batchIndex: -1 },
+			{ ...row, batchSize: 1.5 },
+			{ ...row, runId: null },
+			{ ...row, surface: null },
+			{ ...row, model: 7 },
+			{ ...row, file: 7 },
+			{ ...row, error: "private" },
+		]) {
+			const failure = (await rejectionOf(listed([task]))) as OpenDesignError;
+			expect(failure).toMatchObject({ code: "INVALID_RESPONSE", status: 502 });
+			expect(failure.outcomeUnknown).toBeUndefined();
+		}
+	});
+
+	it("keeps the write/list outcome distinction for unparseable bodies", async () => {
+		const { client } = setup(() => new Response("not json", { status: 200 }));
+		const generated = (await rejectionOf(
+			client.request("generateMedia", { id: "p1", body: { ...generation, confirm: true } }),
+		)) as OpenDesignError;
+		expect(generated).toMatchObject({ code: "INVALID_RESPONSE", status: 502, outcomeUnknown: true });
+		const listed = (await rejectionOf(client.request("mediaTasks", { id: "p1" }))) as OpenDesignError;
+		expect(listed).toMatchObject({ code: "INVALID_RESPONSE" });
+		expect(listed.outcomeUnknown).toBeUndefined();
 	});
 
 	it("flags a malformed generation body but not a malformed task list", async () => {

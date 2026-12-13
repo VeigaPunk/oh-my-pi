@@ -1,9 +1,11 @@
 /** OMP's media boundary. The daemon owns model capabilities, provider credentials and execution. */
-import { isAbortError, OpenDesignError } from "./client";
+import { readResponseText } from "./body";
+import { OpenDesignError } from "./client";
 import {
 	hasMediaConfirmation,
 	MEDIA_CONFIRMATION_REQUIRED,
 	MEDIA_FAILURE_NEXT_STEPS,
+	type ProjectMediaTask,
 	type ProjectMediaTaskError,
 	type ProjectMediaTaskFile,
 	type WaitMediaTaskRequest,
@@ -138,6 +140,79 @@ function taskError(value: unknown, redact: Redact, outcomeUnknown = false): Proj
 	return error;
 }
 
+/** A validated list row; optional fields are copied only when present and every string is bounded. */
+type ProjectMediaTaskRow = ProjectMediaTask;
+
+function mediaTaskRow(value: unknown, redact: Redact, outcomeUnknown = false): ProjectMediaTaskRow {
+	if (!isRecord(value)) invalidResponse(outcomeUnknown);
+	const { taskId, status, startedAt, endedAt, elapsed, progress, progressCount } = value;
+	if (
+		typeof taskId !== "string" ||
+		!/^[\w.-]{1,128}$/.test(taskId) ||
+		/^\.+$/.test(taskId) ||
+		(status !== "queued" &&
+			status !== "running" &&
+			status !== "done" &&
+			status !== "failed" &&
+			status !== "interrupted") ||
+		typeof startedAt !== "number" ||
+		!Number.isFinite(startedAt) ||
+		typeof elapsed !== "number" ||
+		!Number.isFinite(elapsed) ||
+		(endedAt !== null && (typeof endedAt !== "number" || !Number.isFinite(endedAt))) ||
+		typeof progressCount !== "number" ||
+		!Number.isSafeInteger(progressCount) ||
+		progressCount < 0 ||
+		!Array.isArray(progress) ||
+		progress.length > 8 ||
+		!progress.every(line => typeof line === "string") ||
+		progress.length > progressCount
+	)
+		invalidResponse(outcomeUnknown);
+	const row: ProjectMediaTaskRow = {
+		taskId,
+		status,
+		startedAt,
+		endedAt,
+		elapsed,
+		progressCount,
+		progress: progress.map(redact),
+	};
+	if (value.sequence !== undefined) {
+		if (typeof value.sequence !== "number" || !Number.isSafeInteger(value.sequence)) invalidResponse(outcomeUnknown);
+		row.sequence = value.sequence;
+	}
+	if (value.batchId !== undefined) {
+		if (typeof value.batchId !== "string") invalidResponse(outcomeUnknown);
+		row.batchId = value.batchId.slice(0, 128);
+	}
+	if (value.batchIndex !== undefined) {
+		if (typeof value.batchIndex !== "number" || !Number.isSafeInteger(value.batchIndex) || value.batchIndex < 0)
+			invalidResponse(outcomeUnknown);
+		row.batchIndex = value.batchIndex;
+	}
+	if (value.batchSize !== undefined) {
+		if (typeof value.batchSize !== "number" || !Number.isSafeInteger(value.batchSize) || value.batchSize < 0)
+			invalidResponse(outcomeUnknown);
+		row.batchSize = value.batchSize;
+	}
+	if (value.runId !== undefined) {
+		if (typeof value.runId !== "string") invalidResponse(outcomeUnknown);
+		row.runId = value.runId.slice(0, 128);
+	}
+	if (value.surface !== undefined) {
+		if (typeof value.surface !== "string") invalidResponse(outcomeUnknown);
+		row.surface = value.surface.slice(0, 64);
+	}
+	if (value.model !== undefined) {
+		if (typeof value.model !== "string") invalidResponse(outcomeUnknown);
+		row.model = value.model.slice(0, 1024);
+	}
+	if (value.file != null) row.file = taskFile(value.file, redact, outcomeUnknown);
+	if (value.error != null) row.error = taskError(value.error, redact, outcomeUnknown);
+	return row;
+}
+
 /** A provider failure is nested inside HTTP 200, including on the existing task-list route. */
 export async function mediaResponse(
 	response: Response,
@@ -149,22 +224,16 @@ export async function mediaResponse(
 	const outcomeUnknown = action !== "mediaTasks";
 	let data: unknown;
 	try {
-		data = await response.json();
+		data = JSON.parse(await readResponseText(response, { outcomeUnknown }));
 	} catch (error) {
-		if (isAbortError(error)) {
-			throw new OpenDesignError("TIMEOUT", "Open Design media response was aborted", 408, { outcomeUnknown });
-		}
+		// The reader owns abort (TIMEOUT) and unreadable-body (INVALID_RESPONSE) classification.
+		if (error instanceof OpenDesignError) throw error;
 		invalidResponse(outcomeUnknown);
 	}
 	if (!isRecord(data)) invalidResponse(outcomeUnknown);
 	if (action === "mediaTasks") {
 		if (!Array.isArray(data.tasks)) invalidResponse(outcomeUnknown);
-		for (const task of data.tasks) {
-			if (!isRecord(task)) invalidResponse(outcomeUnknown);
-			if (task.error != null) task.error = taskError(task.error, redact, outcomeUnknown);
-			if (task.file != null) task.file = taskFile(task.file, redact, outcomeUnknown);
-			if (Array.isArray(task.progress)) task.progress = task.progress.map(redact);
-		}
+		data.tasks = data.tasks.map(task => mediaTaskRow(task, redact, outcomeUnknown));
 		return data;
 	}
 	const { taskId, startedAt, status } = data;
@@ -193,7 +262,7 @@ export async function mediaResponse(
 	if (
 		!Array.isArray(progress) ||
 		!progress.every(line => typeof line === "string") ||
-		(endedAt !== null && typeof endedAt !== "number") ||
+		(endedAt !== null && (typeof endedAt !== "number" || !Number.isFinite(endedAt))) ||
 		typeof nextSince !== "number" ||
 		!Number.isSafeInteger(nextSince) ||
 		nextSince < 0
