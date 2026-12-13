@@ -106,6 +106,8 @@ const fastWorkspacePackages = [
 	"packages/snapcompact",
 	"packages/agent",
 	"packages/mnemopi",
+	"packages/stats",
+	"packages/metaharness",
 ];
 
 // These suites cover the native package, TUI/browser-ish behavior, local servers,
@@ -115,6 +117,7 @@ const nativeAndIntegrationPackages = [
 	"packages/natives",
 	"packages/tui",
 	"packages/collab-web",
+	"packages/browser-relay",
 	"packages/typescript-edit-benchmark",
 ];
 
@@ -129,6 +132,15 @@ const releaseRegistrationTestCommand: TestCommand = {
 	label: "release registration",
 	cwd: ".",
 	command: ["bun", "test", ...guardPreloadArgs, ...onlyFailuresArgs, "scripts/ci-release-publish.test.ts"],
+	parallel: 1,
+};
+
+// Unit coverage for the `bun run e2e:open-design` runner itself (env composition, leg table,
+// exit codes). It needs no daemon, so it belongs in the bucket that runs on every push.
+const openDesignE2eRunnerTestCommand: TestCommand = {
+	label: "open-design e2e runner units",
+	cwd: ".",
+	command: ["bun", "test", ...guardPreloadArgs, ...onlyFailuresArgs, "scripts/e2e-open-design.test.ts"],
 	parallel: 1,
 };
 
@@ -257,22 +269,6 @@ function workspaceTestCommand(pkg: string, parallel: number, options: { extraArg
 		cwd: pkg,
 		command: ["bun", "test", ...guardPreloadArgs, ...extraArgs],
 		parallel,
-	};
-}
-
-async function browserRelayOpenDesignTestCommand(options: { extraArgs?: string[] } = {}): Promise<TestCommand> {
-	const cwd = "packages/browser-relay";
-	const entries = await fs.readdir(path.join(repoRoot, cwd, "test"), { withFileTypes: true });
-	const testFiles = entries
-		.filter(entry => entry.isFile() && /^open-design[^/]*\.test\.tsx?$/.test(entry.name))
-		.map(entry => `test/${entry.name}`)
-		.sort();
-	if (testFiles.length === 0) throw new Error("No browser-relay Open Design tests matched");
-	return {
-		label: "packages/browser-relay (Open Design)",
-		cwd,
-		command: ["bun", "test", ...guardPreloadArgs, ...(options.extraArgs ?? []), ...testFiles],
-		parallel: 4,
 	};
 }
 
@@ -586,13 +582,13 @@ async function codingAgentTestCommands(bucket: CodingAgentBucket): Promise<TestC
 async function commandsForMode(mode: Mode): Promise<TestCommand[]> {
 	switch (mode) {
 		case "workspace":
-			return [...fastWorkspacePackages.map(pkg => workspaceTestCommand(pkg, 8)), releaseRegistrationTestCommand];
-		case "native":
 			return [
-				...nativeAndIntegrationPackages.map(pkg => workspaceTestCommand(pkg, 4)),
-				await browserRelayOpenDesignTestCommand(),
-				projectToolTestCommand,
+				...fastWorkspacePackages.map(pkg => workspaceTestCommand(pkg, 8)),
+				releaseRegistrationTestCommand,
+				openDesignE2eRunnerTestCommand,
 			];
+		case "native":
+			return [...nativeAndIntegrationPackages.map(pkg => workspaceTestCommand(pkg, 4)), projectToolTestCommand];
 		case "coding-agent-singleton":
 			return await codingAgentTestCommands("singleton");
 		case "coding-agent-ui":
@@ -623,10 +619,10 @@ async function commandsForMode(mode: Mode): Promise<TestCommand[]> {
 			return [
 				...fastWorkspacePackages.map(pkg => workspaceTestCommand(pkg, 8, { extraArgs: onlyFailuresArgs })),
 				...nativeAndIntegrationPackages.map(pkg => workspaceTestCommand(pkg, 4, { extraArgs: onlyFailuresArgs })),
-				await browserRelayOpenDesignTestCommand({ extraArgs: onlyFailuresArgs }),
 				projectToolTestCommand,
 				...localOnlyWorkspacePackages.map(pkg => workspaceTestCommand(pkg, 4, { extraArgs: onlyFailuresArgs })),
 				releaseRegistrationTestCommand,
+				openDesignE2eRunnerTestCommand,
 				...(await commandsForMode("coding-agent-heavy")),
 			];
 		// `local` is what root `bun run test` drives: the full TS suite plus the
