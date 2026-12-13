@@ -170,13 +170,16 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
 - **Previews are sandboxed.** Every successful preview, scope-served file, and export response carries
   `Content-Security-Policy: sandbox allow-scripts` — unconditionally, whatever its content type, and type
   checks are case-insensitive — and previews must render only in an iframe without `allow-same-origin`.
-  HTML exports are files, not privileged pages. A sandboxed frame can still *navigate itself*, and a CSP
-  fetch directive does not stop a document navigation, so a hostile design could send itself to an external
-  URL. Containing that is the embedding page's job: `frame-src 'none'` (or `'self'`) on the host page, which
-  the `srcdoc` frame inherits, blocks the outward navigation while the frame still loads and its scripts
-  still run. A host page that sets no `frame-src`, or a collab page or exported viewer re-embedded by
-  another host, leaves the frame able to navigate outward — that final host's policy is the one that
-  applies.
+  HTML exports are files, not privileged pages. The same responses also carry
+  `connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'`, so a previewed document
+  cannot open `fetch`/XHR/WebSocket connections, submit a form, retarget `<base>`, or embed a plugin object;
+  those directives do not restrict image or script subresources, and CSP cannot stop a script from navigating
+  the preview frame itself. The collab page (`packages/collab-web/index.html`) and the exported HTML viewer
+  (`packages/coding-agent/src/export/html/template.html.txt`) therefore add `frame-src 'none'` to their own
+  `<head>`: the `srcdoc` frame inherits the host policy, so the outward navigation is blocked while the frame
+  still loads and its scripts still run. Any other page that embeds one of these frames must do the same;
+  without it that frame can be navigated outward, and a collab page or exported viewer re-embedded elsewhere
+  is only as protected as that final host.
 - **Multi-file previews use a scoped capability.** A sandboxed iframe sends no `Origin`, no `Authorization`
   and no other header, so it cannot satisfy the proxy's request rules, and a generated page usually needs
   its sibling `styles.css` and images. A page therefore mints a preview scope first:
@@ -205,12 +208,16 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   `text/json`, or a `+json` type; `text/plain` and form content types are rejected with `415` before any
   daemon call, so a simple cross-site request cannot act as JSON. Request JSON is capped at 16 MiB and
   Claude Design ZIPs at 100 MiB, with a 30-second default idle gap between body chunks
-  (`bodyIdleTimeoutMs` injectable). Non-streaming success JSON is decoded up to 64 MiB; daemon error bodies
-  are read up to 64 KiB before typing and redaction. Clip page/selection HTML is capped at 16 MiB and
-  screenshots at 10 MiB (PNG signature checked).
+  (`bodyIdleTimeoutMs` injectable). Non-streaming success JSON is decoded up to 64 MiB on every success path,
+  including the browser client, whose error bodies cap at 64 KiB; daemon error bodies are read up to 64 KiB
+  before typing and redaction. Clip page/selection HTML is capped at 16 MiB and screenshots at 10 MiB (PNG
+  signature checked).
 - **Clip captures can contain sensitive pages.** Clipping stores page HTML, selection HTML, and/or a
-  screenshot in the local daemon's project/brand store. Do not clip authenticated or confidential pages
-  unless that local store is an acceptable destination.
+  screenshot in the local daemon's project/brand store. The copied HTML clears the `value` attribute of
+  password inputs, hidden inputs and credential `autocomplete` fields (`current-password`, `new-password`,
+  `one-time-code`, `cc-*`) — in the page copy and in a picked element's HTML — and the live page is never
+  modified; visible text, `textarea` content and the screenshot are kept as they are. Do not clip
+  authenticated or confidential pages unless that local store is an acceptable destination.
 
 ### Known upstream limitation: the daemon's own `/raw/` CORS
 
@@ -697,41 +704,78 @@ For the route table and DTO ownership, see
 The live suites drive the real stack: a running Open Design daemon, and the real `omp` from this checkout in
 `--mode rpc` with an isolated agent directory. Only the model is scripted, so `open_design` resolves its own
 settings, talks HTTP to the daemon, and returns the `details` payload the transcript, the collab cards and
-the HTML export render. One command runs the whole round:
+the HTML export render. One command runs the whole round and exits non-zero if any leg fails:
 
 ```sh
-OD_DAEMON_URL=http://127.0.0.1:7456 bun run e2e:open-design
+OD_DAEMON_URL=http://127.0.0.1:17531 OMP_E2E_MEDIA_STUBS=1 bun run e2e:open-design
 ```
+
+| Leg | Covers | Needs |
+| --- | --- | --- |
+| `suites` | `packages/coding-agent/test/open-design-e2e-{tool,cli,relay}.test.ts`, one `bun test` process: every `open_design` action against the daemon, approval tiers, the `confirm: true` gate, the dotenv trust boundary, `UNREACHABLE`, the TUI presenter rendering of each result, the `omp open-design` subcommands, exclusive export destinations, and the browser relay's pairing, bearer scoping, writes and preview scopes | the daemon; an `aider` agent in it for the run lifecycle (any executable via `AIDER_BIN`) |
+| `smoke` | `packages/open-design/scripts/smoke.ts`: status, catalogs, one project, clip, files, preview, HTML and ZIP exports, then the browser client through a loopback router | the daemon |
+| `stats` | `packages/stats/scripts/e2e-open-design.ts`: the dashboard proxy contract over HTTP, then every Open Design tab of the dashboard in headless Chromium | the daemon; Chromium for the page pass; placeholder media for the generation case |
+| `panel` | `packages/browser-relay/scripts/e2e-open-design.ts`: the unpacked extension, native messaging, the relay the host serves, and the side panel's Projects/Library/Create surfaces | the daemon; Chromium |
+| `export` | `packages/collab-web/scripts/e2e-open-design.ts`: the canned session exported through the real exporter, made fully offline, then opened in headless Chromium — every card kind, a hostile inline preview included | Chromium; the two SRI-pinned export libraries fetchable once for inlining |
+
+Knobs:
+
+- `OD_DAEMON_URL` — the daemon every leg uses (trailing slashes are ignored). `OD_API_TOKEN`, when set, is
+  handed to the browser legs as `OMP_E2E_OD_TOKEN`.
+- `OMP_E2E_MEDIA_STUBS=1` — the daemon was started with `OD_MEDIA_ALLOW_STUBS=1`, so the media cases may
+  submit one placeholder generation (free, no provider call). Without it those cases skip; the runner never
+  invents the flag, because the daemon decides that capability in its own environment.
+- `OMP_E2E_LEGS=suites,stats` — run a subset. An unknown name exits 2.
+- `OMP_E2E_REQUIRE_DAEMON=1` — an unset or unreachable daemon is a failure (exit 2) instead of a
+  print-the-recipe-and-exit-0. Use it in a gate that must not pass while skipping.
+- `OMP_E2E_CHROME` — the Chromium binary (default `/usr/bin/chromium`).
+
+The legs run sequentially: the stats leg binds fixed ports (17520-17529) and each browser leg starts its own
+Chromium, so one gate at a time per machine.
 
 Start the daemon somewhere isolated first — its own data dir, telemetry off, placeholder providers allowed,
-and a deterministic `aider` stand-in on `PATH` so the run lifecycle never reaches a real agent or a paid
-provider:
+and a deterministic `aider` stand-in so the run lifecycle never reaches a real agent or a paid provider:
 
 ```sh
-cd <open-design checkout>
-OD_DATA_DIR=<scratch>/daemon OD_PORT=17510 OD_BIND_HOST=127.0.0.1 \
+git clone --local --no-checkout <open-design checkout> <scratch>/od-daemon
+git -C <scratch>/od-daemon checkout --detach 4f0a0cf34018deeb3753fe744652fff8e598027a
+cd <scratch>/od-daemon
+OPEN_DESIGN_POSTINSTALL_PHASE=dependencies pnpm install --frozen-lockfile
+OPEN_DESIGN_POSTINSTALL_TARGETS='["apps/daemon"]' OPEN_DESIGN_POSTINSTALL_CONCURRENCY=8 pnpm run postinstall build
+
+cat > <scratch>/bin/aider <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  *omp-e2e-slow*) sleep 300 ;;
+  --version) echo "aider 0.0.0-omp-stub" ;;
+  *) echo "stub: hello" ;;
+esac
+EOF
+chmod +x <scratch>/bin/aider
+
+OD_DATA_DIR=<scratch>/daemon OD_PORT=17531 OD_BIND_HOST=127.0.0.1 \
   OPEN_DESIGN_VELA_TELEMETRY=0 OD_NEXT_TASK_OBSERVABILITY_MODE=off OD_MEDIA_ALLOW_STUBS=1 \
-  node apps/daemon/dist/cli.js --port 17510 --host 127.0.0.1 --no-open
+  AIDER_BIN=<scratch>/bin/aider \
+  node apps/daemon/dist/cli.js --port 17531 --host 127.0.0.1 --no-open
 ```
 
-The round runs five legs in order, and `OMP_E2E_LEGS=suites,stats` (comma-separated leg names) runs a subset;
-an unknown name exits `2`. Legs run one after another because the stats leg binds fixed ports
-`17520–17529`, so run one round per machine at a time.
+`pnpm` and Node must come from the open-design checkout's toolchain (Node 24, pnpm 10.33.2). The phases
+matter: with `OPEN_DESIGN_POSTINSTALL_PHASE=dependencies` the install skips the workspace TypeScript build,
+and the second command builds only `apps/daemon` and its workspace dependencies.
 
-| Leg | Covers |
-| --- | --- |
-| `suites` | `packages/coding-agent/test/open-design-e2e-{tool,cli,relay}.test.ts` in one process: every `open_design` action against the daemon, approval tiers, the `confirm: true` gate, the dotenv trust boundary, `UNREACHABLE`, the TUI presenter, the `omp open-design` subcommands and exclusive export destinations, and the browser relay's pairing, bearer scoping, writes and preview scopes |
-| `smoke` | `packages/open-design/scripts/smoke.ts`: a single-project proxy smoke — status, catalogs, clip, files, preview, exports (`OD_DAEMON_URL` required; it fails rather than skips without a daemon) |
-| `stats` | `packages/stats/scripts/e2e-open-design.ts`: the HTTP proxy pass and the dashboard in Chromium |
-| `panel` | `packages/browser-relay/scripts/e2e-open-design.ts`: the unpacked extension, native messaging, and the side panel |
-| `export` | `packages/collab-web/scripts/e2e-open-design.ts`: the offline HTML export in Chromium (the leg sets `OMP_E2E=1`) |
+Every skip is visible in the run's own counts:
 
-Without `OD_DAEMON_URL`, or when it does not answer, the round prints the start recipe and exits `0`, so it
-can sit in a pipeline without a daemon; `OMP_E2E_REQUIRE_DAEMON=1` turns that into a failure (exit `2`). Each
-leg skips its own cases when a dependency is missing. Chromium (override with `OMP_E2E_CHROME`, default
-`/usr/bin/chromium`) is needed by `stats`, `panel` and `export`. The `suites` run cases need an `aider` agent
-in the daemon, and an `AIDER_BIN` stand-in works. The media cases need the daemon started with
-`OD_MEDIA_ALLOW_STUBS=1` **and** `OMP_E2E_MEDIA_STUBS=1` on the round, because placeholder bytes are the only
-way to exercise generation without charges; without that opt-in they skip. `export` also needs its two
-SRI-pinned libraries fetchable while it inlines them, and once opted in a failed export build is a failure,
-not a skip. `OD_API_TOKEN`, when set, reaches the panel leg as `OMP_E2E_OD_TOKEN`.
+- no daemon — the runner prints the recipe above and exits 0, or exits 2 under `OMP_E2E_REQUIRE_DAEMON=1`;
+- `suites` — the run cases skip without an available `aider`; the media cases skip without
+  `OMP_E2E_MEDIA_STUBS=1`;
+- `stats` — the page pass skips without Chromium; the generation case also skips without the media opt-in or
+  without a scoped cloud catalogue (a logged-in `vela` on the daemon host);
+- `panel` — skips without Chromium or a built unpacked extension, and FAILS after 60 s when the extension
+  loads but never publishes a relay endpoint: that is a broken pairing, not an absent dependency;
+- `export` — runs only with `OMP_E2E=1` (the runner sets it for this leg), so an ordinary `bun test` in
+  `packages/collab-web` stays hermetic. It skips without Chromium; once opted in, a failed export build is a
+  failure.
+
+The browser legs referee the network themselves: every http(s) request is refused by the CDP harness, in
+out-of-process frames too, and hostname resolution is disabled for the browser, so a leaking page fails on
+its own listener instead of reaching the network.
