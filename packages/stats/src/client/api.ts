@@ -20,6 +20,7 @@ import type {
 	TimeRange,
 	ToolDashboardStats,
 } from "./types";
+import { STATS_ACTION_HEADER } from "../open-design-protocol";
 
 const API_BASE = "/api";
 
@@ -80,9 +81,10 @@ async function fetchJson<T>(endpoint: string, options?: RequestInit, previous?: 
 
 /**
  * Spend-incurring actions carry this custom header. It forces a CORS preflight
- * the server never approves, so a cross-site page cannot trigger them.
+ * the server never approves, so a cross-site page cannot trigger them. The name is shared with the
+ * server's check in `server.ts`, so a rename cannot silently stop closing either side.
  */
-const ACTION_HEADERS = { "X-Omp-Stats-Action": "1" };
+const ACTION_HEADERS = { [STATS_ACTION_HEADER]: "1" };
 
 export async function getOverviewStats(range: TimeRange = "24h", signal?: AbortSignal): Promise<OverviewStats> {
 	return fetchJson<OverviewStats>(`${API_BASE}/stats/overview?range=${encodeURIComponent(range)}`, {
