@@ -50,6 +50,59 @@ it.each([[false], [true]])(
 	},
 );
 
+it("keeps every API key of a provider and counts what it wrote", async () => {
+	using dir = TempDir.createSync("omp-auth-transfer-");
+	const source = await SqliteAuthCredentialStore.open(dir.join("source.db"));
+	const target = await SqliteAuthCredentialStore.open(dir.join("target.db"));
+	try {
+		await source.upsertAuthCredential("openai", { type: "api_key", key: "test-key-a" });
+		await source.upsertAuthCredential("openai", { type: "api_key", key: "test-key-b" });
+		await target.upsertAuthCredential("openai", { type: "api_key", key: "old-key" });
+		const doc = parseAuthExport(JSON.stringify(exportAuthCredentials(source)));
+		expect((await importAuthCredentials(target, doc)).imported).toBe(2);
+		expect(target.listAuthCredentials("openai").map(row => row.credential)).toEqual([
+			{ type: "api_key", key: "test-key-a" },
+			{ type: "api_key", key: "test-key-b" },
+		]);
+
+		const duplicate = parseAuthExport(
+			JSON.stringify({
+				version: 1,
+				credentials: [
+					{ provider: "openai", credential: { type: "api_key", key: "test-key-a" } },
+					{ provider: "openai", credential: { type: "api_key", key: "test-key-a" } },
+				],
+			}),
+		);
+		expect((await importAuthCredentials(target, duplicate)).imported).toBe(1);
+		expect(target.listAuthCredentials("openai").map(row => row.credential)).toEqual([
+			{ type: "api_key", key: "test-key-a" },
+		]);
+	} finally {
+		source.close();
+		target.close();
+	}
+});
+
+it("replaces every stored API key when the import file carries one", async () => {
+	using dir = TempDir.createSync("omp-auth-transfer-");
+	const source = await SqliteAuthCredentialStore.open(dir.join("source.db"));
+	const target = await SqliteAuthCredentialStore.open(dir.join("target.db"));
+	try {
+		await source.upsertAuthCredential("openai", { type: "api_key", key: "only-key" });
+		await target.upsertAuthCredential("openai", { type: "api_key", key: "old-key-a" });
+		await target.upsertAuthCredential("openai", { type: "api_key", key: "old-key-b" });
+		const doc = parseAuthExport(JSON.stringify(exportAuthCredentials(source)));
+		expect((await importAuthCredentials(target, doc)).imported).toBe(1);
+		expect(target.listAuthCredentials("openai").map(row => row.credential)).toEqual([
+			{ type: "api_key", key: "only-key" },
+		]);
+	} finally {
+		source.close();
+		target.close();
+	}
+});
+
 it("rejects a credential with a broker-owned refresh token", () => {
 	const doc = JSON.stringify({
 		version: 1,

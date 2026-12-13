@@ -5,6 +5,9 @@
 ### Added
 
 - `models.yml` `providers.<id>.apiKey` accepts a list of keys in priority order: the first is used while it works, and later ones only while an earlier key is rejected (401/403) or out of quota ([#18247](https://github.com/can1357/oh-my-pi/pull/18247) by [@VeigaPunk](https://github.com/VeigaPunk))
+### Fixed
+
+- `omp auth import` keeps every API key an export file holds for a provider instead of only the last, and reports how many credentials it wrote.
 
 ## [19.6.0] - 2026-12-12
 
