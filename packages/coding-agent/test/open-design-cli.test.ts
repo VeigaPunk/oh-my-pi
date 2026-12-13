@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { formatResult, writeRawResponse } from "@oh-my-pi/pi-coding-agent/commands/open-design";
+import { closedLoopbackUrl, isolatedCliHome, runCli } from "./open-design-e2e/harness";
 
 describe("open-design CLI result formatting", () => {
 	test("deploy prints the deployment, not the run that produced it", () => {
@@ -125,4 +126,35 @@ describe("open-design CLI result formatting", () => {
 			await fs.rm(scratch, { recursive: true, force: true });
 		}
 	});
+});
+
+describe("open-design CLI against a daemon that is not running", () => {
+	test("reports the daemon as unreachable instead of never completing", async () => {
+		// Regression: the client's single transient-read retry awaited `AbortSignal.timeout`, whose timer is
+		// unref'd. A one-shot CLI command against a closed port had nothing else keeping its event loop
+		// alive, so Bun drained the loop inside the pause: `omp open-design status` exited 1 with
+		// "ended before completing" instead of printing `reachable: no` and exiting 0.
+		const home = await isolatedCliHome({ daemonUrl: await closedLoopbackUrl() });
+		try {
+			const status = await runCli(["open-design", "status"], {
+				cwd: home.cwd,
+				agentDir: home.agentDir,
+				home: home.home,
+			});
+			expect({ code: status.code, stderr: status.stderr }).toMatchObject({ code: 0, stderr: "" });
+			expect(status.stdout).toContain("reachable: no");
+			expect(status.stdout).toContain("(unknown)");
+
+			const projects = await runCli(["open-design", "projects"], {
+				cwd: home.cwd,
+				agentDir: home.agentDir,
+				home: home.home,
+			});
+			// A real request still fails, with the typed code and a non-zero exit.
+			expect(projects.code).toBe(1);
+			expect(projects.stderr).toContain("UNREACHABLE");
+		} finally {
+			await home.cleanup();
+		}
+	}, 60_000);
 });
