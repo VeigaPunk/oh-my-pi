@@ -108,6 +108,11 @@ export interface OpenDesignRunInput {
 
 /** Narrow gateway used by the panel; production wraps the authenticated proxy browser client. */
 export interface OpenDesignGateway {
+	/**
+	 * Call `listener` after a refresh swaps this gateway's relay bearer or base URL in place: every preview scope the
+	 * old bearer minted is revoked. Returns the unsubscribe.
+	 */
+	onCredentialRefresh(listener: () => void): () => void;
 	status(signal?: AbortSignal): Promise<OpenDesignStatus>;
 	projects(signal?: AbortSignal): Promise<readonly OpenDesignProject[]>;
 	designSystems(signal?: AbortSignal): Promise<readonly OpenDesignSystem[]>;

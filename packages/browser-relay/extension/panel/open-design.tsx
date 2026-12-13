@@ -504,6 +504,26 @@ export function OpenDesignPanel(props: {
 		if (gateway !== null && projectId !== null) chooseProject(projectId, gateway, true);
 	}, [active, pageVisible, section, gateway]);
 
+	// A refresh inside the same gateway swaps the bearer just like a rebuilt gateway does, and the relay revoked the
+	// scope on screen with the old one. Mint again now when the preview is showing; otherwise drop the dead preview
+	// and let the effect above mint when the Projects section returns.
+	useEffect(() => {
+		if (gateway === null) return;
+		return gateway.onCredentialRefresh(() => {
+			const projectId = selectedProjectRef.current;
+			if (projectId === null) return;
+			if (activeRef.current && sectionRef.current === "projects" && document.visibilityState !== "hidden") {
+				chooseProject(projectId, gateway);
+				return;
+			}
+			previewRequestRef.current++;
+			previewAbortRef.current?.abort();
+			setPreview(null);
+			setPreviewError(null);
+			setPreviewBusy(false);
+		});
+	}, [gateway]);
+
 	useEffect(() => {
 		if (preview?.blob === undefined) {
 			setPreviewUrl(null);

@@ -106,6 +106,72 @@ async function capturePicked(windowId: number, pick: PickResult | null): Promise
 		: captureVisible(windowId);
 }
 
+/** The screenshot shows another tab: one came to the front between the activation and Chrome taking the image. */
+class TabSwitchedError extends Error {
+	constructor() {
+		super("Another tab was selected while the screenshot was taken; please retry.");
+		this.name = "TabSwitchedError";
+	}
+}
+
+/**
+ * Capture `tabId` as the active tab of `windowId` (activating it first), with the tab as it was activated.
+ * `captureVisibleTab` names a window, not a tab, so the image is of whichever tab Chrome found in front: the tab is
+ * checked again afterwards, and an image taken after another tab came forward is discarded rather than delivered.
+ */
+async function captureActiveTab(
+	windowId: number,
+	tabId: number,
+	pick: PickResult | null,
+): Promise<{ png: Png; tab: chrome.tabs.Tab }> {
+	const tab = await activeTab(windowId, tabId);
+	const png = await capturePicked(tab.windowId, pick);
+	const after = await chrome.tabs.get(tabId);
+	if (!after.active || after.windowId !== tab.windowId) throw new TabSwitchedError();
+	return { png, tab };
+}
+
+/**
+ * What the panel says when a clip's optional screenshot fails, checked in order against Chrome's error text (English
+ * constants, though not a contract, so matched by substring). The raw text goes to the worker log only.
+ */
+const SCREENSHOT_FAILURES: readonly (readonly [fragments: readonly string[], message: string])[] = [
+	[["MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND"], "Chrome allows two screenshots a second; clip again in a moment."],
+	[
+		["Taking screenshots has been disabled", "policy disables screen capture"],
+		"Screenshots are turned off by browser policy.",
+	],
+	[
+		[
+			"'activeTab' permission",
+			"Cannot access a chrome",
+			"Cannot access contents of",
+			"cannot be scripted",
+			"ExtensionsSettings policy",
+		],
+		"Chrome does not allow screenshots of this page.",
+	],
+	[["view is invisible"], "The tab was not visible, so Chrome had nothing to capture."],
+	[["No tab with id"], "The tab closed before the screenshot was taken."],
+	[
+		["No window with id", "No current window", "not in this panel's window"],
+		"The tab's window changed before the screenshot was taken.",
+	],
+	[["Tabs cannot be edited right now"], "Chrome was busy moving a tab; clip again."],
+	[["took longer than"], "The page did not draw in time; reload it and clip again."],
+];
+
+/** Panel copy for a failed clip screenshot; unknown failures get a generic line. */
+function describeScreenshotError(error: unknown): string {
+	if (error instanceof TabSwitchedError) return error.message;
+	const raw = error instanceof Error ? error.message : String(error);
+	console.warn("omp clip: screenshot failed:", raw);
+	for (const [fragments, message] of SCREENSHOT_FAILURES) {
+		if (fragments.some(fragment => raw.includes(fragment))) return message;
+	}
+	return "Chrome could not capture this tab.";
+}
+
 /**
  * The tab as it is now, activated when it is not: Chrome captures only the active tab of a window. A tab outside the
  * requesting panel's window is refused before anything reads it.
@@ -193,12 +259,11 @@ export async function captureTab(
 					);
 		if (picker !== null && !pick) return null;
 		// The pick takes as long as the user takes; the tab must be the active one at the moment of the capture.
-		const current = await activeTab(windowId, tabId);
-		const png = await withOverlayHidden(tabId, () => capturePicked(current.windowId, pick));
+		const { png, tab } = await withOverlayHidden(tabId, () => captureActiveTab(windowId, tabId, pick));
 		return {
 			...png,
 			tabId,
-			url: current.url ?? current.pendingUrl ?? "",
+			url: tab.url ?? tab.pendingUrl ?? "",
 			...(pick?.kind === "element" ? { caption: pick.descriptor } : {}),
 		};
 	} finally {
@@ -264,6 +329,23 @@ async function clipInWindow(
 	if (picker !== null && !pick) return null;
 	if (pick?.kind === "element" && pick.html !== undefined && pick.html.length > CLIP_HTML_LIMIT)
 		throw new Error("Selected element HTML exceeds 16 MiB");
+	// One hide spans the serialization and the screenshot: the overlay's tab icon is markup in the page's `<head>`,
+	// and only a hidden overlay hands the page its own icon back for the copy (and keeps it out of the image).
+	const started = { documentId: before?.documentId, url: before?.result?.url };
+	return await withOverlayHidden(tabId, () => readClip(windowId, tabId, options, pick, started));
+}
+
+/**
+ * The clip's page copy and optional screenshot, read while the tab's overlay is hidden. `started` is the document
+ * the clip started on; a different one now fails the clip.
+ */
+async function readClip(
+	windowId: number,
+	tabId: number,
+	options: { selection: boolean; screenshot: boolean },
+	pick: PickResult | null,
+	started: { documentId: string | undefined; url: string | undefined },
+): Promise<PageClip> {
 	const [main] = await withDeadline(
 		chrome.scripting.executeScript({
 			target: { tabId, frameIds: [0] },
@@ -342,10 +424,9 @@ async function clipInWindow(
 	);
 	const page = main?.result;
 	if (typeof page?.html !== "string") throw new Error(`Could not read the page HTML from tab ${tabId}`);
-	const beforeUrl = before?.result?.url;
 	if (
-		(before?.documentId !== undefined && main?.documentId !== before.documentId) ||
-		(beforeUrl !== undefined && beforeUrl !== page.url)
+		(started.documentId !== undefined && main?.documentId !== started.documentId) ||
+		(started.url !== undefined && started.url !== page.url)
 	) {
 		throw new Error("The page changed while it was being clipped; please retry");
 	}
@@ -357,13 +438,10 @@ async function clipInWindow(
 	let png: Png | null = null;
 	if (options.screenshot) {
 		try {
-			png = await withOverlayHidden(tabId, async () => {
-				const active = await activeTab(windowId, tabId);
-				// Resizing or zooming invalidates the picked CSS rectangle; a full viewport is truthful and useful.
-				return capturePicked(active.windowId, viewportChanged ? null : pick);
-			});
+			// Resizing or zooming invalidates the picked CSS rectangle; a full viewport is truthful and useful.
+			png = (await captureActiveTab(windowId, tabId, viewportChanged ? null : pick)).png;
 		} catch (error) {
-			screenshotError = error instanceof Error ? error.message : String(error);
+			screenshotError = describeScreenshotError(error);
 		}
 	}
 	return {

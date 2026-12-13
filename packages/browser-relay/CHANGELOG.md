@@ -7,7 +7,7 @@
 - Added an Open Design side-panel mode with authenticated relay access, page and element clipping, streaming design runs, project previews and exports, plugin application, and searchable design-system, skill and plugin libraries.
 - Open Design previews use project-scoped capabilities for HTML with sibling assets, run logs show human-readable stages and merged assistant output with a Raw toggle, and terminal run status is shown once. Closing the panel stops its Open Design work; reconnecting revokes old preview scopes and mints fresh ones.
 - "Apply on next run" names the plugin on the selected project's next accepted design run, where Open Design resolves and stores the immutable snapshot; it does not rewrite project metadata or start a run by itself.
-- New-project clips carry a per-capture idempotency key, captures exclude omp's overlay element, and screenshots come from the clipped tab even if another tab was selected meanwhile.
+- New-project clips carry a per-capture idempotency key, captures exclude omp's overlay element, and the clipped tab is re-activated before its screenshot if another tab was selected meanwhile.
 - Clips include what a page renders in open shadow roots, as declarative shadow DOM, instead of only its light DOM.
 - An Open Design agent that cannot run is listed with the reason (missing authorization, an unusable binary, an incompatible version) instead of being hidden, and cannot be selected for a run.
 - A scheduled run that fires while the panel is showing Open Design or another chat now raises a notice naming it instead of disappearing; open it from the session menu.
@@ -20,6 +20,12 @@
 - `capture` and `clipPage` refuse a tab outside the window the requesting panel named, so one window's panel cannot send another window's page to the design daemon.
 - Open Design previews and exports are read through the shared bounded reader: 100 MiB for documents and previews, 1 GiB for `mp4` and `zip`, enforced while the body streams (the relay strips `Content-Length`).
 - The panel's session button is named after the chat and its action ("Chat sessions — <title>") instead of "Open Design", which described neither.
+- A clip taken while omp is working in the tab copies the page's own tab icon instead of omp's working mark.
+- A screenshot taken while another tab came to the front is discarded instead of attached: a clip is sent without it and a panel capture fails, both asking to retry.
+- A clip's failed screenshot is explained in short panel copy (restricted page, Chrome's two-per-second limit, policy, closed tab) instead of Chrome's raw error text, which can name the page URL; the raw text goes to the extension's log.
+- The element picker no longer selects the whole document or body when the pointer is over the page background.
+- A preview whose relay bearer is refreshed in place is minted again instead of staying on a revoked scope.
+- Open Design panel: errors stay pinned at the top of their section while the list scrolls, sections keep a 680px column on wide panels, previews scale at 16:10 instead of a fixed 260px height, controls in a disabled fieldset are no longer dimmed twice, and secondary text meets 4.5:1 contrast.
 
 ### Security
 

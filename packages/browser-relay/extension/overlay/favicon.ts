@@ -16,6 +16,8 @@ const REAPPLY_AFTER_MS = 50;
 /** The tab icon swap for one document. */
 export class Favicon {
 	#wanted = false;
+	/** A capture is reading the page: the page's own icons stand until it is done, so no copy carries the mark. */
+	#concealed = false;
 	/** The page's CSP refused the data-URL icon; stop trying. */
 	#blocked = false;
 	/** The page's icon links this swap rewrote, with the `href` each had. */
@@ -57,6 +59,14 @@ export class Favicon {
 		this.#sync();
 	}
 
+	/** Hand the page its own icons back while a capture reads it (`true`), and take over again afterwards. */
+	conceal(concealed: boolean): void {
+		if (concealed === this.#concealed) return;
+		this.#concealed = concealed;
+		clearTimeout(this.#reapply);
+		this.#sync();
+	}
+
 	/** Restore the page's icon and stop listening. */
 	dispose(): void {
 		this.#listeners.abort();
@@ -64,7 +74,7 @@ export class Favicon {
 	}
 
 	#sync(): void {
-		if (this.#wanted && !this.#blocked) this.#apply();
+		if (this.#wanted && !this.#concealed && !this.#blocked) this.#apply();
 		else this.#restore();
 	}
 
@@ -80,7 +90,7 @@ export class Favicon {
 		if (links.length > 0 || !document.head) return;
 		// No declared icon: Chrome is showing /favicon.ico (or nothing), which returns when this link is removed.
 		this.#added = document.createElement("link");
-		this.#added.rel = "icon";
+		this.#added.setAttribute("rel", "icon");
 		this.#added.setAttribute("href", MARK_HREF);
 		document.head.append(this.#added);
 	}

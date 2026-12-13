@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, expect, it, vi } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { type Document as DOMDocument, parseHTML } from "@oh-my-pi/pi-utils/dom";
 import { captureTab, clipTab } from "../extension/worker/capture";
 import { OVERLAY_HOST_TAG, type PickResult } from "../extension/messages";
+import { Favicon } from "../extension/overlay/favicon";
 import { cancelPick } from "../extension/worker/picks";
 import { preserveChrome } from "./helpers/Ubrowserrel1";
 
@@ -110,7 +111,12 @@ let pickResult: PickResult | null;
 let pickMessages: { includeHtml?: boolean; pickId?: string }[];
 let scriptRuns: number;
 let captureSize: { width: number; height: number };
-let screenshotFails: boolean;
+/** Chrome's error text when `captureVisibleTab` refuses; null when it captures. */
+let screenshotFailure: string | null;
+/** Another tab Chrome brings to the front while it services `captureVisibleTab`, after the image is taken. */
+let switchToOnCapture: number | null;
+/** The page's overlay, answering `hide` and `show` as the content script does. */
+let overlayCommand: ((op: "hide" | "show") => void) | null;
 let switchToOnPick: number | null;
 let events: string[];
 let updates: Array<{ tabId: number; active?: boolean }>;
@@ -146,7 +152,9 @@ beforeEach(() => {
 	pickMessages = [];
 	scriptRuns = 0;
 	captureSize = { width: 100, height: 100 };
-	screenshotFails = false;
+	screenshotFailure = null;
+	switchToOnCapture = null;
+	overlayCommand = null;
 	drawCalls = [];
 	switchToOnPick = null;
 	events = [];
@@ -203,18 +211,27 @@ beforeEach(() => {
 				}
 				if (message?.omp === "overlay" && message.op === "hide") {
 					hideSends++;
-					return hideHangs ? new Promise<never>(() => {}) : true;
+					if (hideHangs) return new Promise<never>(() => {});
+					overlayCommand?.("hide");
+					return true;
 				}
-				if (message?.omp === "overlay" && message.op === "show") return true;
+				if (message?.omp === "overlay" && message.op === "show") {
+					overlayCommand?.("show");
+					return true;
+				}
 				return undefined;
 			},
 			captureVisibleTab: async (windowId: number) => {
 				captureCalls++;
-				if (screenshotFails) throw new Error("Failed to capture tab");
+				if (screenshotFailure !== null) throw new Error(screenshotFailure);
 				if (captureHangs) return new Promise<never>(() => {});
 				const active = activeIn(windowId);
 				captures.push({ windowId, activeTabId: active?.id ?? -1 });
 				events.push(`capture:${active?.id ?? -1}`);
+				if (switchToOnCapture !== null) {
+					setActive(switchToOnCapture);
+					events.push(`switch:${switchToOnCapture}`);
+				}
 				return pngDataUrl(captureSize.width, captureSize.height);
 			},
 		},
@@ -380,12 +397,112 @@ it("falls back to a full viewport screenshot when the page size changed during t
 	expect(drawCalls).toEqual([]);
 });
 
-it("returns the HTML and reports a failed optional screenshot instead of losing the clip", async () => {
-	screenshotFails = true;
+it.each([
+	[
+		"This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.",
+		"Chrome allows two screenshots a second; clip again in a moment.",
+	],
+	[
+		"The 'activeTab' permission is not in effect because this extension has not been in invoked.",
+		"Chrome does not allow screenshots of this page.",
+	],
+	["Cannot access a chrome:// URL", "Chrome does not allow screenshots of this page."],
+	[
+		'Cannot access contents of url "file:///home/user/secret.html". Extension manifest must request permission to access this host.',
+		"Chrome does not allow screenshots of this page.",
+	],
+	["Taking screenshots has been disabled", "Screenshots are turned off by browser policy."],
+	["Failed to capture tab: view is invisible", "The tab was not visible, so Chrome had nothing to capture."],
+	["No tab with id: 1.", "The tab closed before the screenshot was taken."],
+	["Tabs cannot be edited right now (user may be dragging a tab).", "Chrome was busy moving a tab; clip again."],
+	["Failed to capture tab: image readback failed", "Chrome could not capture this tab."],
+	["", "Chrome could not capture this tab."],
+])("keeps the clip and reports Chrome's %p screenshot refusal as %p", async (chromeText, copy) => {
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		screenshotFailure = chromeText;
+		const clip = await clipTab(1, 1, { selection: true, screenshot: true });
+		expect(clip?.html).toBe(servedHtml);
+		expect(clip?.screenshotPng).toBeUndefined();
+		expect(clip?.screenshotError).toBe(copy);
+		// Chrome's own text (which can name the page's URL) stays in the worker log.
+		expect(warn).toHaveBeenCalledWith("omp clip: screenshot failed:", chromeText);
+	} finally {
+		warn.mockRestore();
+	}
+});
+
+it("discards a clip screenshot when another tab came to the front during the capture", async () => {
+	switchToOnCapture = 2;
 	const clip = await clipTab(1, 1, { selection: true, screenshot: true });
+	expect(captures).toEqual([{ windowId: 1, activeTabId: 1 }]);
 	expect(clip?.html).toBe(servedHtml);
+	expect(clip?.selectionHtml).toBe("<div>x</div>");
 	expect(clip?.screenshotPng).toBeUndefined();
-	expect(clip?.screenshotError).toBe("Failed to capture tab");
+	expect(clip?.screenshotError).toBe("Another tab was selected while the screenshot was taken; please retry.");
+});
+
+it("fails a tab capture when another tab came to the front during the capture", async () => {
+	switchToOnCapture = 2;
+	await expect(captureTab(1, 1, "viewport")).rejects.toThrow("Another tab was selected");
+	expect(captures).toEqual([{ windowId: 1, activeTabId: 1 }]);
+});
+
+describe("a clip while omp is working in the tab", () => {
+	const GLOBALS = ["document", "window", "location"] as const;
+	const saved = new Map<string, PropertyDescriptor | undefined>();
+
+	/** Bind the overlay's favicon to the parsed page, as the content script sees it, and mark the session working. */
+	function workingFavicon(document: DOMDocument): Favicon {
+		const values = { document, window: { setTimeout, clearTimeout }, location: { href: servedUrl } };
+		for (const name of GLOBALS) {
+			saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+			Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: values[name] });
+		}
+		const favicon = new Favicon();
+		favicon.set(true);
+		// The overlay's hide and show conceal and restore the favicon swap along with its shadow chrome.
+		overlayCommand = op => favicon.conceal(op === "hide");
+		return favicon;
+	}
+
+	afterEach(() => {
+		for (const [name, descriptor] of saved) {
+			if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+			else Reflect.deleteProperty(globalThis, name);
+		}
+		saved.clear();
+	});
+
+	it("copies the page's own icon link, not the omp mark", async () => {
+		const { document } = parseHTML(
+			'<html><head><link rel="icon" href="/own.png"></head><body><p>Hello</p></body></html>',
+		);
+		pageDocument = document;
+		const favicon = workingFavicon(document);
+		expect(document.querySelector("link")?.getAttribute("href")).toStartWith("data:image/svg+xml,");
+
+		const clip = await clipTab(1, 1, { selection: false, screenshot: false });
+		const copied = parseHTML(clip?.html ?? "").document.querySelectorAll("link");
+		expect(copied.map(link => [link.getAttribute("rel"), link.getAttribute("href")])).toEqual([["icon", "/own.png"]]);
+		expect(clip?.html).not.toContain("data:image/svg+xml");
+		// The session is still working: the mark is back on the live tab once the clip has its copy.
+		expect(document.querySelector("link")?.getAttribute("href")).toStartWith("data:image/svg+xml,");
+		favicon.dispose();
+	});
+
+	it("leaves out the icon link omp added to a page that declares none", async () => {
+		const { document } = parseHTML("<html><head><title>Plain</title></head><body><p>Hello</p></body></html>");
+		pageDocument = document;
+		const favicon = workingFavicon(document);
+		expect(document.querySelector("link")).not.toBeNull();
+
+		const clip = await clipTab(1, 1, { selection: false, screenshot: true });
+		expect(clip?.html).not.toContain("<link");
+		expect(clip?.html).not.toContain("data:image/svg+xml");
+		expect(document.querySelector("link")).not.toBeNull();
+		favicon.dispose();
+	});
 });
 
 it("rejects a clip whose document changed while the user was picking", async () => {

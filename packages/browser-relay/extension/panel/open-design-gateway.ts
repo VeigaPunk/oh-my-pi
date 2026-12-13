@@ -80,15 +80,21 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 	let authorization = `Bearer ${connection.token}`;
 	let client: OpenDesignBrowserClient;
 	let refreshing: Promise<void> | null = null;
+	const credentialListeners = new Set<() => void>();
 	const refreshAuthorization = async (): Promise<void> => {
 		if (refreshing === null) {
 			refreshing = worker.request("openDesign", {}).then(next => {
 				const nextBaseUrl = trustedOpenDesignBaseUrl(next.baseUrl);
-				authorization = `Bearer ${next.token}`;
+				const nextAuthorization = `Bearer ${next.token}`;
+				// Only a new bearer or base URL kills the scopes minted so far; a refresh that hands back the same
+				// credential must stay silent, or a persistent 401 would loop through listener re-mints.
+				const changed = nextAuthorization !== authorization || nextBaseUrl !== baseUrl;
+				authorization = nextAuthorization;
 				if (nextBaseUrl !== baseUrl) {
 					baseUrl = nextBaseUrl;
 					client = createOpenDesignBrowserClient({ baseUrl, fetch: authorizedFetch });
 				}
+				if (changed) for (const listener of credentialListeners) listener();
 			});
 		}
 		try {
@@ -147,6 +153,13 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 	};
 
 	return {
+		onCredentialRefresh(listener: () => void): () => void {
+			credentialListeners.add(listener);
+			return () => {
+				credentialListeners.delete(listener);
+			};
+		},
+
 		async status(signal?: AbortSignal): Promise<OpenDesignStatus> {
 			const status = await client.status({ signal });
 			return {

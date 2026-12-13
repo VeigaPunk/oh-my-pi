@@ -139,6 +139,8 @@ interface Harness {
 	projectListCalls: number;
 	confirm: { value: boolean };
 	connectWorker(): void;
+	/** Swap the relay bearer inside the current gateway, as a 401 refresh does, notifying its credential listeners. */
+	refreshCredential(): void;
 	/** The stream of each started run, fed and ended by the test. */
 	streams: RunStream[];
 	runFetches: { id: string; resolve(run: OpenDesignRun): void }[];
@@ -270,11 +272,18 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 	const clipPages: Harness["clipPages"] = [];
 	const clipInputs: Harness["clipInputs"] = [];
 	const starts: Harness["starts"] = [];
+	const credentialListeners = new Set<() => void>();
 	let clientSeq = 0;
 
 	const makeGateway = (): OpenDesignGateway => {
 		const client = ++clientSeq;
 		return {
+			onCredentialRefresh: listener => {
+				credentialListeners.add(listener);
+				return () => {
+					credentialListeners.delete(listener);
+				};
+			},
 			status: async () => ({ reachable: true, daemonUrl: "http://127.0.0.1:7456", version: "0.27.4" }),
 			projects: async () => {
 				projectListCalls++;
@@ -450,6 +459,9 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 		confirm,
 		connectWorker: () => {
 			for (const listener of listeners) listener(true);
+		},
+		refreshCredential: () => {
+			for (const listener of credentialListeners) listener();
 		},
 		streams,
 		runFetches,
@@ -742,6 +754,52 @@ describe("Open Design panel preview", () => {
 		const iframe = harness.panel.container.querySelector("iframe");
 		expect(iframe?.getAttribute("src")).toBe(reissued.url);
 		expect(iframe?.getAttribute("src")).not.toBe(SCOPED.url);
+	});
+
+	it("re-mints the preview when the same gateway refreshes its relay bearer", async () => {
+		const harness = await mount();
+		harness.previews.push(SCOPED);
+		await harness.panel.click("Projects");
+		await harness.panel.clickSelector(".od-list-btn");
+		expect(harness.panel.container.querySelector("iframe")?.getAttribute("src")).toBe(SCOPED.url);
+
+		// The bearer changes inside gateway 1 (no rebuild): the scope on screen died with the old bearer.
+		harness.holdPreviews = true;
+		await act(async () => harness.refreshCredential());
+		await settle();
+		expect(harness.previewCalls).toEqual([
+			{ client: 1, projectId: "p1" },
+			{ client: 1, projectId: "p1" },
+		]);
+		expect(harness.panel.container.querySelector("iframe")).toBeNull();
+		expect(harness.panel.text()).toContain("Loading preview…");
+
+		const reissued = { ...SCOPED, url: "http://127.0.0.1:43123/api/open-design/preview/scope-two/index.html" };
+		harness.heldPreviews.shift()?.resolve(reissued);
+		await settle();
+		expect(harness.panel.container.querySelector("iframe")?.getAttribute("src")).toBe(reissued.url);
+	});
+
+	it("re-mints after a bearer refresh only through the gateway the panel holds now", async () => {
+		const harness = await mount();
+		harness.previews.push(SCOPED);
+		await harness.panel.click("Projects");
+		await harness.panel.clickSelector(".od-list-btn");
+		await act(async () => harness.connectWorker());
+		await settle();
+		expect(harness.previewCalls).toEqual([
+			{ client: 1, projectId: "p1" },
+			{ client: 2, projectId: "p1" },
+		]);
+
+		// Gateway 1's subscription ended with it; only gateway 2 answers the refresh.
+		await act(async () => harness.refreshCredential());
+		await settle();
+		expect(harness.previewCalls).toEqual([
+			{ client: 1, projectId: "p1" },
+			{ client: 2, projectId: "p1" },
+			{ client: 2, projectId: "p1" },
+		]);
 	});
 
 	it("keeps the still-valid preview on screen when a background renewal fails", async () => {
