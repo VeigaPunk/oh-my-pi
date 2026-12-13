@@ -6,6 +6,8 @@
 
 import {
 	hasMediaConfirmation,
+	isPromptTemplateSurface,
+	isStreamAction,
 	MEDIA_CONFIRMATION_REQUIRED,
 	OPEN_DESIGN_PREFIX,
 	OPEN_DESIGN_PREVIEW_SEGMENT,
@@ -35,6 +37,8 @@ export interface OpenDesignRequestOptions {
 	id?: string;
 	/** Value for the `:name` route parameter of `filePreview`. */
 	name?: string;
+	/** Value for the `:surface` route parameter of `promptTemplate`: `image` or `video`. */
+	surface?: string;
 	/** Query string parameters appended after the route path. */
 	query?: Record<string, string>;
 	/** JSON-serializable body, or a `Blob`/`File` for uploads. */
@@ -119,11 +123,6 @@ const RAW_RESPONSE_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
 	installPlugin: true,
 };
 
-const STREAM_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
-	runEvents: true,
-	installPlugin: true,
-};
-
 /** A daemon SSE line or event may not grow without bound in browser memory. */
 const SSE_BUFFER_LIMIT = 1024 * 1024;
 
@@ -154,7 +153,7 @@ export function createOpenDesignBrowserClient(options: OpenDesignBrowserClientOp
 		}
 		const serialized = serializeBody(requestOptions.body);
 		const headers: Record<string, string> = {};
-		if (STREAM_ACTIONS[action] === true) headers.Accept = "text/event-stream";
+		if (isStreamAction(action)) headers.Accept = "text/event-stream";
 		if (serialized.contentType) headers["Content-Type"] = serialized.contentType;
 
 		const init: RequestInit = { method: route.method, headers };
@@ -416,9 +415,22 @@ function buildUrl(baseUrl: string, action: OpenDesignAction, options: OpenDesign
 	}
 
 	const path = route.path.replace(PATH_PARAMETER, (_match, parameter: string) => {
-		const value = parameter === "id" ? options.id : parameter === "name" ? options.name : undefined;
+		const value =
+			parameter === "id"
+				? options.id
+				: parameter === "name"
+					? options.name
+					: parameter === "surface"
+						? options.surface
+						: undefined;
 		if (value === undefined || value.length === 0 || value === "." || value === "..") {
 			throw new OpenDesignBrowserError(`Open Design action ${action} requires a valid ${parameter}`, {
+				code: "BAD_REQUEST",
+				action,
+			});
+		}
+		if (parameter === "surface" && !isPromptTemplateSurface(value)) {
+			throw new OpenDesignBrowserError(`Open Design action ${action} requires surface image or video`, {
 				code: "BAD_REQUEST",
 				action,
 			});

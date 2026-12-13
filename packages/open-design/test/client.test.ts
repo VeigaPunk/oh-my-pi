@@ -311,6 +311,28 @@ describe("OpenDesignClient", () => {
 		expect(daemon.requests).toHaveLength(before);
 	});
 
+	it("routes a prompt-template detail through its surface and id", async () => {
+		const daemon = startDaemon(() =>
+			Response.json({ promptTemplate: { id: "photo-1", surface: "image", prompt: "A soft studio portrait" } }),
+		);
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+
+		const detail = await client.request("promptTemplate", { surface: "image", id: "photo-1" });
+		expect(daemon.requests[0]?.path).toBe("/api/prompt-templates/image/photo-1");
+		expect(detail.promptTemplate.prompt).toBe("A soft studio portrait");
+
+		await client.request("promptTemplates");
+		expect(daemon.requests[1]?.path).toBe("/api/prompt-templates");
+
+		const before = daemon.requests.length;
+		for (const options of [{ id: "photo-1" }, { surface: "audio", id: "photo-1" }, { surface: "image", id: "a/b" }]) {
+			const error = clientError(await rejectionOf(client.execute("promptTemplate", options as never)));
+			expect(error.code).toBe("BAD_REQUEST");
+			expect(error.status).toBe(400);
+		}
+		expect(daemon.requests).toHaveLength(before);
+	});
+
 	it("bounds error bodies, redacts paths and refuses spoofed transport codes", async () => {
 		let produced = 0;
 		let cancelled = false;

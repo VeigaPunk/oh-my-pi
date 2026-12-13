@@ -26,6 +26,7 @@
 import type { OpenDesignAction, OpenDesignErrorCode, OpenDesignMethod, OpenDesignRoute } from "./contract";
 import {
 	hasMediaConfirmation,
+	isPromptTemplateSurface,
 	MEDIA_CONFIRMATION_REQUIRED,
 	OPEN_DESIGN_PREFIX,
 	OPEN_DESIGN_ROUTES,
@@ -504,6 +505,13 @@ async function buildRequestOptions(
 	if (id !== undefined) options.id = id;
 	const name = params.name;
 	if (name !== undefined) options.name = name;
+	const surface = params.surface;
+	if (surface !== undefined) {
+		if (!isPromptTemplateSurface(surface)) {
+			throw new OpenDesignError("BAD_REQUEST", "Prompt-template surface must be image or video", 400);
+		}
+		options.surface = surface;
+	}
 
 	const query: Record<string, string> = {};
 	url.searchParams.forEach((value, key) => {

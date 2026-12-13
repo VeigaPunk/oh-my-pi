@@ -68,6 +68,13 @@ describe("createOpenDesignBrowserClient", () => {
 		expect(missing.code).toBe("BAD_REQUEST");
 		expect(missing.action).toBe("project");
 		expect(() => client.url("project", { id: ".." })).toThrow(OpenDesignBrowserError);
+
+		expect(client.url("promptTemplate", { surface: "video", id: "clip-1" })).toBe(
+			"/api/open-design/prompt-templates/video/clip-1",
+		);
+		const badSurface = browserError(thrownBy(() => client.url("promptTemplate", { surface: "audio", id: "x" })));
+		expect(badSurface.code).toBe("BAD_REQUEST");
+		expect(badSurface.action).toBe("promptTemplate");
 	});
 
 	it("parses JSON responses and dispatches per-action methods", async () => {
