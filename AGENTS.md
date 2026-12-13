@@ -325,6 +325,11 @@ Test the contract the system exposes — not the easiest internal detail to asse
 - **Never source-grep.** A test that reads an implementation file (`.ts`/`.rs`/build script) and asserts on its _text_ — `expect(src).toContain("someCall()")`, `.toMatch(/import .../)`, `.not.toContain("oldName")`, or "comment must say X" — is banned. It tests how code _looks_, not what it _does_: it breaks on harmless refactors (comment reflow, rename, import reorder) and passes while the behavior is broken. Assert the observable contract instead (run the code, check output/state/error), use the runtime smoke probe for wiring you cannot exercise in-process, and enforce structural invariants (no value-import of X, no self-import) with a type test or an oxlint rule — never a string scan of the source. (Reading a file your code _wrote_ — apply-patch result, generated bundle, temp fixture — and asserting on that output is fine; that is behavior, not a source grep.)
 - Don't add tests for tiny low-risk changes unless they protect a real contract or fix a regression-prone edge case.
 - Prefer focused package-local verification for the changed area.
+- `bun test` reads `bunfig.toml` from its working directory only, never from a parent: run suites from the repo
+  root or the package root. A run started in a test subdirectory silently drops that package's `[test] preload` —
+  including `scripts/test-agent-config-guard.ts`, which is what keeps a test off the operator's real
+  `~/.omp/agent` and fails the run that writes it. If a tool forces a subdirectory cwd, name the guard
+  explicitly: `bun test --preload "$(git rev-parse --show-toplevel)/scripts/test-agent-config-guard.ts" <file>`.
 
 ## Changelog
 

@@ -196,6 +196,12 @@ Request bodies of 1 KiB or more are compressed when sent to a provider's own end
 | ------------------------ | --------------------------------------------------------------------------------- |
 | `PI_REQUEST_COMPRESSION` | `0`/`false`/`no`/`off` sends every request body uncompressed (enabled by default) |
 
+### Mistral Vibe billing
+
+| Variable                 | Behavior                                                                                                                                                                                                                                                              |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PI_MISTRAL_API_BILLING` | `1`/`true`/`yes`/`on` stops all Mistral Vibe CLI attribution to `api.mistral.ai`: no Vibe `User-Agent`, no `x-affinity`, and no `metadata` block, so `call_type` is not sent and `/login mistral` keys bill the API allowance instead of the plan's Vibe quota |
+
 ### Anthropic API version
 
 | Variable                   | Behavior                                                                                                                                                                                                                                                                                                                                                                         |
@@ -587,9 +593,10 @@ daemon's own names; omp adds no prefixed copy of them. The operator-layer equiva
 | `OD_API_TOKEN`  | Daemon token when `openDesign.apiToken` is empty. Sent as `Authorization: Bearer` by the server-side client, except media task waits, which use OD's HTTP Basic scheme (`open-design:<token>`). Never exposed to a browser surface or a transcript. |
 
 Only a value that no dotenv file of the **launch directory** defines counts, so a cloned repository cannot
-re-point the daemon or feed it a token. The check does not follow the session's later cwd: changing
-directories with `/cd` does not trust that directory's `.env`. Set these in your shell, `~/.env`, or the
-agent directory's `.env` — not in a checkout's `.env`.
+re-point the daemon or feed it a token; when a checkout's `.env` defines one of these names, omp ignores that
+value and uses the trusted `~/.env` or agent-directory `.env` value instead. The check does not follow the
+session's later cwd: changing directories with `/cd` does not trust that directory's `.env`. Set these in
+your shell, `~/.env`, or the agent directory's `.env` — not in a checkout's `.env`.
 
 ### Hindsight memory backend
 
