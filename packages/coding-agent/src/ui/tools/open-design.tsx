@@ -10,7 +10,11 @@
  *
  * Terminal look: `open-design` (`src/ui/styles/tools/open-design.ts`).
  */
-import { OUTCOME_UNKNOWN_HINT, type OpenDesignAction, type OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
+import {
+	OUTCOME_UNKNOWN_HINT,
+	type OpenDesignAction,
+	type OpenDesignToolDetails,
+} from "@oh-my-pi/open-design/contract";
 import type { JSXNode } from "@oh-my-pi/pi-tui";
 import { replaceTabs, truncate } from "@oh-my-pi/pi-tui/text/width";
 import { formatBytes, formatCount, sanitizeText } from "@oh-my-pi/pi-utils";
