@@ -5,6 +5,9 @@
 ### Added
 
 - `keys.setConfig` accepts an ordered list of key references; requests use the first unblocked entry, and `limits.rotate`/`limits.markReached` block a rejected entry so requests fall over to the next one ([#18247](https://github.com/can1357/oh-my-pi/pull/18247) by [@VeigaPunk](https://github.com/VeigaPunk))
+- Mistral requests to official `api.mistral.ai` hosts now send Mistral Vibe CLI attribution (`User-Agent` and `metadata`) and `x-affinity` KV-cache headers (leaving custom proxies on `x-session-id` and supporting `PI_MISTRAL_API_BILLING=1` opt-out), and `omp usage` now reports monthly Vibe & Studio and API allowances from `/v1/billing/budget` ([#22150](https://github.com/can1357/oh-my-pi/pull/22150) by [@eggpeat](https://github.com/eggpeat)).
+- Added `relocateDemotedReasoning` to `StreamOptions`: after a switch to Claude, structured notes from other models' reasoning move into their turns' tool results instead of being left out
+
 ### Fixed
 
 - Fixed `/login mistral` (Mistral Vibe sign-in) requests being billed to pay-as-you-go API credits, failing with 402 `billing_api_budget_exhausted` once those ran out, instead of the plan's Vibe Code quota
@@ -15,17 +18,12 @@
 
 - Codex requests and the OpenAI-compatible gateway now accept `persistent` reasoning on supported models such as GPT-6.3 Astra.
 - Native judges answer through GitHub Copilot decision models with the stored Copilot login, on each credential's own plan or enterprise host, honoring `COPILOT_INTEGRATION_ID` ([#22722](https://github.com/can1357/oh-my-pi/pull/22722) by [@Xytronix](https://github.com/Xytronix))
-- Mistral requests to official `api.mistral.ai` hosts now send Mistral Vibe CLI attribution (`User-Agent` and `metadata`) and `x-affinity` KV-cache headers (leaving custom proxies on `x-session-id` and supporting `PI_MISTRAL_API_BILLING=1` opt-out), and `omp usage` now reports monthly Vibe & Studio and API allowances from `/v1/billing/budget` ([#22150](https://github.com/can1357/oh-my-pi/pull/22150) by [@eggpeat](https://github.com/eggpeat)).
-- Added `relocateDemotedReasoning` to `StreamOptions`: after a switch to Claude, structured notes from other models' reasoning move into their turns' tool results instead of being left out
 
 ### Changed
 
 - Google AI Ultra usage now reports one shared monthly allowance per account, with each model's share of usage.
 - `resolveModelServiceTier` degrades an `ultrafast` family selection to `priority` on a model that cannot send Ultrafast but realizes Fast
 - With `cacheRetention: "none"`, side requests now keep their own session route on every provider (Codex, OpenCode, `x-session-id` gateways) instead of routing to the parent conversation ([#22717](https://github.com/can1357/oh-my-pi/pull/22717) by [@TatsukiMeng](https://github.com/TatsukiMeng))
-### Added
-
-- Mistral requests to `api.mistral.ai` now send Mistral Vibe CLI attribution (`User-Agent` and `metadata`) so calls bill against the account's Vibe & Studio monthly allowance instead of the smaller API allowance (set `PI_MISTRAL_API_BILLING=1` to opt out), and `omp usage` now reports monthly Vibe & Studio and API allowances from `/v1/billing/budget` ([#22150](https://github.com/can1357/oh-my-pi/pull/22150) by [@eggpeat](https://github.com/eggpeat)).
 
 ### Fixed
 
