@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { OpenDesignClient } from "../src/client";
+import { OpenDesignClient, OpenDesignError } from "../src/client";
 import { OPEN_DESIGN_PREFIX } from "../src/contract";
 import { createOpenDesignRouter, type OpenDesignRouter } from "../src/router";
 import { JSON_BODY_LIMIT } from "../src/validation";
@@ -678,6 +678,61 @@ describe("createOpenDesignRouter", () => {
 		);
 		expect(exported.status).toBe(200);
 		expect(await exported.text()).toContain("exported");
+	});
+
+	it("marks only a write timeout as outcome unknown in the proxy error body", async () => {
+		const throwing = (error: unknown, authorizeWrite?: () => boolean): OpenDesignRouter => {
+			const client = {
+				execute: async () => {
+					throw error;
+				},
+			} as unknown as OpenDesignClient;
+			return createOpenDesignRouter(authorizeWrite === undefined ? { client } : { client, authorizeWrite });
+		};
+		const post = () =>
+			proxyRequest(`${OPEN_DESIGN_PREFIX}/projects`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: '{"name":"Demo"}',
+			});
+		const bodyOf = async (response: Response) =>
+			(await response.json()) as { error: { code: string; outcomeUnknown?: boolean } };
+
+		const flagged = await mustRespond(
+			throwing(new OpenDesignError("TIMEOUT", "write timed out", 408, { outcomeUnknown: true }), () => true)(post()),
+		);
+		expect(flagged.status).toBe(408);
+		const flaggedBody = await bodyOf(flagged);
+		expect(flaggedBody.error.code).toBe("TIMEOUT");
+		expect(flaggedBody.error.outcomeUnknown).toBe(true);
+
+		const abortedWrite = await mustRespond(throwing(new DOMException("aborted", "AbortError"), () => true)(post()));
+		expect(abortedWrite.status).toBe(408);
+		const abortedWriteBody = await bodyOf(abortedWrite);
+		expect(abortedWriteBody.error.code).toBe("TIMEOUT");
+		expect(abortedWriteBody.error.outcomeUnknown).toBe(true);
+
+		const abortedRead = await mustRespond(
+			throwing(new DOMException("aborted", "AbortError"))(proxyRequest(`${OPEN_DESIGN_PREFIX}/projects`)),
+		);
+		expect(abortedRead.status).toBe(408);
+		const abortedReadBody = await bodyOf(abortedRead);
+		expect(abortedReadBody.error.code).toBe("TIMEOUT");
+		expect("outcomeUnknown" in abortedReadBody.error).toBe(false);
+
+		const unknown = await mustRespond(throwing(new Error("unused"))(proxyRequest(`${OPEN_DESIGN_PREFIX}/missing`)));
+		expect(unknown.status).toBe(404);
+		const unknownBody = await bodyOf(unknown);
+		expect(unknownBody.error.code).toBe("NOT_FOUND");
+		expect("outcomeUnknown" in unknownBody.error).toBe(false);
+
+		const forbidden = await mustRespond(
+			throwing(new Error("unused"), () => false)(proxyRequest(`${OPEN_DESIGN_PREFIX}/projects`, { method: "POST" })),
+		);
+		expect(forbidden.status).toBe(403);
+		const forbiddenBody = await bodyOf(forbidden);
+		expect(forbiddenBody.error.code).toBe("FORBIDDEN");
+		expect("outcomeUnknown" in forbiddenBody.error).toBe(false);
 	});
 
 	it("reports a throwing host gate to the diagnostic hook", async () => {

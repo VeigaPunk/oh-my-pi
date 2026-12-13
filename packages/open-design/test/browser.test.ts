@@ -147,6 +147,23 @@ describe("createOpenDesignBrowserClient", () => {
 		}
 	});
 
+	it("carries outcomeUnknown from proxy error envelopes", async () => {
+		const cases: Array<[payload: unknown, expected: boolean | undefined]> = [
+			[{ error: { code: "TIMEOUT", message: "write timed out", outcomeUnknown: true } }, true],
+			[{ code: "TIMEOUT", message: "write timed out", outcomeUnknown: true }, true],
+			[{ error: { code: "TIMEOUT", message: "write timed out" }, outcomeUnknown: true }, true],
+			[{ error: { code: "TIMEOUT", message: "write timed out" } }, undefined],
+			[{ error: { code: "TIMEOUT", message: "write timed out", outcomeUnknown: false } }, undefined],
+		];
+		for (const [payload, expected] of cases) {
+			const { fetch } = fakeFetch(() => Response.json(payload, { status: 408 }));
+			const error = browserError(await rejectionOf(createOpenDesignBrowserClient({ fetch }).projects()));
+			expect(error.code).toBe("TIMEOUT");
+			expect(error.status).toBe(408);
+			expect(error.outcomeUnknown).toBe(expected);
+		}
+	});
+
 	it("distinguishes invalid success bodies from unreachable transports", async () => {
 		const invalid = fakeFetch(() => new Response("not json", { headers: { "content-type": "text/html" } }));
 		const invalidError = browserError(

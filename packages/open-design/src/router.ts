@@ -145,6 +145,9 @@ export function createOpenDesignRouter(options: OpenDesignRouterOptions = {}): O
 		const pathname = url.pathname;
 		if (pathname !== OPEN_DESIGN_PREFIX && !pathname.startsWith(`${OPEN_DESIGN_PREFIX}/`)) return null;
 
+		// A bare abort after this route matched may have reached the daemon, so the catch needs the method.
+		let routedMethod: string | undefined;
+
 		try {
 			const capability = await handlePreviewCapability(request, pathname, client, previewScopes, options);
 			if (capability !== undefined) return capability;
@@ -163,6 +166,7 @@ export function createOpenDesignRouter(options: OpenDesignRouterOptions = {}): O
 			}
 
 			const { route, params } = candidates[0]!;
+			routedMethod = method;
 			if (route.method === "POST" || route.method === "DELETE") {
 				const authorization = await authorizeWrite(options, request);
 				if (!authorization.authorized) {
@@ -179,7 +183,7 @@ export function createOpenDesignRouter(options: OpenDesignRouterOptions = {}): O
 			return finalizeResponse(await client.execute(route.action, requestOptions), route.action);
 		} catch (error) {
 			options.onError?.(error, request);
-			return errorResponseFrom(error);
+			return errorResponseFrom(error, routedMethod);
 		}
 	};
 }
@@ -664,14 +668,15 @@ function finalizeResponse(response: Response, action: OpenDesignAction): Respons
 	return new Response(body, { status: response.status, headers });
 }
 
-function errorResponseFrom(error: unknown): Response {
+function errorResponseFrom(error: unknown, routedMethod: string | undefined): Response {
 	if (error instanceof OpenDesignError) {
 		const status = error.status >= 400 && error.status <= 599 ? error.status : 502;
-		return errorResponse(status, error.code, error.message);
+		return errorResponse(status, error.code, error.message, undefined, error.outcomeUnknown === true);
 	}
 	const name = (error as { name?: unknown } | null)?.name;
 	if (name === "AbortError" || name === "TimeoutError") {
-		return errorResponse(408, "TIMEOUT", "Open Design request was aborted");
+		const outcomeUnknown = routedMethod !== undefined && routedMethod !== "GET" && routedMethod !== "HEAD";
+		return errorResponse(408, "TIMEOUT", "Open Design request was aborted", undefined, outcomeUnknown);
 	}
 	return errorResponse(502, "DAEMON_ERROR", "Open Design proxy request failed");
 }
@@ -681,6 +686,7 @@ function errorResponse(
 	code: OpenDesignErrorCode,
 	message: string,
 	extraHeaders?: Record<string, string>,
+	outcomeUnknown = false,
 ): Response {
 	const headers = new Headers({
 		"cache-control": "no-store",
@@ -688,7 +694,8 @@ function errorResponse(
 		"x-content-type-options": "nosniff",
 	});
 	for (const [name, value] of Object.entries(safeExtraHeaders(extraHeaders))) headers.set(name, value);
-	return new Response(JSON.stringify({ error: { code, message: sanitizeMessage(message) } }), { status, headers });
+	const body = { code, message: sanitizeMessage(message), ...(outcomeUnknown ? { outcomeUnknown: true } : {}) };
+	return new Response(JSON.stringify({ error: body }), { status, headers });
 }
 
 /**

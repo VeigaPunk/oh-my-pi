@@ -55,6 +55,8 @@ export class OpenDesignBrowserError extends Error {
 	/** HTTP status; `0` when no response was produced. */
 	readonly status: number;
 	readonly action?: OpenDesignAction;
+	/** A non-idempotent write may have committed before its response was lost; do not blindly retry it. */
+	readonly outcomeUnknown?: boolean;
 	/** Parsed error payload, or the truncated response text. */
 	readonly detail?: unknown;
 
@@ -64,6 +66,7 @@ export class OpenDesignBrowserError extends Error {
 			code: OpenDesignErrorCode;
 			status?: number;
 			action?: OpenDesignAction;
+			outcomeUnknown?: boolean;
 			detail?: unknown;
 			cause?: unknown;
 		},
@@ -73,6 +76,7 @@ export class OpenDesignBrowserError extends Error {
 		this.code = options.code;
 		this.status = options.status ?? 0;
 		this.action = options.action;
+		if (options.outcomeUnknown === true) this.outcomeUnknown = true;
 		this.detail = options.detail;
 	}
 }
@@ -478,6 +482,7 @@ async function createHttpError(response: Response, action?: OpenDesignAction): P
 		code: errorCode(response.status, fields.code),
 		status: response.status,
 		action,
+		outcomeUnknown: fields.outcomeUnknown,
 		detail: payload !== undefined ? payload : trimmed || undefined,
 	});
 }
@@ -485,6 +490,7 @@ async function createHttpError(response: Response, action?: OpenDesignAction): P
 interface ProxyErrorFields {
 	code: unknown;
 	message?: string;
+	outcomeUnknown?: boolean;
 }
 
 /** Read both `{ code, message }` and `{ error: { code, message } }` proxy errors. */
@@ -500,12 +506,14 @@ function proxyErrorFields(payload: unknown): ProxyErrorFields {
 		return {
 			code: nested.code ?? record.code,
 			message: typeof message === "string" && message ? message : undefined,
+			outcomeUnknown: nested.outcomeUnknown === true || record.outcomeUnknown === true,
 		};
 	}
 	const message = typeof error === "string" ? error : record.message;
 	return {
 		code: record.code,
 		message: typeof message === "string" && message ? message : undefined,
+		outcomeUnknown: record.outcomeUnknown === true,
 	};
 }
 

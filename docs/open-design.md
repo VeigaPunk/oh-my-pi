@@ -110,6 +110,8 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   are untouched. Redirects and foreign headers (cookies, authorization, origin, range) are not passed
   through, hop-by-hop and cookie headers are stripped from responses, and daemon errors are reduced to
   `{ error: { code, message } }` with token-shaped text redacted and absolute filesystem paths replaced.
+  A write timeout whose daemon outcome is unknown adds `outcomeUnknown: true` to that body, and
+  `OpenDesignBrowserError` exposes the same field.
 - **Writes need host approval on web surfaces.** The proxy router denies every `POST`/`DELETE` unless the
   embedding server's `authorizeWrite` hook approves it. Reads are open to the local surface. The agent tool
   and CLI call the daemon directly and are gated by tool approval or the explicit command.
