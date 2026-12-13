@@ -1,11 +1,12 @@
-import { Play, Plus } from "lucide-react";
-import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { Check, Copy, Play, Plus } from "lucide-react";
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { formatInteger, formatRelativeTime } from "../../data/formatters";
 import { type QueryResult, useQuery } from "../../data/query";
 import {
 	Card,
 	Drawer,
 	EmptyState,
+	ErrorState,
 	KeyValues,
 	QueryView,
 	SearchInput,
@@ -13,11 +14,18 @@ import {
 	Skeleton,
 	TableSkeleton,
 } from "../../ui";
-import { createOdProject, getOdDesignTemplates, getOdPromptTemplates, getOdTemplates, odSkillExampleUrl } from "../api";
+import {
+	createOdProject,
+	getOdDesignTemplates,
+	getOdPromptTemplate,
+	getOdPromptTemplates,
+	getOdTemplates,
+	odSkillExampleUrl,
+} from "../api";
 import { useOdGeneration } from "../invalidate";
 import { matchesQuery, toMillis } from "../model";
 import { ActionStatus, MetaChips, type OdViewProps, SandboxFrame, useAction } from "../shared";
-import type { OdPromptTemplate, OdSkill, OdTemplate } from "../types";
+import type { OdPromptTemplate, OdPromptTemplateSurface, OdSkill, OdTemplate } from "../types";
 import "./catalog.css";
 
 type TemplateKind = "design" | "prompt" | "project";
@@ -529,8 +537,6 @@ function PromptTemplateDetail({
 	id: string;
 	navigate: OdViewProps["navigate"];
 }) {
-	const action = useAction();
-
 	return (
 		<QueryView query={query} skeleton={<TableSkeleton rows={8} />}>
 			{data => {
@@ -538,82 +544,160 @@ function PromptTemplateDetail({
 				if (!template) {
 					return <EmptyState title="Prompt template not found" hint={`No prompt template has the id “${id}”.`} />;
 				}
-				const image = safeImageUrl(template.previewImageUrl);
-				const source = sourceLabel(template.source);
-				const createProject = (startRun: boolean) => {
-					if (action.pending) return;
-					void action.run(async ({ isMounted }) => {
-						const project = await createOdProject({ name: template.title || template.id });
-						if (isMounted()) {
-							navigate(
-								startRun ? { tab: "runs", id: `new:${project.id}` } : { tab: "projects", id: project.id },
-							);
-						}
-						return startRun ? `Created ${project.name}; open the run form to start.` : `Created ${project.name}`;
-					});
-				};
-				return (
-					<div className="stack" style={{ gap: 16 }}>
-						<div className="od-actions">
-							<button
-								type="button"
-								className="btn"
-								data-variant="primary"
-								data-size="sm"
-								disabled={action.pending}
-								onClick={() => createProject(false)}
-							>
-								<Plus size={13} /> Create project
-							</button>
-							<button
-								type="button"
-								className="btn"
-								data-size="sm"
-								disabled={action.pending}
-								onClick={() => createProject(true)}
-							>
-								<Play size={13} /> Create &amp; open run form
-							</button>
-							<button
-								type="button"
-								className="btn"
-								data-size="sm"
-								onClick={() => navigate({ tab: "media", id: null })}
-							>
-								Go to Media
-							</button>
-							<ActionStatus action={action} />
-						</div>
-						<KeyValues
-							items={[
-								{ key: "id", label: "ID", value: <span className="mono">{template.id}</span> },
-								{ key: "category", label: "Category", value: template.category },
-								{ key: "surface", label: "Surface", value: template.surface },
-								{ key: "model", label: "Model", value: template.model ?? "—" },
-								{ key: "aspect", label: "Aspect", value: template.aspect ?? "—" },
-								{ key: "source", label: "Source", value: source ?? "—" },
-							]}
-						/>
-						{template.summary && <p className="od-long-text">{template.summary}</p>}
-						{template.tags && template.tags.length > 0 && (
-							<div>
-								<div className="section-label">Tags</div>
-								<MetaChips items={template.tags} />
-							</div>
-						)}
-						{image && (
-							<img
-								className="od-template-preview"
-								src={image}
-								alt={template.title}
-								loading="lazy"
-								referrerPolicy="no-referrer"
-							/>
-						)}
-					</div>
-				);
+				return <PromptTemplateBody template={template} navigate={navigate} />;
 			}}
 		</QueryView>
+	);
+}
+
+/**
+ * One prompt template's drawer. The list route strips the prompt body, so the
+ * drawer fetches the detail by surface and id; until that body is here neither
+ * create button is enabled, and a failed fetch never seeds a prompt-less project.
+ */
+function PromptTemplateBody({ template, navigate }: { template: OdPromptTemplate; navigate: OdViewProps["navigate"] }) {
+	const generation = useOdGeneration();
+	const action = useAction();
+	const [copied, setCopied] = useState(false);
+	const copyResetRef = useRef<number>(0);
+	useEffect(() => () => window.clearTimeout(copyResetRef.current), []);
+	// Template ids are only unique per surface, and the daemon serves these two.
+	const surface: OdPromptTemplateSurface | null =
+		template.surface === "image" || template.surface === "video" ? template.surface : null;
+	const detail = useQuery(
+		["od", "promptTemplate", generation, surface, template.id],
+		({ signal }) => getOdPromptTemplate(surface ?? "image", template.id, signal),
+		{ enabled: surface !== null },
+	);
+	const prompt = detail.data && detail.data.prompt.length > 0 ? detail.data.prompt : null;
+	const seedable = surface !== null && prompt !== null;
+	const image = safeImageUrl(template.previewImageUrl);
+	const source = sourceLabel(template.source);
+
+	const copyPrompt = async () => {
+		if (prompt === null) return;
+		try {
+			await navigator.clipboard.writeText(prompt);
+			setCopied(true);
+			window.clearTimeout(copyResetRef.current);
+			copyResetRef.current = window.setTimeout(() => setCopied(false), 1500);
+		} catch {
+			// Clipboard API unavailable (e.g. insecure context); the body stays selectable.
+		}
+	};
+
+	const createProject = (startRun: boolean) => {
+		if (action.pending || !seedable || surface === null || prompt === null) return;
+		void action.run(async ({ isMounted }) => {
+			// The daemon inlines `metadata.promptTemplate.prompt` into the first run
+			// only for `kind: "image" | "video"`, so the seed carries both.
+			const project = await createOdProject({
+				name: template.title || template.id,
+				metadata: {
+					kind: surface,
+					promptTemplate: {
+						id: template.id,
+						surface,
+						title: template.title,
+						prompt,
+						...(template.summary ? { summary: template.summary } : {}),
+						...(template.category ? { category: template.category } : {}),
+						...(template.tags ? { tags: template.tags } : {}),
+						...(template.model ? { model: template.model } : {}),
+						...(template.aspect ? { aspect: template.aspect } : {}),
+						...(template.source ? { source: template.source } : {}),
+					},
+				},
+			});
+			if (isMounted()) {
+				navigate(startRun ? { tab: "runs", id: `new:${project.id}` } : { tab: "projects", id: project.id });
+			}
+			return startRun ? `Created ${project.name}; open the run form to start.` : `Created ${project.name}`;
+		});
+	};
+
+	return (
+		<div className="stack" style={{ gap: 16 }}>
+			<div className="od-actions">
+				<button
+					type="button"
+					className="btn"
+					data-variant="primary"
+					data-size="sm"
+					disabled={!seedable || action.pending}
+					title={seedable ? undefined : "The prompt body is unavailable, so this template cannot seed a project."}
+					onClick={() => createProject(false)}
+				>
+					<Plus size={13} /> Create project
+				</button>
+				<button
+					type="button"
+					className="btn"
+					data-size="sm"
+					disabled={!seedable || action.pending}
+					title={seedable ? undefined : "The prompt body is unavailable, so this template cannot seed a project."}
+					onClick={() => createProject(true)}
+				>
+					<Play size={13} /> Create &amp; open run form
+				</button>
+				<button type="button" className="btn" data-size="sm" onClick={() => navigate({ tab: "media", id: null })}>
+					Go to Media
+				</button>
+				<ActionStatus action={action} />
+			</div>
+			<KeyValues
+				items={[
+					{ key: "id", label: "ID", value: <span className="mono">{template.id}</span> },
+					{ key: "category", label: "Category", value: template.category },
+					{ key: "surface", label: "Surface", value: template.surface },
+					{ key: "model", label: "Model", value: template.model ?? "—" },
+					{ key: "aspect", label: "Aspect", value: template.aspect ?? "—" },
+					{ key: "source", label: "Source", value: source ?? "—" },
+				]}
+			/>
+			{template.summary && <p className="od-long-text">{template.summary}</p>}
+			{template.tags && template.tags.length > 0 && (
+				<div>
+					<div className="section-label">Tags</div>
+					<MetaChips items={template.tags} />
+				</div>
+			)}
+			<div className="stack" style={{ gap: 6 }}>
+				<div className="row" style={{ justifyContent: "space-between" }}>
+					<div className="section-label">Prompt</div>
+					{prompt !== null && (
+						<button type="button" className="btn" data-variant="ghost" data-size="sm" onClick={copyPrompt}>
+							{copied ? <Check size={13} /> : <Copy size={13} />}
+							{copied ? "Copied" : "Copy prompt"}
+						</button>
+					)}
+				</div>
+				{surface === null ? (
+					<span className="od-action-status tone-bad" role="alert">
+						This template's surface is not image or video, so its prompt body is unavailable.
+					</span>
+				) : detail.loading ? (
+					<Skeleton height={120} />
+				) : detail.error ? (
+					<ErrorState error={detail.error} onRetry={detail.refetch} />
+				) : prompt !== null ? (
+					<pre className="code-block">{prompt}</pre>
+				) : (
+					<span className="od-action-status tone-bad" role="alert">
+						The daemon returned no prompt body for this template.
+					</span>
+				)}
+			</div>
+			{image && (
+				<img
+					className="od-template-preview"
+					src={image}
+					alt={template.title}
+					loading="lazy"
+					referrerPolicy="no-referrer"
+				/>
+			)}
+		</div>
 	);
 }
 

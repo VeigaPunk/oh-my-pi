@@ -24,7 +24,7 @@ import {
 	waitOdMediaTask,
 } from "../api";
 import { invalidateOdQueries, useOdGeneration } from "../invalidate";
-import { applyMediaSnapshot, type MediaWatchState, runMediaWatch } from "../media-watch";
+import { applyMediaSnapshot, isMediaTaskTerminal, type MediaWatchState, runMediaWatch } from "../media-watch";
 import {
 	buildMediaGenerationBody,
 	isPlaceholderMediaFile,
@@ -365,6 +365,8 @@ interface MediaGenerationFormProps {
 
 interface MediaWatchView extends MediaWatchState {
 	notice: string | null;
+	/** Paused because the page was hidden: showing it again resumes from `nextSince`. */
+	pausedByHide: boolean;
 }
 
 /**
@@ -716,6 +718,8 @@ function MediaWatchPanel({ taskId, active }: { taskId: string; active: boolean }
 	const [watch, setWatch] = useState<MediaWatchView | null>(null);
 	const controllerRef = useRef<AbortController | null>(null);
 	const progressRef = useRef<HTMLPreElement>(null);
+	const viewRef = useRef<MediaWatchView | null>(null);
+	viewRef.current = watch;
 
 	useEffect(() => {
 		let disposed = false;
@@ -724,31 +728,57 @@ function MediaWatchPanel({ taskId, active }: { taskId: string; active: boolean }
 			controllerRef.current = null;
 			setWatch(previous =>
 				previous
-					? { ...previous, watching: false, notice: "Watching paused while this page is hidden." }
+					? {
+							...previous,
+							watching: false,
+							pausedByHide: true,
+							notice: "Watching paused while this page is hidden.",
+						}
 					: previous,
 			);
 			return;
 		}
+		const held = viewRef.current;
+		// A finished task has nothing left to poll: showing the page again keeps
+		// its final progress and result instead of restarting the delta cursor.
+		if (held !== null && held.taskId === taskId && isMediaTaskTerminal(held.status)) {
+			setWatch({ ...held, watching: false, pausedByHide: true, notice: null });
+			return;
+		}
 		const controller = new AbortController();
 		controllerRef.current = controller;
-		setWatch({
-			taskId,
-			status: "queued",
-			progress: [],
-			nextSince: 0,
-			file: null,
-			error: null,
-			watching: true,
-			notice: null,
-		});
+		// Resume the paused loop from its cursor; a task that was stopped by the
+		// reader or failed starts over instead.
+		const resume =
+			held !== null && held.taskId === taskId && held.pausedByHide && !isMediaTaskTerminal(held.status)
+				? held
+				: null;
+		setWatch(
+			resume
+				? { ...resume, watching: true, pausedByHide: false, notice: null }
+				: {
+						taskId,
+						status: "queued",
+						progress: [],
+						nextSince: 0,
+						file: null,
+						error: null,
+						watching: true,
+						pausedByHide: false,
+						notice: null,
+					},
+		);
 		void runMediaWatch({
 			taskId,
 			signal: controller.signal,
+			initialSince: resume?.nextSince,
 			wait: (id, body, signal) => waitOdMediaTask(id, body, signal),
 			onSnapshot: snapshot => {
 				if (disposed || controllerRef.current !== controller) return;
 				setWatch(previous =>
-					previous && previous.taskId === taskId ? applyMediaSnapshot(previous, snapshot) : previous,
+					previous && previous.taskId === taskId
+						? { ...applyMediaSnapshot(previous, snapshot), pausedByHide: false }
+						: previous,
 				);
 			},
 		})
@@ -766,6 +796,7 @@ function MediaWatchPanel({ taskId, active }: { taskId: string; active: boolean }
 						? {
 								...previous,
 								watching: false,
+								pausedByHide: false,
 								notice: `Watching stopped: ${toError(error).message}. The provider may still be working.`,
 							}
 						: previous,
@@ -796,6 +827,7 @@ function MediaWatchPanel({ taskId, active }: { taskId: string; active: boolean }
 				? {
 						...previous,
 						watching: false,
+						pausedByHide: false,
 						notice:
 							"Stopped watching. Provider work continues: stopping polling does not cancel this generation.",
 					}

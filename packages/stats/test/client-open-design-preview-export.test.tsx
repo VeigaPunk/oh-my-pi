@@ -3,6 +3,7 @@ import { type DOMWindow, parseHTML } from "@oh-my-pi/pi-utils/dom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { LiveProvider } from "../src/client/data/live";
+import { clearOdPreviewScopes } from "../src/client/open-design/invalidate";
 import type { OdProjectFile } from "../src/client/open-design/types";
 import { ProjectDetail } from "../src/client/open-design/views/ProjectDetail";
 
@@ -359,6 +360,8 @@ describe("Open Design project preview scope", () => {
 		// Every mint after the expired one stays pending: nothing may replace the
 		// dead scope on screen until the periodic check mints a new one.
 		const pendingMint = Promise.withResolvers<Response>().promise;
+		// The daemon's clock need not agree with ours; `localizePreviewScope` re-anchors a
+		// fresh mint on the browser clock, so the fixture starts from a real 30-minute lifetime.
 		installFetch(async (url, init) => {
 			const path = pathOf(url);
 			const method = (init?.method ?? "GET").toUpperCase();
@@ -371,7 +374,7 @@ describe("Open Design project preview scope", () => {
 			if (path === `${API}/projects/${projectId}/preview-scope` && method === "POST") {
 				scopePosts += 1;
 				if (scopePosts === 1) {
-					return Response.json({ scope: EXPIRED_SCOPE, url: expiredUrl, expiresAt: now + 1_000 });
+					return Response.json({ scope: EXPIRED_SCOPE, url: expiredUrl, expiresAt: now + THIRTY_MINUTES });
 				}
 				return pendingMint;
 			}
@@ -383,7 +386,7 @@ describe("Open Design project preview scope", () => {
 		expect(view.iframeSources()).toEqual([expiredUrl]);
 
 		// The held scope is now past its expiry; a live re-render must not show it.
-		now += 2_000;
+		now += THIRTY_MINUTES + 1;
 		await deliverLive();
 		await deliverLive();
 		await flush();
@@ -396,6 +399,103 @@ describe("Open Design project preview scope", () => {
 		await view.firePreviewChecks();
 		await flush();
 		expect(scopePosts).toBe(2);
+	});
+
+	it("refreshes a lagging server clock in time and swaps to the staged scope without a third mint", async () => {
+		const projectId = "p6";
+		let now = 1_700_000_000_000;
+		vi.spyOn(Date, "now").mockImplementation(() => now);
+
+		let scopePosts = 0;
+		installFetch(async (url, init) => {
+			const path = pathOf(url);
+			const method = (init?.method ?? "GET").toUpperCase();
+			if (path === `${API}/session`) return Response.json({ token: "test-token" });
+			if (path === `${API}/projects/${projectId}`) return projectReply(projectId);
+			if (path === `${API}/projects/${projectId}/files`) return Response.json({ files: [htmlFile("index.html")] });
+			if (path === `${API}/projects/${projectId}/conversations`) return Response.json({ conversations: [] });
+			if (path === `${API}/projects/${projectId}/deployments`) return Response.json({ deployments: [] });
+			if (path === `${API}/projects/${projectId}/media/tasks`) return Response.json({ tasks: [] });
+			if (path === `${API}/projects/${projectId}/preview-scope` && method === "POST") {
+				scopePosts += 1;
+				const scope = previewScope(scopePosts);
+				// The daemon's clock lags this browser by 15 minutes on the first mint:
+				// the observed 45 minutes are capped at the contract's 30-minute TTL.
+				return Response.json({
+					scope,
+					url: `${API}/preview/${scope}/index.html`,
+					expiresAt: now + (scopePosts === 1 ? 45 * 60_000 : THIRTY_MINUTES),
+				});
+			}
+			return Response.json({});
+		});
+
+		const view = await mountDetail(projectId);
+		await flush();
+
+		expect(scopePosts).toBe(1);
+		const firstUrl = `${API}/preview/${previewScope(1)}/index.html`;
+		expect(view.iframeSources()).toEqual([firstUrl]);
+
+		// 26 minutes in, the localized 30-minute scope has 4 minutes left: inside the
+		// five-minute refresh window, so the periodic check mints a replacement and
+		// stages it behind the still-valid scope.
+		now += 26 * 60_000;
+		await view.firePreviewChecks();
+		await flush();
+		expect(scopePosts).toBe(2);
+		expect(view.iframeSources()).toEqual([firstUrl]);
+
+		// The staged scope is fresh for another 25 minutes: the held scope's expiry
+		// promotes it without minting a third time.
+		now += 5 * 60_000;
+		await view.firePreviewChecks();
+		await flush();
+		expect(scopePosts).toBe(2);
+		expect(view.iframeSources()).toEqual([`${API}/preview/${previewScope(2)}/index.html`]);
+	});
+
+	it("re-mints at once when a stale write token bumps the preview epoch", async () => {
+		const projectId = "p7";
+		let now = 1_700_000_000_000;
+		vi.spyOn(Date, "now").mockImplementation(() => now);
+
+		let scopePosts = 0;
+		installFetch(async (url, init) => {
+			const path = pathOf(url);
+			const method = (init?.method ?? "GET").toUpperCase();
+			if (path === `${API}/session`) return Response.json({ token: "test-token" });
+			if (path === `${API}/projects/${projectId}`) return projectReply(projectId);
+			if (path === `${API}/projects/${projectId}/files`) return Response.json({ files: [htmlFile("index.html")] });
+			if (path === `${API}/projects/${projectId}/conversations`) return Response.json({ conversations: [] });
+			if (path === `${API}/projects/${projectId}/deployments`) return Response.json({ deployments: [] });
+			if (path === `${API}/projects/${projectId}/media/tasks`) return Response.json({ tasks: [] });
+			if (path === `${API}/projects/${projectId}/preview-scope` && method === "POST") {
+				scopePosts += 1;
+				const scope = previewScope(scopePosts);
+				return Response.json({
+					scope,
+					url: `${API}/preview/${scope}/index.html`,
+					expiresAt: now + THIRTY_MINUTES,
+				});
+			}
+			return Response.json({});
+		});
+
+		const view = await mountDetail(projectId);
+		await flush();
+		expect(scopePosts).toBe(1);
+		expect(view.iframeSources()).toEqual([`${API}/preview/${previewScope(1)}/index.html`]);
+
+		// A stale token proves another stats-server process answered: every scope the
+		// old one minted is dead, so the epoch must re-mint without waiting for a timer.
+		await act(async () => {
+			clearOdPreviewScopes();
+		});
+		await flush();
+
+		expect(scopePosts).toBe(2);
+		expect(view.iframeSources()).toEqual([`${API}/preview/${previewScope(2)}/index.html`]);
 	});
 });
 
@@ -470,5 +570,234 @@ describe("Open Design project export", () => {
 		await flush();
 
 		expect(exportBodies).toEqual([{ format: "mp4" }, { format: "mp4", fileName: "promo.mp4" }]);
+	});
+
+	it("streams the export into the save picker instead of a blob download", async () => {
+		const projectId = "p5";
+		const chunks: Uint8Array[] = [];
+		const writableCalls = { close: 0, abort: 0 };
+		const writable = {
+			write(chunk: Uint8Array) {
+				chunks.push(chunk);
+				return Promise.resolve();
+			},
+			close() {
+				writableCalls.close += 1;
+				return Promise.resolve();
+			},
+			abort() {
+				writableCalls.abort += 1;
+				return Promise.resolve();
+			},
+		};
+		const pickerOptions: { suggestedName: string }[] = [];
+		installGlobal("showSaveFilePicker", async (options: { suggestedName: string }) => {
+			pickerOptions.push(options);
+			return { createWritable: async () => writable };
+		});
+		const createObjectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:unused");
+
+		installFetch(async (url, init) => {
+			const path = pathOf(url);
+			const method = (init?.method ?? "GET").toUpperCase();
+			if (path === `${API}/session`) return Response.json({ token: "test-token" });
+			if (path === `${API}/projects/${projectId}`) return projectReply(projectId);
+			if (path === `${API}/projects/${projectId}/files`) return Response.json({ files: [htmlFile("index.html")] });
+			if (path === `${API}/projects/${projectId}/conversations`) return Response.json({ conversations: [] });
+			if (path === `${API}/projects/${projectId}/deployments`) return Response.json({ deployments: [] });
+			if (path === `${API}/projects/${projectId}/media/tasks`) return Response.json({ tasks: [] });
+			if (path === `${API}/projects/${projectId}/preview-scope` && method === "POST")
+				return Response.json({
+					scope: previewScope(1),
+					url: `${API}/preview/${previewScope(1)}/index.html`,
+					expiresAt: Date.now() + THIRTY_MINUTES,
+				});
+			if (path === `${API}/projects/${projectId}/export` && method === "POST") {
+				const encoder = new TextEncoder();
+				return new Response(
+					new ReadableStream<Uint8Array>({
+						start(controller) {
+							controller.enqueue(encoder.encode("hello "));
+							controller.enqueue(encoder.encode("world"));
+							controller.close();
+						},
+					}),
+					{
+						headers: {
+							"Content-Disposition": 'attachment; filename="deck.zip"',
+							"Content-Type": "application/zip",
+						},
+					},
+				);
+			}
+			return Response.json({});
+		});
+
+		const view = await mountDetail(projectId);
+		await flush();
+		await act(async () => {
+			view.findButton("ZIP").click();
+		});
+		await flush();
+
+		// ZIP archives are named after the project; the picker must see that name.
+		expect(pickerOptions).toEqual([{ suggestedName: `${projectId}.zip` }]);
+		expect(chunks.map(chunk => new TextDecoder().decode(chunk)).join("")).toBe("hello world");
+		expect(writableCalls).toEqual({ close: 1, abort: 0 });
+		expect(createObjectUrl).not.toHaveBeenCalled();
+		const exportActions = view.domWindow.document.querySelector('[aria-describedby="od-export-help"]');
+		expect(exportActions?.querySelector(".od-action-status")?.textContent?.trim()).toBe("Downloaded deck.zip");
+	});
+
+	it("aborts a streaming download when Cancel download is pressed", async () => {
+		const projectId = "p8";
+		const chunks: Uint8Array[] = [];
+		const writableCalls = { close: 0, abort: 0 };
+		const writable = {
+			write(chunk: Uint8Array) {
+				chunks.push(chunk);
+				return Promise.resolve();
+			},
+			close() {
+				writableCalls.close += 1;
+				return Promise.resolve();
+			},
+			abort() {
+				writableCalls.abort += 1;
+				return Promise.resolve();
+			},
+		};
+		installGlobal("showSaveFilePicker", async () => ({ createWritable: async () => writable }));
+		const createObjectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:unused");
+
+		const exportSignals: AbortSignal[] = [];
+		let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+		installFetch(async (url, init) => {
+			const path = pathOf(url);
+			const method = (init?.method ?? "GET").toUpperCase();
+			if (path === `${API}/session`) return Response.json({ token: "test-token" });
+			if (path === `${API}/projects/${projectId}`) return projectReply(projectId);
+			if (path === `${API}/projects/${projectId}/files`) return Response.json({ files: [htmlFile("index.html")] });
+			if (path === `${API}/projects/${projectId}/conversations`) return Response.json({ conversations: [] });
+			if (path === `${API}/projects/${projectId}/deployments`) return Response.json({ deployments: [] });
+			if (path === `${API}/projects/${projectId}/media/tasks`) return Response.json({ tasks: [] });
+			if (path === `${API}/projects/${projectId}/preview-scope` && method === "POST")
+				return Response.json({
+					scope: previewScope(1),
+					url: `${API}/preview/${previewScope(1)}/index.html`,
+					expiresAt: Date.now() + THIRTY_MINUTES,
+				});
+			if (path === `${API}/projects/${projectId}/export` && method === "POST") {
+				const signal = init?.signal;
+				if (signal) exportSignals.push(signal);
+				// One chunk, then the daemon stalls with the stream still open. The
+				// signal erroring the body mirrors what a real fetch abort does to it;
+				// without that the pending read would never settle in this DOM.
+				const body = new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode("partial"));
+						streamController = controller;
+					},
+				});
+				signal?.addEventListener("abort", () => {
+					try {
+						streamController?.error(new DOMException("The operation was aborted.", "AbortError"));
+					} catch {
+						// The stream already finished; there is nothing left to error.
+					}
+				});
+				return new Response(body, {
+					headers: {
+						"Content-Disposition": 'attachment; filename="deck.zip"',
+						"Content-Type": "application/zip",
+					},
+				});
+			}
+			return Response.json({});
+		});
+
+		const view = await mountDetail(projectId);
+		await flush();
+		await act(async () => {
+			view.findButton("ZIP").click();
+		});
+		await flush();
+
+		// The stream is in flight: one chunk reached the save target, the rest never came.
+		expect(chunks).toHaveLength(1);
+		const signal = exportSignals[0];
+		if (!signal) throw new Error("Expected the export request's abort signal");
+		expect(signal.aborted).toBe(false);
+
+		const cancelButton = view.findButton("Cancel download");
+		await act(async () => {
+			cancelButton.click();
+		});
+		await flush();
+
+		expect(signal.aborted).toBe(true);
+		expect(writableCalls.abort).toBe(1);
+		expect(writableCalls.close).toBe(0);
+		expect(createObjectUrl).not.toHaveBeenCalled();
+		const exportActions = view.domWindow.document.querySelector('[aria-describedby="od-export-help"]');
+		expect(exportActions?.querySelector(".od-action-status")?.textContent?.trim()).toBe("Export cancelled");
+	});
+
+	it("refuses an empty export instead of saving an empty file", async () => {
+		const projectId = "p9";
+		const exportBodies: unknown[] = [];
+		const createObjectUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:unused");
+
+		installFetch(async (url, init) => {
+			const path = pathOf(url);
+			const method = (init?.method ?? "GET").toUpperCase();
+			if (path === `${API}/session`) return Response.json({ token: "test-token" });
+			if (path === `${API}/projects/${projectId}`) return projectReply(projectId);
+			if (path === `${API}/projects/${projectId}/files`)
+				return Response.json({
+					files: [
+						htmlFile("index.html"),
+						{ name: "deck.pdf", path: "deck.pdf", mime: "application/pdf", size: 8, mtime: 2, kind: "pdf" },
+					],
+				});
+			if (path === `${API}/projects/${projectId}/conversations`) return Response.json({ conversations: [] });
+			if (path === `${API}/projects/${projectId}/deployments`) return Response.json({ deployments: [] });
+			if (path === `${API}/projects/${projectId}/media/tasks`) return Response.json({ tasks: [] });
+			if (path === `${API}/projects/${projectId}/preview-scope` && method === "POST")
+				return Response.json({
+					scope: previewScope(1),
+					url: `${API}/preview/${previewScope(1)}/index.html`,
+					expiresAt: Date.now() + THIRTY_MINUTES,
+				});
+			if (path === `${API}/projects/${projectId}/export` && method === "POST") {
+				exportBodies.push(jsonBody(init));
+				return new Response("", {
+					headers: {
+						"Content-Disposition": 'attachment; filename="deck.pdf"',
+						"Content-Type": "application/pdf",
+					},
+				});
+			}
+			return Response.json({});
+		});
+
+		const view = await mountDetail(projectId);
+		await flush();
+		await view.selectPreviewFile("deck.pdf");
+		await flush();
+
+		const pdfButton = view.findButton("PDF");
+		expect(isDisabled(pdfButton)).toBe(false);
+		await act(async () => {
+			pdfButton.click();
+		});
+		await flush();
+
+		expect(exportBodies).toEqual([{ format: "pdf", fileName: "deck.pdf" }]);
+		expect(createObjectUrl).not.toHaveBeenCalled();
+		const exportActions = view.domWindow.document.querySelector('[aria-describedby="od-export-help"]');
+		const status = exportActions?.querySelector(".od-action-status") ?? null;
+		expect(status?.getAttribute("role")).toBe("alert");
+		expect(status?.textContent).toContain("Open Design returned an empty export");
 	});
 });

@@ -13,7 +13,10 @@ import type {
 	ExtractBrandResponse,
 	ProjectExportManifestResponse,
 } from "@oh-my-pi/open-design/contract";
+import { exportByteLimit } from "@oh-my-pi/open-design/export-policy";
+import { readBoundedBody, sinkBoundedBody } from "@oh-my-pi/open-design/stream";
 import { odClient, type OdRequestOptions } from "./client";
+import { localizePreviewScope } from "./model";
 import type {
 	GenerateMediaRequest,
 	GenerateMediaResponse,
@@ -36,6 +39,8 @@ import type {
 	OdProject,
 	OdProjectFile,
 	OdPromptTemplate,
+	OdPromptTemplateDetail,
+	OdPromptTemplateSurface,
 	OdRoutine,
 	OdRun,
 	OdRunEvent,
@@ -85,7 +90,10 @@ async function item<T>(action: OpenDesignAction, key: string, options?: OdReques
 }
 
 /** Proxy URL for an action, for `<iframe src>` and links. */
-export function odUrl(action: OpenDesignAction, options?: Pick<OdRequestOptions, "id" | "name" | "query">): string {
+export function odUrl(
+	action: OpenDesignAction,
+	options?: Pick<OdRequestOptions, "id" | "name" | "query" | "surface">,
+): string {
 	return odClient.url(action, options);
 }
 
@@ -119,13 +127,25 @@ export const odFilePreviewUrl = (id: string, name: string) => odUrl("filePreview
 
 export type OdFilePreview = { kind: "document"; preview: DocumentPreview } | { kind: "raw"; url: string };
 
+/** Structured document previews are page-size text; anything larger is a broken daemon answer. */
+const PREVIEW_JSON_LIMIT = 32 * 1024 * 1024;
+
 /** Read a structured document preview; newer proxies may stream PDF bytes instead. */
 export async function getOdFilePreview(id: string, name: string, signal?: AbortSignal): Promise<OdFilePreview> {
 	const response = await odClient.request("filePreview", { id, name, signal });
 	if (!response.headers.get("content-type")?.includes("json")) {
+		// The iframe loads the URL itself; this response body has no reader.
+		await response.body?.cancel().catch(() => {});
 		return { kind: "raw", url: odFilePreviewUrl(id, name) };
 	}
-	const body: unknown = await response.json();
+	if (!response.body) throw new Error("Invalid document preview");
+	const bytes = await readBoundedBody(response.body, PREVIEW_JSON_LIMIT, signal);
+	let body: unknown;
+	try {
+		body = JSON.parse(new TextDecoder().decode(bytes));
+	} catch {
+		throw new Error("Invalid document preview");
+	}
 	if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid document preview");
 	const candidate = body as Partial<DocumentPreview>;
 	if (
@@ -144,14 +164,14 @@ export async function getOdFilePreview(id: string, name: string, signal?: AbortS
  * also serves the entry page's sibling assets (stylesheets, scripts, images),
  * so multi-file HTML renders faithfully; the returned `url` feeds an iframe.
  */
-export const createOdPreviewScope = (
+export async function createOdPreviewScope(
 	projectId: string,
 	entry: string,
 	signal?: AbortSignal,
-): Promise<OpenDesignPreviewScope> => odClient.createPreviewScope(projectId, entry, signal);
-/** Mint a preview scope and return just its iframe URL. */
-export const createOdPreviewUrl = async (projectId: string, entry: string, signal?: AbortSignal) =>
-	(await createOdPreviewScope(projectId, entry, signal)).url;
+): Promise<OpenDesignPreviewScope> {
+	// The server stamps `expiresAt` with its own clock; every caller compares it with this browser's.
+	return localizePreviewScope(await odClient.createPreviewScope(projectId, entry, signal));
+}
 export const getOdMediaTasks = (id: string, signal?: AbortSignal) =>
 	list<OdMediaTask>("mediaTasks", "tasks", { id, query: { includeDone: "1" }, signal });
 export const critiqueOdProject = (id: string, body: { fileName?: string } = {}) =>
@@ -162,9 +182,72 @@ export const getOdConformance = (signal?: AbortSignal) => call<OdConformance>("c
 export const getOdExportManifest = (id: string, signal?: AbortSignal) =>
 	call<ProjectExportManifestResponse>("exportManifest", { id, signal });
 
+/** The on-disk writable of the File System Access API, reduced to what an export needs. */
+interface OdWritableFile {
+	write(chunk: Uint8Array): Promise<void>;
+	close(): Promise<void>;
+	abort(): Promise<void>;
+}
+
+interface OdFileHandle {
+	createWritable(): Promise<OdWritableFile>;
+}
+
+/** Chromium's save picker; absent from the DOM types and from browsers without the API. */
+interface OdSavePickerHost {
+	showSaveFilePicker?: (options: { suggestedName: string }) => Promise<OdFileHandle>;
+}
+
+/** A destination the export streams into; the picker's writable writes straight to disk. */
+export interface OdSaveTarget extends OdWritableFile {}
+
+/**
+ * Ask for a save location before the download starts. This must be called
+ * synchronously from the click that starts the export: a browser only grants
+ * the picker to a live user activation, and awaiting the daemon first spends
+ * it. Returns `null` when the browser has no File System Access API, so the
+ * caller can fall back to a capped in-memory blob; a picker the reader cancels
+ * rejects with an `AbortError`.
+ */
+export function openOdSaveTarget(suggestedName: string): Promise<OdSaveTarget> | null {
+	const picker = (globalThis as OdSavePickerHost).showSaveFilePicker;
+	if (typeof picker !== "function") return null;
+	let pending: Promise<OdFileHandle>;
+	try {
+		pending = picker({ suggestedName });
+	} catch {
+		return null;
+	}
+	return pending.then(async handle => {
+		const writable = await handle.createWritable();
+		return {
+			write: chunk => writable.write(chunk),
+			close: () => writable.close(),
+			abort: () => writable.abort(),
+		};
+	});
+}
+
+/** Suggested save name for one export; the daemon's disposition decides the final one. */
+export function odExportSuggestedName(id: string, format: OdExportFormat, fileName?: string): string {
+	const stem = format === "zip" || !fileName ? id : fileName.replace(/\.[^./\\]*$/, "");
+	return `${stem}.${exportExtension(format)}`;
+}
+
+export interface OdExportOptions {
+	/** Cancel the download; aborting also cancels the proxy's stream. */
+	signal?: AbortSignal;
+	/** From {@link openOdSaveTarget}; streams straight to disk instead of buffering the file. */
+	target?: Promise<OdSaveTarget> | null;
+}
+
 /**
  * Run an export and hand the file to the browser as a download. The proxy
- * streams the daemon's body through with its content type and disposition.
+ * streams the daemon's body through with its content type and disposition, so
+ * the bytes are counted as they pass: over the format's limit the read stops
+ * and is refused instead of filling memory. With a save target the file goes
+ * straight to disk; without one the chunks are buffered up to the same limit
+ * and handed to the browser as a blob URL.
  * `fileName` is optional: every format but MP4 renders the named file, and MP4
  * delivers an already-rendered video the daemon finds in the export manifest —
  * naming a non-`.mp4` file there only makes the daemon refuse.
@@ -173,36 +256,68 @@ export async function downloadOdExport(
 	id: string,
 	format: OdExportFormat,
 	fileName?: string,
-	signal?: AbortSignal,
+	options: OdExportOptions = {},
 ): Promise<string> {
+	const { signal, target } = options;
 	const named = format === "mp4" && !/\.mp4$/i.test(fileName ?? "") ? undefined : fileName;
 	const body = named === undefined ? { format } : { format, fileName: named };
 	const res = await odClient.request("exportProject", { id, body, signal });
+	if (!res.body) throw new Error("Open Design returned an empty export");
 	const name = filenameFromDisposition(res.headers.get("Content-Disposition")) ?? `${id}.${exportExtension(format)}`;
-	const blob = await res.blob();
-	const href = URL.createObjectURL(blob);
-	let clicked = false;
+	const limit = exportByteLimit(format);
+	const writable = target ? await target : null;
+	let saved = false;
 	try {
-		const a = document.createElement("a");
-		a.href = href;
-		a.download = name;
-		a.rel = "noopener";
-		document.body.append(a);
-		a.click();
-		a.remove();
-		clicked = true;
-	} finally {
-		if (clicked) setTimeout(() => URL.revokeObjectURL(href), 30_000);
-		else URL.revokeObjectURL(href);
+		if (writable) {
+			const written = await sinkBoundedBody(res.body, limit, chunk => writable.write(chunk), signal);
+			if (written === 0) throw new Error("Open Design returned an empty export");
+			await writable.close();
+			saved = true;
+			return name;
+		}
+		const bytes = await readBoundedBody(res.body, limit, signal);
+		if (bytes.byteLength === 0) throw new Error("Open Design returned an empty export");
+		// The reader only yields ArrayBuffer-backed chunks; lib.dom's BlobPart is narrower.
+		const blob = new Blob([bytes as BlobPart], {
+			type: res.headers.get("Content-Type") ?? "application/octet-stream",
+		});
+		const href = URL.createObjectURL(blob);
+		let clicked = false;
+		try {
+			const a = document.createElement("a");
+			a.href = href;
+			a.download = name;
+			a.rel = "noopener";
+			document.body.append(a);
+			a.click();
+			a.remove();
+			clicked = true;
+		} finally {
+			if (clicked) setTimeout(() => URL.revokeObjectURL(href), 30_000);
+			else URL.revokeObjectURL(href);
+		}
+		return name;
+	} catch (error) {
+		if (writable && !saved) await writable.abort().catch(() => {});
+		// A rejected save target (a cancelled picker) leaves the body unread.
+		if (!saved) await res.body?.cancel().catch(() => {});
+		throw error;
 	}
-	return name;
 }
 
 export function exportExtension(format: OdExportFormat): string {
 	return format === "image" ? "png" : format;
 }
 
-/** `attachment; filename="x.pdf"` / `filename*=UTF-8'en'x.pdf` → `x.pdf`. */
+/**
+ * `attachment; filename="x.pdf"` / `filename*=UTF-8'en'x.pdf` → `x.pdf`.
+ *
+ * The name comes from the daemon and becomes a file on this machine, so it is
+ * reduced to one plain file name: path separators stripped, control characters
+ * (Cc/Cf, including a right-to-left override) and line/paragraph separators
+ * removed, at most 120 characters. A name that reduces to nothing, `.` or `..`
+ * is unusable and answered with `null`; callers fall back to a generated name.
+ */
 export function filenameFromDisposition(header: string | null): string | null {
 	if (!header) return null;
 	let name: string | null = null;
@@ -222,8 +337,13 @@ export function filenameFromDisposition(header: string | null): string | null {
 		if (!plain) return null;
 		name = (plain[2] ?? plain[1]).trim();
 	}
-	// Never let a daemon-provided name smuggle a path.
-	return name.split(/[\\/]/).pop() || null;
+	const lastSeparator = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
+	const basename = (lastSeparator === -1 ? name : name.slice(lastSeparator + 1))
+		.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "")
+		.trim()
+		.slice(0, 120);
+	if (basename === "" || basename === "." || basename === "..") return null;
+	return basename;
 }
 
 /**
@@ -325,6 +445,13 @@ export const getOdDesignTemplates = (signal?: AbortSignal) =>
 	list<OdSkill>("designTemplates", "designTemplates", { signal });
 export const getOdPromptTemplates = (signal?: AbortSignal) =>
 	list<OdPromptTemplate>("promptTemplates", "promptTemplates", { signal });
+/** One prompt template's body; list responses strip `prompt`, so the drawer must fetch it. */
+export const getOdPromptTemplate = (
+	surface: OdPromptTemplateSurface,
+	id: string,
+	signal?: AbortSignal,
+): Promise<OdPromptTemplateDetail> =>
+	item<OdPromptTemplateDetail>("promptTemplate", "promptTemplate", { id, surface, signal });
 
 // ── brands, live artifacts, media, routines ─────────────────────────────────
 export const getOdBrands = (signal?: AbortSignal) => list<OdBrandSummary>("brands", "brands", { signal });

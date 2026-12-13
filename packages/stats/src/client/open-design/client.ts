@@ -1,4 +1,5 @@
 import { createOpenDesignBrowserClient } from "@oh-my-pi/open-design/browser";
+import { clearOdPreviewScopes } from "./invalidate";
 import {
 	OPEN_DESIGN_SESSION_PATH,
 	OPEN_DESIGN_TOKEN_HEADER,
@@ -127,6 +128,9 @@ export function createOdTokenFetch(
 		// done; drop its body and retry with a fresh token.
 		void first.body?.cancel().catch(() => {});
 		session.clear(firstAttempt.token);
+		// A stale token means another stats-server process answered: scopes minted by
+		// the old one are dead, so held previews must be replaced now, not at expiry.
+		clearOdPreviewScopes();
 		let freshToken: string;
 		try {
 			freshToken = await waitForToken();
@@ -141,7 +145,10 @@ export function createOdTokenFetch(
 			});
 		}
 		const retried = await attempt(freshToken);
-		if (stale(retried.response)) session.clear(retried.token);
+		if (stale(retried.response)) {
+			session.clear(retried.token);
+			clearOdPreviewScopes();
+		}
 		return retried.response;
 	};
 }

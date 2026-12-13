@@ -243,4 +243,92 @@ describe("routines table", () => {
 		expect(never[2]?.textContent?.trim()).toBe("hourly at :05");
 		expect(never[4]?.textContent?.trim()).toBe("Never");
 	});
+
+	it("starts one routine without blocking the other row", async () => {
+		invalidateOdQueries();
+		const domWindow: DOMWindow = setupDom();
+		const r1Run = Promise.withResolvers<Response>();
+		const r2Run = Promise.withResolvers<Response>();
+		const runPosts: string[] = [];
+		stubFetch(url => {
+			if (url === "/api/open-design/session") return Response.json({ token: "test-token" });
+			if (url === "/api/open-design/routines")
+				return Response.json({
+					routines: [
+						{
+							id: "r1",
+							name: "Daily brief",
+							schedule: { kind: "daily", time: "09:00", timezone: "UTC" },
+							enabled: true,
+							lastRun: null,
+						},
+						{
+							id: "r2",
+							name: "Weekly digest",
+							schedule: { kind: "weekly", time: "10:00", timezone: "UTC", weekday: 1 },
+							enabled: true,
+							lastRun: null,
+						},
+					],
+				});
+			if (url === "/api/open-design/routines/r1/run") {
+				runPosts.push(url);
+				return r1Run.promise;
+			}
+			if (url === "/api/open-design/routines/r2/run") {
+				runPosts.push(url);
+				return r2Run.promise;
+			}
+			return undefined;
+		});
+
+		await mount(<RoutinesView active={true} id={null} navigate={() => {}} />);
+
+		const rowFor = (label: string) => {
+			const row = Array.from(domWindow.document.querySelectorAll("tbody tr")).find(candidate =>
+				candidate.textContent?.includes(label),
+			);
+			if (!row) throw new Error(`Expected a row containing “${label}”`);
+			return row;
+		};
+		const buttonFor = (row: Element) => {
+			const button = row.querySelector("button");
+			if (!button) throw new Error("Expected the row's run button");
+			return button;
+		};
+		const click = async (button: Element) => {
+			await act(async () => {
+				button.dispatchEvent(new domWindow.Event("click", { bubbles: true }));
+			});
+			await flush(2);
+		};
+
+		const r1 = rowFor("Daily brief");
+		const r2 = rowFor("Weekly digest");
+		expect(buttonFor(r1).textContent).toBe("Run now");
+		expect(isDisabled(buttonFor(r1))).toBe(false);
+		expect(buttonFor(r2).textContent).toBe("Run now");
+		expect(isDisabled(buttonFor(r2))).toBe(false);
+
+		await click(buttonFor(r1));
+		expect(buttonFor(r1).textContent).toBe("Starting…");
+		expect(isDisabled(buttonFor(r1))).toBe(true);
+		expect(buttonFor(r2).textContent).toBe("Run now");
+		expect(isDisabled(buttonFor(r2))).toBe(false);
+
+		await click(buttonFor(r2));
+		expect(buttonFor(r1).textContent).toBe("Starting…");
+		expect(buttonFor(r2).textContent).toBe("Starting…");
+		expect(runPosts).toEqual(["/api/open-design/routines/r1/run", "/api/open-design/routines/r2/run"]);
+
+		r1Run.resolve(Response.json({}));
+		await flush();
+		expect(r1.textContent).toContain("Routine run started.");
+		expect(buttonFor(r1).textContent).toBe("Run now");
+		expect(buttonFor(r2).textContent).toBe("Starting…");
+
+		r2Run.resolve(Response.json({}));
+		await flush();
+		expect(r2.textContent).toContain("Routine run started.");
+	});
 });

@@ -160,6 +160,10 @@ export interface OdPluginApplyResult {
 
 export type OdTemplate = ProjectTemplate;
 export type OdPromptTemplate = PromptTemplate;
+/** Detail-only: the list route strips `prompt`, so the drawer fetches this envelope. */
+export type OdPromptTemplateDetail = OdPromptTemplate & { prompt: string };
+/** The two surfaces the pinned daemon serves prompt templates for. */
+export type OdPromptTemplateSurface = "image" | "video";
 
 /** A brand's identity and lifecycle (`meta` in the daemon's brand files). */
 export type OdBrandMeta = BrandMeta;

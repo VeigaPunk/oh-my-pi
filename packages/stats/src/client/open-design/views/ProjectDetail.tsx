@@ -9,6 +9,7 @@ import {
 	ShieldCheck,
 	Sparkles,
 	Trash2,
+	X,
 } from "lucide-react";
 import { toError } from "@oh-my-pi/pi-utils/type-guards";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -46,9 +47,11 @@ import {
 	getOdProjectFiles,
 	odDeploy,
 	odDeployPreflight,
+	odExportSuggestedName,
 	odFilePreviewUrl,
+	openOdSaveTarget,
 } from "../api";
-import { useOdGeneration } from "../invalidate";
+import { useOdGeneration, useOdPreviewScopeEpoch } from "../invalidate";
 import {
 	DEPLOY_PROVIDERS,
 	exportFormatAvailability,
@@ -285,6 +288,9 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 	const exportAction = useAction();
 	const preflightAction = useAction();
 	const deployAction = useAction();
+	// One download at a time; Cancel and unmount abort it, which also cancels the proxy stream.
+	const exportAbortRef = useRef<AbortController | null>(null);
+	useEffect(() => () => exportAbortRef.current?.abort(), []);
 
 	const previewableFiles = useMemo(() => (files.data ?? []).filter(isPreviewableFile), [files.data]);
 	// Default to the project's entry file until the reader picks another one.
@@ -305,11 +311,15 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 		if (selectedFile && !first.some(file => file.name === selectedFile.name)) first.push(selectedFile);
 		return first;
 	}, [previewableFiles, selectedFile]);
+	// A stale write token proves another stats-server process answered; scopes it
+	// did not mint are dead, so the epoch is part of a held scope's identity.
+	const previewEpoch = useOdPreviewScopeEpoch();
 	// Hold the minted scope and keep its iframe URL: periodic checks and live
 	// data refetches must not re-mint (and reload) a scope that is still valid.
 	const [preview, setPreview] = useState<{
 		projectId: string;
 		entry: string;
+		epoch: number;
 		scope: OpenDesignPreviewScope;
 	} | null>(null);
 	const previewRef = useRef(preview);
@@ -317,6 +327,7 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 	const [pendingPreview, setPendingPreview] = useState<{
 		projectId: string;
 		entry: string;
+		epoch: number;
 		scope: OpenDesignPreviewScope;
 	} | null>(null);
 	const pendingPreviewRef = useRef(pendingPreview);
@@ -333,9 +344,12 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 			if (cancelled || minting) return;
 			const held = previewRef.current;
 			const staged = pendingPreviewRef.current;
-			if (staged && staged.projectId === projectId && staged.entry === htmlEntry) {
+			// A scope minted by the previous server process cannot be shown at all.
+			if (staged && staged.epoch !== previewEpoch) setPendingPreview(null);
+			if (staged && staged.epoch === previewEpoch && staged.projectId === projectId && staged.entry === htmlEntry) {
 				if (
 					!held ||
+					held.epoch !== previewEpoch ||
 					held.projectId !== projectId ||
 					held.entry !== htmlEntry ||
 					held.scope.expiresAt <= Date.now()
@@ -345,7 +359,13 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 					return;
 				}
 			}
-			if (held && held.projectId === projectId && held.entry === htmlEntry && !shouldRefreshPreviewScope(held.scope))
+			if (
+				held &&
+				held.epoch === previewEpoch &&
+				held.projectId === projectId &&
+				held.entry === htmlEntry &&
+				!shouldRefreshPreviewScope(held.scope)
+			)
 				return;
 			minting = true;
 			createOdPreviewScope(projectId, htmlEntry, controller.signal)
@@ -354,13 +374,14 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 					const latest = previewRef.current;
 					if (
 						latest &&
+						latest.epoch === previewEpoch &&
 						latest.projectId === projectId &&
 						latest.entry === htmlEntry &&
 						latest.scope.expiresAt > Date.now()
 					) {
-						setPendingPreview({ projectId, entry: htmlEntry, scope });
+						setPendingPreview({ projectId, entry: htmlEntry, epoch: previewEpoch, scope });
 					} else {
-						setPreview({ projectId, entry: htmlEntry, scope });
+						setPreview({ projectId, entry: htmlEntry, epoch: previewEpoch, scope });
 					}
 					setPreviewError(null);
 				})
@@ -379,10 +400,14 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 			controller.abort();
 			window.clearInterval(timer);
 		};
-	}, [active, projectId, htmlEntry, previewRetry]);
+	}, [active, projectId, htmlEntry, previewRetry, previewEpoch]);
 
 	const previewUrl =
-		preview && preview.projectId === projectId && preview.entry === htmlEntry && preview.scope.expiresAt > Date.now()
+		preview &&
+		preview.epoch === previewEpoch &&
+		preview.projectId === projectId &&
+		preview.entry === htmlEntry &&
+		preview.scope.expiresAt > Date.now()
 			? preview.scope.url
 			: null;
 	const projectName = project.data?.name ?? projectId;
@@ -414,11 +439,30 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 	};
 
 	const runExport = (format: OdExportFormat) => {
+		if (exportAction.pending) return;
 		const fileName = selectedFile?.name;
+		// The save picker needs the click's user activation, so it is requested
+		// before the first await; without the API the download buffers instead.
+		const target = openOdSaveTarget(odExportSuggestedName(projectId, format, fileName));
+		exportAbortRef.current?.abort();
+		const controller = new AbortController();
+		exportAbortRef.current = controller;
 		void exportAction.run(
 			async () => {
-				const name = await downloadOdExport(projectId, format, fileName);
-				return `Downloaded ${name}`;
+				try {
+					const name = await downloadOdExport(projectId, format, fileName, {
+						signal: controller.signal,
+						target,
+					});
+					return `Downloaded ${name}`;
+				} catch (error) {
+					// A cancelled picker and Cancel both end the download without an error line.
+					if (controller.signal.aborted || (error as { name?: unknown } | null)?.name === "AbortError")
+						return "Export cancelled";
+					throw error;
+				} finally {
+					if (exportAbortRef.current === controller) exportAbortRef.current = null;
+				}
 			},
 			{ invalidate: false },
 		);
@@ -712,6 +756,17 @@ export function ProjectDetail({ projectId, active, onBack, onNavigate }: Project
 						>
 							<FileJson size={13} /> {showManifest ? "Hide manifest" : "Show manifest"}
 						</button>
+						{exportAction.pending && (
+							<button
+								type="button"
+								className="btn"
+								data-size="sm"
+								data-variant="ghost"
+								onClick={() => exportAbortRef.current?.abort()}
+							>
+								<X size={13} /> Cancel download
+							</button>
+						)}
 						<ActionStatus action={exportAction} />
 					</div>
 					<span id="od-export-help" className="micro muted">

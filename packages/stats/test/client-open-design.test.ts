@@ -16,6 +16,7 @@ import {
 	exportFormatAvailability,
 	formatRoutineSchedule,
 	isPlaceholderMediaFile,
+	localizePreviewScope,
 	MAX_RUN_LOG_LINES,
 	mediaModelChoices,
 	mediaTaskRows,
@@ -83,6 +84,24 @@ describe("filenameFromDisposition", () => {
 		expect(filenameFromDisposition(`attachment; filename*=UTF-8'en'%E0%A4%A.pdf; filename="deck.pdf"`)).toBe(
 			"deck.pdf",
 		);
+	});
+
+	it("removes control characters a daemon-provided name could carry", () => {
+		// U+202E (right-to-left override) would render "gnp.exe" as "exe.png".
+		expect(filenameFromDisposition(`attachment; filename*=UTF-8''%E2%80%AEgnp.exe`)).toBe("gnp.exe");
+		// NUL and a newline cannot survive into a file name or a header.
+		expect(filenameFromDisposition(`attachment; filename="a%00b.pdf"`)).toBe("a%00b.pdf");
+		expect(filenameFromDisposition("attachment; filename*=UTF-8''%00")).toBeNull();
+		expect(filenameFromDisposition('attachment; filename="deck\n.pdf"')).toBe("deck.pdf");
+		expect(filenameFromDisposition(`attachment; filename="deck\u007f.pdf"`)).toBe("deck.pdf");
+	});
+
+	it("refuses unusable names and bounds the length", () => {
+		expect(filenameFromDisposition(`attachment; filename=".."`)).toBeNull();
+		expect(filenameFromDisposition(`attachment; filename="."`)).toBeNull();
+		expect(filenameFromDisposition(`attachment; filename="dir/"`)).toBeNull();
+		const long = "x".repeat(200);
+		expect(filenameFromDisposition(`attachment; filename="${long}.pdf"`)?.length).toBe(120);
 	});
 });
 
@@ -246,6 +265,23 @@ describe("preview scope refresh", () => {
 		expect(shouldRefreshPreviewScope({ expiresAt: now + 10 * 60_000 }, now)).toBe(false);
 		expect(shouldRefreshPreviewScope({ expiresAt: now + PREVIEW_SCOPE_REFRESH_WINDOW_MS - 1 }, now)).toBe(true);
 		expect(shouldRefreshPreviewScope({ expiresAt: Number.NaN }, now)).toBe(true);
+	});
+
+	it("localizes the mint's expiry onto this browser's clock", () => {
+		const now = 1_700_000_000_000;
+		const ttl = 30 * 60_000;
+		// Server clock lags 15 min: its 45 min looks like a fresh 30 min scope.
+		expect(localizePreviewScope({ expiresAt: now + 45 * 60_000 }, now).expiresAt).toBe(now + ttl);
+		// Server reports only 10 min left: keep the shorter, safe observation.
+		expect(localizePreviewScope({ expiresAt: now + 10 * 60_000 }, now).expiresAt).toBe(now + 10 * 60_000);
+		// Server clock leads 20 min: an already-expired stamp still gets a full lifetime.
+		expect(localizePreviewScope({ expiresAt: now - 10 * 60_000 }, now).expiresAt).toBe(now + ttl);
+		expect(localizePreviewScope({ expiresAt: Number.NaN }, now).expiresAt).toBe(now + ttl);
+		// Other fields pass through untouched.
+		expect(localizePreviewScope({ url: "x", expiresAt: now + 10 * 60_000 }, now)).toEqual({
+			url: "x",
+			expiresAt: now + 10 * 60_000,
+		});
 	});
 });
 
