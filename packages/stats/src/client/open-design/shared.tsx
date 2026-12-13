@@ -112,9 +112,10 @@ export function useAction(): ActionState {
 
 /**
  * A write whose answer was lost may have committed; the hint keeps a human from
- * retrying it as if the daemon had refused.
+ * retrying it as if the daemon had refused. Exported so a view that rewraps a write
+ * failure keeps the flag's message instead of dropping it.
  */
-function actionErrorText(error: Error): string {
+export function writeErrorText(error: Error): string {
 	if (!(error instanceof OpenDesignBrowserError) || error.outcomeUnknown !== true) return error.message;
 	return error.message.endsWith(OUTCOME_UNKNOWN_HINT) ? error.message : `${error.message} ${OUTCOME_UNKNOWN_HINT}`;
 }
@@ -130,7 +131,7 @@ export function ActionStatus({ action }: { action: Pick<ActionState, "pending" |
 	if (action.error)
 		return (
 			<span className="od-action-status tone-bad" role="alert">
-				{actionErrorText(action.error)}
+				{writeErrorText(action.error)}
 			</span>
 		);
 	if (action.notice)

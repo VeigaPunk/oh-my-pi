@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
+import { OUTCOME_UNKNOWN_HINT } from "@oh-my-pi/open-design/contract";
 import { parseHTML } from "@oh-my-pi/pi-utils/dom";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -110,16 +111,13 @@ async function mount(node: ReactNode, domWindow: Window): Promise<void> {
 }
 
 function findButton(doc: Document, text: string): HTMLButtonElement {
-	const button = Array.from(doc.querySelectorAll("button")).find(candidate =>
-		candidate.textContent?.includes(text),
-	);
+	const button = Array.from(doc.querySelectorAll("button")).find(candidate => candidate.textContent?.includes(text));
 	if (!button) {
 		const seen = Array.from(doc.querySelectorAll("button")).map(candidate => candidate.textContent);
 		throw new Error(`Expected a “${text}” button, saw: ${JSON.stringify(seen)}`);
 	}
 	return button as unknown as HTMLButtonElement;
 }
-
 
 describe("Open Design plugin and brand views", () => {
 	it("turns applying a plugin into a real project and run", async () => {
@@ -146,10 +144,7 @@ describe("Open Design plugin and brand views", () => {
 			}
 			return Response.json({});
 		});
-		await mount(
-			<PluginsView active id="plug-1" navigate={location => navigations.push(location)} />,
-			domWindow,
-		);
+		await mount(<PluginsView active id="plug-1" navigate={location => navigations.push(location)} />, domWindow);
 
 		const doc = domWindow.document;
 		const apply = findButton(doc, "Create project and run");
@@ -179,6 +174,47 @@ describe("Open Design plugin and brand views", () => {
 		]);
 	});
 
+	it("keeps the unknown run outcome when the plugin's run never answers", async () => {
+		const domWindow = mountDom();
+		stubFetch(call => {
+			if (call.url === "/api/open-design/session") return Response.json({ token: "test-token" });
+			if (call.url === "/api/open-design/plugins/plug-1") {
+				return Response.json({ plugin: { id: "plug-1", title: "Plug", manifest: {} } });
+			}
+			if (call.url === "/api/open-design/plugins/plug-1/apply") {
+				return Response.json({
+					ok: true,
+					query: "Make a deck",
+					projectMetadata: { name: "Deck project" },
+					appliedPlugin: { pluginId: "plug-1", snapshotId: "" },
+				});
+			}
+			if (call.url === "/api/open-design/projects") {
+				return Response.json({ project: { id: "proj-9", name: "Deck project" } });
+			}
+			if (call.url === "/api/open-design/runs") {
+				return Response.json(
+					{ error: { code: "TIMEOUT", message: "run timed out", outcomeUnknown: true } },
+					{ status: 408 },
+				);
+			}
+			return Response.json({});
+		});
+		await mount(<PluginsView active id="plug-1" navigate={() => {}} />, domWindow);
+
+		await act(async () => {
+			findButton(domWindow.document, "Create project and run").click();
+		});
+		await flush();
+
+		const alerts = Array.from(domWindow.document.querySelectorAll('[role="alert"]')).map(
+			node => node.textContent ?? "",
+		);
+		expect(
+			alerts.some(text => text.includes("but its run did not start") && text.includes(OUTCOME_UNKNOWN_HINT)),
+		).toBe(true);
+	});
+
 	it("reports a run that did not start without hiding the created project", async () => {
 		const domWindow = mountDom();
 		const navigations: OdLocation[] = [];
@@ -198,10 +234,7 @@ describe("Open Design plugin and brand views", () => {
 			}
 			return Response.json({});
 		});
-		await mount(
-			<PluginsView active id="plug-1" navigate={location => navigations.push(location)} />,
-			domWindow,
-		);
+		await mount(<PluginsView active id="plug-1" navigate={location => navigations.push(location)} />, domWindow);
 
 		const doc = domWindow.document;
 		await act(async () => {

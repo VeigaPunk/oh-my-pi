@@ -47,15 +47,13 @@ async function renderStatuses(errors: readonly Error[]): Promise<string[]> {
 	await act(async () => {
 		root?.render(
 			<>
-				{errors.map(error => (
-					<ActionStatus key={error.message} action={{ pending: false, error, notice: null }} />
+				{errors.map((error, index) => (
+					<ActionStatus key={index} action={{ pending: false, error, notice: null }} />
 				))}
 			</>,
 		);
 	});
-	return Array.from(domWindow.document.querySelectorAll(".od-action-status")).map(
-		status => status.textContent ?? "",
-	);
+	return Array.from(domWindow.document.querySelectorAll(".od-action-status")).map(status => status.textContent ?? "");
 }
 
 const timedOut = (message: string, outcomeUnknown = true): OpenDesignBrowserError =>

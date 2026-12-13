@@ -29,7 +29,7 @@ import {
 } from "../api";
 import { invalidateOdQueries, useOdGeneration } from "../invalidate";
 import { distinctValues, matchesQuery, toMillis } from "../model";
-import { ActionStatus, Field, MetaChips, type OdViewProps, useAction } from "../shared";
+import { ActionStatus, Field, MetaChips, type OdViewProps, useAction, writeErrorText } from "../shared";
 import type { OdPlugin, OdPluginApplyResult } from "../types";
 import "./plugins.css";
 
@@ -372,7 +372,7 @@ function PluginDetailBody({ plugin, navigate }: { plugin: OdPlugin; navigate: Od
 			try {
 				runId = (await startOdRun({ projectId: project.id, message: brief })).runId;
 			} catch (error) {
-				throw new Error(`Created ${project.name}, but its run did not start: ${toError(error).message}`);
+				throw new Error(`Created ${project.name}, but its run did not start: ${writeErrorText(toError(error))}`);
 			}
 			if (isMounted()) setStarted({ projectId: project.id, projectName: project.name, runId });
 			return `Created ${project.name} and started its run`;
