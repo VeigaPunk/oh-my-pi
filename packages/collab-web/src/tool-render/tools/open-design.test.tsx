@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
+import { type OpenDesignToolDetails, PAYMENT_REQUIRED_HINT } from "@oh-my-pi/open-design/contract";
 import type { SessionEntry, ToolResultMessage } from "@oh-my-pi/pi-wire";
 import { renderToStaticMarkup } from "react-dom/server";
 import { makeOpenDesignFixtureEntries } from "../../../scripts/open-design-fixture";
@@ -236,6 +236,28 @@ describe("open_design fixture gallery", () => {
 		expect(html).toContain('class="tv-card tv-card--error"');
 		expect(html).toContain('<span class="tv-badge tv-badge--err">NOT_FOUND</span>');
 		expect(html).toContain("Project ‘missing-project’ was not found on the host daemon.");
+	});
+
+	it("explains a provider payment-required run as billing, not a bad request", () => {
+		const run = {
+			id: "run_billing",
+			status: "failed",
+			errorCode: "PROVIDER_PAYMENT_REQUIRED",
+			error: "Out of credits",
+		};
+		const html = render(detailsResult({ kind: "run", run }));
+		expect(html).toContain('<span class="tv-badge tv-badge--err">payment required</span>');
+		expect(html).toContain(PAYMENT_REQUIRED_HINT);
+		expect(html).toContain("Out of credits");
+		expect(html).not.toContain("bad request");
+		const other = render(detailsResult({ kind: "run", run: { ...run, errorCode: "AGENT_EXITED" } }));
+		expect(other).not.toContain(PAYMENT_REQUIRED_HINT);
+	});
+
+	it("explains a PAYMENT_REQUIRED proxy error", () => {
+		const html = render(detailsResult({ kind: "error", code: "PAYMENT_REQUIRED", message: "quota exhausted" }));
+		expect(html).toContain('<span class="tv-badge tv-badge--err">PAYMENT_REQUIRED</span>');
+		expect(html).toContain(PAYMENT_REQUIRED_HINT);
 	});
 
 	it("warns that a timed-out write may have committed", () => {
@@ -578,6 +600,41 @@ describe("open_design media tasks", () => {
 		expect(html).toContain("<strong>Revise request</strong>");
 		expect(html).toContain("Revise the prompt or references, then submit a new generation.");
 		expect(html).toContain('<span class="tv-row-val">Provider rejected the prompt</span>');
+	});
+
+	it("renders a billing reason and only a safe recharge link on a failed task", () => {
+		const failed = (rechargeUrl: string) =>
+			render({
+				content: [],
+				isError: true,
+				details: {
+					kind: "mediaTask",
+					task: {
+						taskId: "task_billing",
+						status: "failed",
+						startedAt: 1,
+						endedAt: 2,
+						progress: [],
+						nextSince: 1,
+						file: null,
+						error: { message: "Insufficient balance", billingReason: "insufficient_balance", rechargeUrl },
+					},
+				},
+			});
+		const html = failed("https://open-design.ai/cloud/dashboard?billing=recharge&workspaceId=ws_1");
+		expect(html).toContain(
+			'<span class="tv-kv-key">billing</span><span class="tv-kv-val">insufficient_balance</span>',
+		);
+		expect(html).toContain(
+			'href="https://open-design.ai/cloud/dashboard?billing=recharge&amp;workspaceId=ws_1" target="_blank" rel="noopener noreferrer"',
+		);
+		expect(html).toContain("Recharge balance");
+		for (const unsafe of ["javascript:alert(1)", "https://user:pass@open-design.ai/", "not a url"]) {
+			const hostile = failed(unsafe);
+			expect(hostile).toContain("insufficient_balance");
+			expect(hostile).not.toContain("Recharge balance");
+			expect(hostile).not.toContain("javascript:");
+		}
 	});
 
 	it("renders an interrupted task without losing its classified next step", () => {

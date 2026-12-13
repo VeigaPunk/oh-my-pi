@@ -17,6 +17,7 @@ import {
 	type OpenDesignErrorCode,
 	type OpenDesignPreviewScope,
 	type OpenDesignResponses,
+	PROVIDER_PAYMENT_REQUIRED,
 	previewScopePath,
 } from "./contract";
 import { isSafePreviewPath, PREVIEW_SCOPE_PATTERN } from "./preview-scope";
@@ -583,7 +584,10 @@ function errorCode(status: number, serverCode: unknown): OpenDesignErrorCode {
 		case "NOT_FOUND":
 		case "DAEMON_ERROR":
 		case "INVALID_RESPONSE":
+		case "PAYMENT_REQUIRED":
 			return serverCode;
+		case PROVIDER_PAYMENT_REQUIRED:
+			return "PAYMENT_REQUIRED";
 		default:
 			break;
 	}
@@ -593,6 +597,8 @@ function errorCode(status: number, serverCode: unknown): OpenDesignErrorCode {
 			return "BAD_REQUEST";
 		case 401:
 			return "UNAUTHORIZED";
+		case 402:
+			return "PAYMENT_REQUIRED";
 		case 403:
 			return "FORBIDDEN";
 		case 404:

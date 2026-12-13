@@ -865,6 +865,10 @@ export interface ProjectMediaTaskError {
 	subject?: "prompt" | "input_image" | "output_image";
 	retryable?: boolean;
 	nextStep?: MediaFailureNextStep;
+	/** Why the provider refused the task for billing (open daemon string, at most 120 characters). */
+	billingReason?: string;
+	/** Where to top up; absolute https (http only on loopback), credential-free, at most 2048 characters. */
+	rechargeUrl?: string;
 }
 
 /** One task row consumed by the per-output progress UI. */

@@ -5,7 +5,12 @@
  * the omp proxy or daemon: relative preview paths are host-only, while inline
  * thumbnails and srcDoc previews also work in static HTML session exports.
  */
-import { OUTCOME_UNKNOWN_HINT, type OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
+import {
+	OUTCOME_UNKNOWN_HINT,
+	type OpenDesignToolDetails,
+	PAYMENT_REQUIRED_HINT,
+	PROVIDER_PAYMENT_REQUIRED,
+} from "@oh-my-pi/open-design/contract";
 import type { ReactNode } from "react";
 import { useId, useMemo, useState } from "react";
 import { Badge, Kv, KvGrid, Note, ResultText, Row, type Tone } from "../parts";
@@ -312,13 +317,16 @@ function RunBody({ details }: { details: Details }): ReactNode {
 	const artifactCount = num(run.artifactCount);
 	const projectId = str(run.projectId);
 	const error = firstText(run, ["error", "errorCode"]);
+	const paymentRequired = str(run.errorCode) === PROVIDER_PAYMENT_REQUIRED;
 	return (
 		<>
 			<DetailSummary details={details} />
 			<div className="tv-od-project-heading">
 				<strong>{id}</strong>
 				{status && <Badge tone={statusTone(status)}>{displayStatus(status)}</Badge>}
+				{paymentRequired && <Badge tone="err">payment required</Badge>}
 			</div>
+			{paymentRequired && <Note tone="err">{PAYMENT_REQUIRED_HINT}</Note>}
 			<KvGrid>
 				{projectId && <Kv k="project">{projectId}</Kv>}
 				{artifactCount !== null && <Kv k="artifacts">{artifactCount}</Kv>}
@@ -356,6 +364,8 @@ function MediaTaskBody({ details, isError }: { details: Details; isError: boolea
 	const errorStatus = error ? num(error.status) : null;
 	const retryable = error && typeof error.retryable === "boolean" ? error.retryable : null;
 	const nextStep = error ? mediaNextStep(error.nextStep) : null;
+	const billingReason = error ? firstText(error, ["billingReason"]) : null;
+	const rechargeUrl = error ? safeExternalUrl(error.rechargeUrl) : null;
 	const tone = state === "done" ? "ok" : state === "pending" ? "warn" : "err";
 	const badgeStatus = state === "failed" ? "failed" : state === "interrupted" ? "interrupted" : status;
 	return (
@@ -397,12 +407,18 @@ function MediaTaskBody({ details, isError }: { details: Details; isError: boolea
 								? "The media task was interrupted without an error message."
 								: "The media task failed without an error message.")}
 					</Note>
-					{(errorCode || errorStatus !== null || retryable !== null) && (
+					{(errorCode || errorStatus !== null || retryable !== null || billingReason) && (
 						<KvGrid>
 							{errorCode && <Kv k="error code">{errorCode}</Kv>}
 							{errorStatus !== null && <Kv k="http status">{errorStatus}</Kv>}
 							{retryable !== null && <Kv k="retryable">{retryable ? "yes" : "no"}</Kv>}
+							{billingReason && <Kv k="billing">{truncate(billingReason, 120)}</Kv>}
 						</KvGrid>
+					)}
+					{rechargeUrl && (
+						<a className="tv-od-link" href={rechargeUrl} target="_blank" rel="noopener noreferrer">
+							Recharge balance <span aria-hidden="true">↗</span>
+						</a>
 					)}
 					{nextStep ? (
 						<div className="tv-od-section">
@@ -822,6 +838,7 @@ function ErrorBody({ details }: { details: Details }): ReactNode {
 		<>
 			<Badge tone="err">{code}</Badge>
 			<Note tone="err">{message}</Note>
+			{code === "PAYMENT_REQUIRED" && <Note tone="err">{PAYMENT_REQUIRED_HINT}</Note>}
 			{details.outcomeUnknown === true && <Note tone="warn">{OUTCOME_UNKNOWN_HINT}</Note>}
 		</>
 	);

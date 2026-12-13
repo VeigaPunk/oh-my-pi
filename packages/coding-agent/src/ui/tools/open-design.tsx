@@ -11,6 +11,8 @@
  */
 import {
 	OUTCOME_UNKNOWN_HINT,
+	PAYMENT_REQUIRED_HINT,
+	PROVIDER_PAYMENT_REQUIRED,
 	type OpenDesignAction,
 	type OpenDesignToolDetails,
 } from "@oh-my-pi/open-design/contract";
@@ -223,9 +225,12 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 		case "run": {
 			const run = details.run;
 			const rows: OpenDesignTermRow[] = [];
+			const paymentRequired = run?.errorCode === PROVIDER_PAYMENT_REQUIRED;
+			if (paymentRequired) rows.push({ label: PAYMENT_REQUIRED_HINT, tone: "error" });
 			const runError = oneLine(run?.error, TRUNCATE_LENGTHS.LONG);
 			if (runError) rows.push({ label: runError, tone: "error" });
 			const facts: string[] = [];
+			if (paymentRequired) facts.push("payment required");
 			const status = oneLine(run?.status, TRUNCATE_LENGTHS.SHORT);
 			if (status) facts.push(status);
 			if (typeof run?.artifactCount === "number" && Number.isFinite(run.artifactCount)) {
@@ -249,6 +254,10 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 			if ("nextSince" in task) {
 				const nextStep = oneLine(task.error?.nextStep, TRUNCATE_LENGTHS.SHORT);
 				if (nextStep) facts.push(nextStep);
+				const billingReason = oneLine(task.error?.billingReason, TRUNCATE_LENGTHS.SHORT);
+				if (billingReason) facts.push(`billing: ${billingReason}`);
+				const rechargeUrl = oneLine(task.error?.rechargeUrl, TRUNCATE_LENGTHS.LONG);
+				if (rechargeUrl) rows.push({ label: "recharge", value: rechargeUrl });
 				if (task.file) {
 					if (task.file.intentionalStub || task.file.usedStubFallback) facts.push("placeholder");
 					rows.push({
@@ -393,7 +402,13 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 				facts: code ? [code] : [],
 				rows: [],
 				tone: "error",
-				error: details.outcomeUnknown === true ? `${message} ${OUTCOME_UNKNOWN_HINT}` : message,
+				error: [
+					message,
+					details.code === "PAYMENT_REQUIRED" ? PAYMENT_REQUIRED_HINT : undefined,
+					details.outcomeUnknown === true ? OUTCOME_UNKNOWN_HINT : undefined,
+				]
+					.filter(Boolean)
+					.join(" "),
 			};
 		}
 		default:

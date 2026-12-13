@@ -8,7 +8,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { OpenDesignClient, OpenDesignError } from "@oh-my-pi/open-design";
-import { OPEN_DESIGN_ROUTES, OUTCOME_UNKNOWN_HINT } from "@oh-my-pi/open-design/contract";
+import { OPEN_DESIGN_ROUTES, OUTCOME_UNKNOWN_HINT, PAYMENT_REQUIRED_HINT } from "@oh-my-pi/open-design/contract";
 import { type } from "@oh-my-pi/omptype";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { getProjectAgentDir } from "@oh-my-pi/pi-utils";
@@ -408,6 +408,57 @@ describe("open_design against a fake daemon", () => {
 		}
 	});
 
+	it("surfaces a media billing reason and a validated recharge link to the model and the terminal", async () => {
+		const rechargeUrl = "https://open-design.ai/cloud/dashboard?billing=recharge&workspaceId=ws_1";
+		const daemon = startFakeDaemon(() =>
+			Response.json({
+				taskId: "t1",
+				status: "failed",
+				startedAt: 1,
+				endedAt: 2,
+				nextSince: 1,
+				progress: [],
+				error: {
+					message: "Insufficient balance",
+					nextStep: "confirm-paid-resubmission",
+					billingReason: "insufficient_balance",
+					rechargeUrl,
+				},
+			}),
+		);
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const args = { action: "wait_media_task", id: "t1" } as const;
+			const result = await tool.execute("wait", args);
+			expect(result.isError).toBe(true);
+			expect(resultText(result)).toContain("billing: insufficient_balance");
+			expect(resultText(result)).toContain(`recharge at ${rechargeUrl}`);
+			const view = openDesignPresenter.result?.(
+				result,
+				{ expanded: true, isPartial: false, argsComplete: true, executionStarted: true },
+				args,
+			);
+			expect(view?.term?.facts).toContain("billing: insufficient_balance");
+			expect(view?.term?.rows).toContainEqual({ label: "recharge", value: rechargeUrl });
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("reports HTTP 402 as payment required, not a bad request", async () => {
+		const daemon = startFakeDaemon(() => new Response("quota exhausted", { status: 402 }));
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const result = await tool.execute("projects", { action: "projects" });
+			expect(result.isError).toBe(true);
+			expect(result.details).toMatchObject({ kind: "error", code: "PAYMENT_REQUIRED" });
+			expect(resultText(result)).toContain(PAYMENT_REQUIRED_HINT);
+			expect(resultText(result)).not.toContain("BAD_REQUEST");
+		} finally {
+			await daemon.close();
+		}
+	});
+
 	it("reports status without echoing the daemon token", async () => {
 		const daemon = standardDaemon();
 		const restoreToken = withDaemonToken(TOKEN);
@@ -645,6 +696,13 @@ describe("open_design against a fake daemon", () => {
 					deliverableValidation: "entry_not_touched",
 				});
 			}
+			if (url.pathname === "/api/runs/billing") {
+				return Response.json({
+					...runRecord("failed"),
+					error: "Insufficient credits on the provider account",
+					errorCode: "PROVIDER_PAYMENT_REQUIRED",
+				});
+			}
 			if (url.pathname === "/api/runs/clean") return Response.json(runRecord("succeeded"));
 			return Response.json({ error: { code: "NOT_FOUND", message: "no route" } }, { status: 404 });
 		});
@@ -659,6 +717,19 @@ describe("open_design against a fake daemon", () => {
 			expect(resultText(failed)).toContain("apiKey=[redacted]");
 			expect(resultText(failed)).not.toContain("run-secret");
 			expect(resultText(failed)).not.toContain("/srv/private");
+
+			const billingArgs = { action: "run", id: "billing" } as const;
+			const billing = await tool.execute("billing", billingArgs);
+			expect(resultText(billing)).toContain(PAYMENT_REQUIRED_HINT);
+			expect(resultText(billing)).toContain("PROVIDER_PAYMENT_REQUIRED");
+			expect(resultText(billing)).toContain("provider: Insufficient credits on the provider account");
+			const billingView = openDesignPresenter.result?.(
+				billing,
+				{ expanded: true, isPartial: false, argsComplete: true, executionStarted: true },
+				billingArgs,
+			);
+			expect(billingView?.term?.facts).toContain("payment required");
+			expect(billingView?.term?.rows).toContainEqual({ label: PAYMENT_REQUIRED_HINT, tone: "error" });
 
 			const invalid = await tool.execute("invalid", { action: "run", id: "invalid" });
 			expect(resultText(invalid)).toContain("deliverable invalid (entry_not_touched)");

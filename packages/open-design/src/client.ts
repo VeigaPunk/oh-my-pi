@@ -32,6 +32,7 @@ import {
 	isPromptTemplateSurface,
 	OPEN_DESIGN_PREFIX,
 	OPEN_DESIGN_ROUTES,
+	PROVIDER_PAYMENT_REQUIRED,
 	requiresProjectId,
 	type OpenDesignAction,
 	type OpenDesignCallArgs,
@@ -987,7 +988,10 @@ function namedErrorCode(named: string, fallback: OpenDesignErrorCode): OpenDesig
 		case "NOT_FOUND":
 		case "DAEMON_ERROR":
 		case "INVALID_RESPONSE":
+		case "PAYMENT_REQUIRED":
 			return named;
+		case PROVIDER_PAYMENT_REQUIRED:
+			return "PAYMENT_REQUIRED";
 		default:
 			return fallback;
 	}
@@ -995,6 +999,7 @@ function namedErrorCode(named: string, fallback: OpenDesignErrorCode): OpenDesig
 
 function statusCode(status: number): OpenDesignErrorCode {
 	if (status === 401) return "UNAUTHORIZED";
+	if (status === 402) return "PAYMENT_REQUIRED";
 	if (status === 403) return "FORBIDDEN";
 	if (status === 404) return "NOT_FOUND";
 	if (status === 408 || status === 504) return "TIMEOUT";

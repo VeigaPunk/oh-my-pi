@@ -11,7 +11,7 @@ import {
 	type WaitMediaTaskRequest,
 	type WaitMediaTaskResponse,
 } from "./contract";
-import { isProjectRelativePath, isRecord } from "./validation";
+import { externalLinkUrl, isProjectRelativePath, isRecord } from "./validation";
 
 /** Aggregate bound across the primary and extra references. Individual models may accept fewer. */
 const MAX_REFERENCES = 16;
@@ -127,6 +127,9 @@ function taskFile(value: unknown, redact: Redact, outcomeUnknown = false): Proje
 
 type Redact = (message: string) => string;
 
+/** Daemon billing reasons are short tokens (`insufficient_balance`, …); the contract leaves them open. */
+const MAX_BILLING_REASON_LENGTH = 120;
+
 function taskError(value: unknown, redact: Redact, outcomeUnknown = false): ProjectMediaTaskError {
 	if (!isRecord(value) || typeof value.message !== "string") invalidResponse(outcomeUnknown);
 	const error: ProjectMediaTaskError = { message: redact(value.message) };
@@ -137,6 +140,11 @@ function taskError(value: unknown, redact: Redact, outcomeUnknown = false): Proj
 		error.subject = value.subject;
 	const nextStep = MEDIA_FAILURE_NEXT_STEPS.find(step => step === value.nextStep);
 	if (nextStep) error.nextStep = nextStep;
+	if (typeof value.billingReason === "string" && value.billingReason.length > 0)
+		error.billingReason = redact(value.billingReason.slice(0, MAX_BILLING_REASON_LENGTH));
+	// Never through `redact`: its URL scrub turns any link with a query string into `[url]`.
+	const rechargeUrl = externalLinkUrl(value.rechargeUrl);
+	if (rechargeUrl) error.rechargeUrl = rechargeUrl;
 	return error;
 }
 

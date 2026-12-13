@@ -67,7 +67,9 @@ HTML, and base64 never enter the transcript.
 running, call `wait_media_task` again with `body.since` set to `task.nextSince`. Each wait lasts at most
 25 seconds; stopping it does not cancel the provider task. A done snapshot can include the actual project
 `task.file`. Failed or interrupted tasks retain `task.error.nextStep` and set `isError`; transport errors
-use `kind: "error"`. Never retry generation automatically.
+use `kind: "error"`. A billing refusal adds `task.error.billingReason` (bounded to 120 characters) and, when
+safe, `task.error.rechargeUrl` (absolute `https:`, or `http:` on loopback, no credentials, at most 2048
+characters; otherwise dropped); both reach the tool text and the cards. Never retry generation automatically.
 
 ## Notes
 
@@ -80,6 +82,8 @@ use `kind: "error"`. Never retry generation automatically.
 - `critique` accepts a stable `clientRequestId` (1–128 characters from `[A-Za-z0-9._:-]`) and maps an
   `effort` value to the daemon's `reasoning` field; an explicit `reasoning` wins.
 - Errors are typed: `UNREACHABLE`, `TIMEOUT`, `BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`,
-  `DAEMON_ERROR`, `INVALID_RESPONSE`. A `403` from the daemon usually means a foreign `Origin` reached it
-  directly, or the daemon denied the operation. The agent tool and the CLI call the daemon server-side
-  directly; only browser surfaces go through a mounted proxy.
+  `DAEMON_ERROR`, `INVALID_RESPONSE`, `PAYMENT_REQUIRED` (HTTP 402 or the daemon's
+  `PROVIDER_PAYMENT_REQUIRED`). A run that fails with `run.errorCode` `PROVIDER_PAYMENT_REQUIRED` is
+  summarized as a payment/billing problem, not a bad request. A `403` from the daemon usually means a
+  foreign `Origin` reached it directly, or the daemon denied the operation. The agent tool and the CLI call
+  the daemon server-side directly; only browser surfaces go through a mounted proxy.

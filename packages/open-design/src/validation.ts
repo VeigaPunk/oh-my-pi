@@ -1,6 +1,24 @@
 /** JSON request bodies are capped at 16 MiB. */
 export const JSON_BODY_LIMIT = 16 * 1024 * 1024;
 
+/** Longest daemon-provided external link (for example a media `rechargeUrl`) the proxy carries. */
+export const EXTERNAL_LINK_MAX_LENGTH = 2048;
+
+/**
+ * A daemon-provided link a human may open: absolute `https:` (or `http:` on a loopback host only), no
+ * embedded credentials, at most {@link EXTERNAL_LINK_MAX_LENGTH} characters. Returns the normalized
+ * `URL#href`, or `undefined` so the caller drops the field instead of forwarding an unsafe value.
+ */
+export function externalLinkUrl(value: unknown): string | undefined {
+	if (typeof value !== "string" || value.length === 0 || value.length > EXTERNAL_LINK_MAX_LENGTH) return undefined;
+	const url = URL.parse(value);
+	if (url === null || url.username.length > 0 || url.password.length > 0) return undefined;
+	const loopback = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+	const allowed = url.protocol === "https:" || (url.protocol === "http:" && loopback);
+	if (!allowed || url.href.length > EXTERNAL_LINK_MAX_LENGTH) return undefined;
+	return url.href;
+}
+
 /** Shared JSON object guard for the daemon adapters; callers validate each field they consume. */
 export function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
