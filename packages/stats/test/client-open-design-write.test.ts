@@ -1,9 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import {
-	OPEN_DESIGN_SESSION_PATH,
-	OPEN_DESIGN_TOKEN_HEADER,
-	STATS_ACTION_HEADER,
-} from "../src/open-design-protocol";
+import { OPEN_DESIGN_SESSION_PATH, OPEN_DESIGN_TOKEN_HEADER, STATS_ACTION_HEADER } from "../src/open-design-protocol";
 import { createOdSessionStore, createOdTokenFetch } from "../src/client/open-design/client";
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
