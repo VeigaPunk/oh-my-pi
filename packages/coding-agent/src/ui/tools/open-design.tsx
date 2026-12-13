@@ -3,10 +3,9 @@
  * Open Design (`open_design`): the action as the head target, the id/name and
  * the result's facts (`5 projects`, `3 files`, `html · 48.2KB`, `running`) as
  * meta. Lists (projects, design systems, skills, plugins) show their first
- * rows; a project shows its files and their sizes; a run shows its latest
- * events. Nothing raw reaches the transcript: inline HTML, base64 thumbnails
- * and unbounded result text stay in `details` and every shown note is one
- * sanitized, truncated line.
+ * rows; a project shows its files and their sizes. Nothing raw reaches the
+ * transcript: inline HTML, base64 thumbnails and unbounded result text stay in
+ * `details` and every shown note is one sanitized, truncated line.
  *
  * Terminal look: `open-design` (`src/ui/styles/tools/open-design.ts`).
  */
@@ -226,32 +225,18 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 			const rows: OpenDesignTermRow[] = [];
 			const runError = oneLine(run?.error, TRUNCATE_LENGTHS.LONG);
 			if (runError) rows.push({ label: runError, tone: "error" });
-			const events = details.events ?? [];
-			// Runs progress toward their latest event; show newest first so the collapsed preview is the tail.
-			for (const event of events.slice(-MAX_ROWS).reverse()) {
-				const label = oneLine(event, TRUNCATE_LENGTHS.LONG);
-				if (label) rows.push({ label, tone: "muted" });
-			}
-			const hiddenEvents = events.length - Math.min(events.length, MAX_ROWS);
-			if (hiddenEvents > 0) rows.push({ label: `… ${hiddenEvents} earlier events`, tone: "muted" });
 			const facts: string[] = [];
 			const status = oneLine(run?.status, TRUNCATE_LENGTHS.SHORT);
 			if (status) facts.push(status);
-			if (typeof details.progress === "number" && Number.isFinite(details.progress)) {
-				const percent = Math.round(Math.min(1, Math.max(0, details.progress)) * 100);
-				facts.push(`${percent}%`);
-			}
 			if (typeof run?.artifactCount === "number" && Number.isFinite(run.artifactCount)) {
 				facts.push(formatCount("artifact", run.artifactCount));
 			}
-			const eventCount = (details.events ?? []).length;
-			if (eventCount > 0) facts.push(formatCount("event", eventCount));
 			facts.push(...media);
 			return {
 				subject: oneLine(run?.id, TRUNCATE_LENGTHS.LINE),
 				facts,
 				rows,
-				total: rows.length - (hiddenEvents > 0 ? 1 : 0) + hiddenEvents,
+				total: rows.length,
 				note,
 				empty: facts.length === 0 && rows.length === 0 ? "no run data" : undefined,
 			};

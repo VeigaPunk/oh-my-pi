@@ -14,7 +14,9 @@ import {
 	type OpenDesignRequest,
 	type OpenDesignToolDetails,
 	type Run,
+	exportByteLimit,
 	readPluginInstall,
+	requiresProjectId,
 } from "@oh-my-pi/open-design";
 import { redactPaths } from "@oh-my-pi/open-design/validation";
 import {
@@ -33,7 +35,7 @@ import { shortenPath } from "../utils/render-utils";
 import type { ToolSession } from ".";
 import { truncateForPrompt } from "./approval";
 import { approvalTargetKey } from "./approval-targets";
-import { openDesignDetails, redactSecretValues } from "./open-design-details";
+import { openDesignDetails, promptTemplateText, redactSecretValues } from "./open-design-details";
 import { resolveToCwd } from "./path-utils";
 import { resolveOpenDesignConnection } from "./open-design-config";
 import { cfgOpenDesignEnabled } from "./settings";
@@ -48,10 +50,6 @@ const MAX_RESULT_TEXT_CHARS = 4_000;
 const MAX_ERROR_MESSAGE_CHARS = 600;
 /** Matches the proxy router's Claude Design ZIP limit. */
 const MAX_ZIP_BYTES = 100 * 1024 * 1024;
-/** Rendered documents and still images stay at the upload bound. */
-const MAX_EXPORT_BYTES = 100 * 1024 * 1024;
-/** Video and full-project archives are routinely larger. */
-const MAX_MEDIA_EXPORT_BYTES = 1024 * 1024 * 1024;
 
 const EXPORT_FORMATS = ["html", "pdf", "pptx", "mp4", "zip", "image"] as const;
 type ExportFormat = (typeof EXPORT_FORMATS)[number];
@@ -78,13 +76,6 @@ const EXEC_ACTION_REASONS: Partial<Record<OpenDesignAction, string>> = {
 	importClaudeDesign: "reads a host ZIP file into the daemon",
 };
 
-/** Daemon routes that require `query.projectId`. */
-const LIVE_ARTIFACT_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
-	liveArtifacts: true,
-	liveArtifactPreview: true,
-	refreshLiveArtifact: true,
-};
-
 const TERMINAL_RUN_STATUSES: Record<string, true> = {
 	succeeded: true,
 	failed: true,
@@ -106,6 +97,9 @@ export const openDesignSchema = type({
 	),
 	"name?": type("string").describe("project file name, used by filePreview"),
 	"query?": type("Record<string, string>").describe("query-string parameters; live artifacts require { projectId }"),
+	"surface?": type
+		.enumerated("image", "video")
+		.describe("prompt-template surface; required by promptTemplate (image or video)"),
 	"body?": type("Record<string, unknown>").describe(
 		"JSON body; generate_media requires surface, model and confirm: true after explicit approval of possible charges; wait_media_task takes since and timeoutMs",
 	),
@@ -179,7 +173,10 @@ function validateParams(params: OpenDesignParams): void {
 	if (route.path.includes(":name")) {
 		requireString(params.name, "name", action);
 	}
-	if (LIVE_ARTIFACT_ACTIONS[action] === true && !params.query?.projectId) {
+	if (route.path.includes(":surface")) {
+		requireString(params.surface, "surface", action);
+	}
+	if (requiresProjectId(action) && !params.query?.projectId) {
 		throw new ToolError(`action ${action} requires query.projectId`);
 	}
 	if (action === "exportProject") {
@@ -209,6 +206,7 @@ function requestOptions(params: OpenDesignParams, signal: AbortSignal | undefine
 	const options: OpenDesignRequest = {};
 	if (params.id !== undefined) options.id = params.id.trim();
 	if (params.name !== undefined) options.name = params.name;
+	if (params.surface !== undefined) options.surface = params.surface;
 	if (params.query !== undefined) options.query = params.query;
 	if (params.body !== undefined) options.body = params.body;
 	if (signal) options.signal = signal;
@@ -540,12 +538,12 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 		return targets;
 	}
 
-	#result(details: OpenDesignToolDetails): AgentToolResult<OpenDesignToolDetails> {
+	#result(details: OpenDesignToolDetails, text?: string): AgentToolResult<OpenDesignToolDetails> {
 		const failed =
 			details.kind === "error" ||
 			(details.kind === "mediaTask" && (details.task.status === "failed" || details.task.status === "interrupted"));
 		return {
-			content: [{ type: "text", text: describeDetails(details) }],
+			content: [{ type: "text", text: text ?? describeDetails(details) }],
 			...(failed ? { isError: true as const } : {}),
 			details,
 		};
@@ -575,6 +573,14 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 		const result = await client.request(action, options);
 		try {
 			const details = await openDesignDetails(client, action, options, result);
+			// A prompt template's value is its body, which is too long for `details.summary`.
+			const promptText = action === "promptTemplate" ? promptTemplateText(result) : undefined;
+			if (promptText !== undefined) {
+				return this.#result(
+					details,
+					truncate(sanitizeText(redactSecretValues(promptText)), MAX_RESULT_TEXT_CHARS),
+				);
+			}
 			return this.#result(details);
 		} finally {
 			// A raw preview, export or stream response is read through a clone only; its own body is never
@@ -641,7 +647,7 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 		const response = await client.request("exportProject", options);
 		try {
 			const fileName = responseFileName(response.headers.get("content-disposition")) ?? path.basename(destination);
-			const maxBytes = format === "mp4" || format === "zip" ? MAX_MEDIA_EXPORT_BYTES : MAX_EXPORT_BYTES;
+			const maxBytes = exportByteLimit(format);
 			const bytes = await writeExportResponse(response, destination, output, maxBytes, signal);
 			const details: OpenDesignExportDetails = {
 				kind: "export",

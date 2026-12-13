@@ -464,6 +464,7 @@ export class CommandController {
 			const { hostname, port } = await startServer(undefined, undefined, {
 				openDesignDaemonUrl: openDesign.daemonUrl,
 				openDesignToken: openDesign.token,
+				openDesignPreviewTimeoutMs: openDesign.previewTimeoutMs,
 			});
 			const url = `${formatStatsDashboardUrl(hostname, port)}/#/traces?s=${encodeURIComponent(sessionFile)}`;
 			this.openInBrowser(url);

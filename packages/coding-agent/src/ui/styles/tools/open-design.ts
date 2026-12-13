@@ -1,7 +1,7 @@
 /**
  * The `open-design` look: a status head (`Open Design status  abc123  3 files`,
- * a summary note under it), then one compact row per project, file or run
- * event. A collapsed block shows the first eight rows; an expandable block
+ * a summary note under it), then one compact row per project or file. A
+ * collapsed block shows the first eight rows; an expandable block
  * shows up to twelve. A failure is one standalone error line.
  */
 import type { UiNode } from "@oh-my-pi/pi-tui";

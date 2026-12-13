@@ -119,6 +119,7 @@ export async function runStatsCommand(cmd: StatsCommandArgs): Promise<void> {
 		judge: async () => (await openStandaloneJudge(cwd, "stats_frustration")).judge,
 		openDesignDaemonUrl: openDesign.daemonUrl,
 		openDesignToken: openDesign.token,
+		openDesignPreviewTimeoutMs: openDesign.previewTimeoutMs,
 	});
 	const url = formatStatsDashboardUrl(hostname, port);
 	console.log(chalk.green(`Dashboard available at: ${url}`));

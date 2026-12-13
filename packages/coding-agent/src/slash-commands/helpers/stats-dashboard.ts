@@ -93,6 +93,7 @@ export async function launchStatsDashboard(
 			judge,
 			openDesignDaemonUrl: openDesign.daemonUrl,
 			openDesignToken: openDesign.token,
+			openDesignPreviewTimeoutMs: openDesign.previewTimeoutMs,
 		});
 	} else {
 		requestedAddressIgnored = args.port !== activeStatsServer.port || args.host !== activeStatsServer.hostname;
