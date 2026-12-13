@@ -105,4 +105,17 @@ describe("Mistral Vibe sign-in billing attribution", () => {
 			for (const body of bodies) expect(body).not.toHaveProperty("metadata");
 		});
 	});
+
+	it("does not tag a login key when Vibe attribution is opted out", async () => {
+		await fixture.auth.credentials.set("mistral", { type: "api_key", key: "vibe-key", source: "login" });
+		try {
+			await withEnv({ MISTRAL_API_KEY: undefined, PI_MISTRAL_API_BILLING: "1" }, async () => {
+				const bodies = await toolTurn();
+				expect(bodies).toHaveLength(2);
+				for (const body of bodies) expect(body).not.toHaveProperty("metadata");
+			});
+		} finally {
+			await fixture.auth.credentials.remove("mistral");
+		}
+	});
 });

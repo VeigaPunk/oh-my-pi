@@ -2588,7 +2588,13 @@ function buildParams(
 	// Mistral bills a Vibe sign-in key's request to the plan's Vibe quota only
 	// when it carries Vibe's call type: the first call of a user turn is the
 	// main call, tool-result follow-ups are secondary (Vibe `request_call_type`).
-	if (compat.mistralVibeCallType && options?.loginSubscription) {
+	// Gated on the attribution opt-out too: `PI_MISTRAL_API_BILLING=1` and
+	// non-official hosts must not see any Vibe billing marker.
+	if (
+		compat.mistralVibeCallType &&
+		options?.loginSubscription &&
+		isMistralVibeAttributionEnabled(model, resolvedBaseUrl)
+	) {
 		params.metadata = { call_type: context.messages.at(-1)?.role === "user" ? "main_call" : "secondary_call" };
 	}
 
