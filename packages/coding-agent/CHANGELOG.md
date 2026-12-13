@@ -11,6 +11,7 @@
 - Added `omp open-design` for the same Open Design actions from the terminal, with kebab-case actions and `run`, `get-run`, and `export` aliases.
 - The browser relay and the stats dashboard admit scope-served Open Design preview files (`/api/open-design/preview/<scope>/<path>`) without the host's own credential, so a sandboxed iframe can render a multi-file project preview; the unguessable, project-bound, 30-minute scope is the capability, and the stats mount still requires a loopback peer.
 - `open_design` explains a run that failed with the provider's `PROVIDER_PAYMENT_REQUIRED` as a payment/billing problem (tool text and terminal card), and shows a failed media task's billing reason and a validated recharge link.
+- `omp models --json` rows now include `defaultThinkingLevel` when the model declares its own default thinking level (the level a new session on it starts at), and the table shows it in the `thinking` column as `low,high,max (default high)`; `thinking` is unchanged.
 - Leave a model preset with `/modelpreset clear` (or the "no preset" entry of the `/modelpreset` picker): the session goes back to the configured role models and new sessions start on none ([#22741](https://github.com/can1357/oh-my-pi/pull/22741) by [@JustasMasiulis](https://github.com/JustasMasiulis)).
 - `/precise` now auto-continues to measure or diagnose an anomaly the assistant reported but only guessed at
 
@@ -26,6 +27,7 @@
 - `omp open-design` never overwrites an existing file, refuses an export larger than the same 100 MiB (1 GiB for mp4/zip) bound the tool applies, keeps no file when an export is interrupted, rejects `--json` for actions that return a file or an event stream, and names the valid actions when the action is unknown.
 - The `open_design` run card no longer shows progress and event lines the daemon never sends.
 - `open_design` reports HTTP 402 from Open Design as `PAYMENT_REQUIRED` with a billing hint instead of `BAD_REQUEST`.
+- OpenCode Go's embedding models no longer appear in `omp models` as chat models with no context window; they are listed under `--kind embedding`.
 - Switching model presets in one omp instance no longer changes the role models (and subagent models) of sessions running elsewhere, and resuming a session restores the preset it was on ([#22741](https://github.com/can1357/oh-my-pi/pull/22741) by [@JustasMasiulis](https://github.com/JustasMasiulis)).
 - A bash command that prints binary data such as a PNG to stdout no longer attaches tiny bogus `omp-image-*.png` images to its result ([#22744](https://github.com/can1357/oh-my-pi/issues/22744))
 - `/precise` now checks for changes to running sessions, services, user data or version history before acting on a predicted follow-up.
