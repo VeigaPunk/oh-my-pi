@@ -115,6 +115,12 @@ let captureSize: { width: number; height: number };
 let screenshotFailure: string | null;
 /** Another tab Chrome brings to the front while it services `captureVisibleTab`, after the image is taken. */
 let switchToOnCapture: number | null;
+/** Another tab Chrome brings to the front while it services `captureVisibleTab`, back again before it answers. */
+let switchAwayAndBackOnCapture: number | null;
+/** Chrome's error text when the clip's preflight injection is refused; null when it runs. */
+let preflightFailure: string | null;
+/** `tabs.onActivated` listeners the code under test registered. */
+let activatedListeners: Set<(info: { tabId: number; windowId: number }) => void>;
 /** The page's overlay, answering `hide` and `show` as the content script does. */
 let overlayCommand: ((op: "hide" | "show") => void) | null;
 let switchToOnPick: number | null;
@@ -154,6 +160,9 @@ beforeEach(() => {
 	captureSize = { width: 100, height: 100 };
 	screenshotFailure = null;
 	switchToOnCapture = null;
+	switchAwayAndBackOnCapture = null;
+	preflightFailure = null;
+	activatedListeners = new Set();
 	overlayCommand = null;
 	drawCalls = [];
 	switchToOnPick = null;
@@ -170,12 +179,22 @@ beforeEach(() => {
 	captureCalls = 0;
 	const activeIn = (windowId: number) => [...tabsById.values()].find(tab => tab.windowId === windowId && tab.active);
 	const setActive = (id: number) => {
-		for (const tab of tabsById.values()) tab.active = tab.id === id;
+		const windowId = tabsById.get(id)!.windowId;
+		for (const tab of tabsById.values()) {
+			if (tab.windowId === windowId) tab.active = tab.id === id;
+		}
+		for (const listener of activatedListeners) listener({ tabId: id, windowId });
 	};
 	const snapshot = (tab: TabState) => ({ ...tab });
 
 	Reflect.set(globalThis, "chrome", {
 		tabs: {
+			onActivated: {
+				addListener: (listener: (info: { tabId: number; windowId: number }) => void) =>
+					activatedListeners.add(listener),
+				removeListener: (listener: (info: { tabId: number; windowId: number }) => void) =>
+					activatedListeners.delete(listener),
+			},
 			get: async (id: number) => {
 				const tab = tabsById.get(id);
 				if (!tab) throw new Error(`No tab with id: ${id}`);
@@ -225,9 +244,12 @@ beforeEach(() => {
 				captureCalls++;
 				if (screenshotFailure !== null) throw new Error(screenshotFailure);
 				if (captureHangs) return new Promise<never>(() => {});
+				const original = activeIn(windowId);
+				if (switchAwayAndBackOnCapture !== null) setActive(switchAwayAndBackOnCapture);
 				const active = activeIn(windowId);
 				captures.push({ windowId, activeTabId: active?.id ?? -1 });
 				events.push(`capture:${active?.id ?? -1}`);
+				if (switchAwayAndBackOnCapture !== null && original) setActive(original.id);
 				if (switchToOnCapture !== null) {
 					setActive(switchToOnCapture);
 					events.push(`switch:${switchToOnCapture}`);
@@ -240,6 +262,7 @@ beforeEach(() => {
 				if (!options.func) return [];
 				scriptRuns++;
 				const preflight = (options.args?.length ?? 0) === 0;
+				if (preflight && preflightFailure !== null) throw new Error(preflightFailure);
 				if (preflight && preflightHangs) {
 					const held = Promise.withResolvers<void>();
 					releasePreflight = held.resolve;
@@ -400,21 +423,21 @@ it("falls back to a full viewport screenshot when the page size changed during t
 it.each([
 	[
 		"This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.",
-		"Chrome allows two screenshots a second; clip again in a moment.",
+		"Chrome allows two screenshots a second; try again in a moment.",
 	],
 	[
 		"The 'activeTab' permission is not in effect because this extension has not been in invoked.",
-		"Chrome does not allow screenshots of this page.",
+		"Chrome does not let extensions read or capture this page.",
 	],
-	["Cannot access a chrome:// URL", "Chrome does not allow screenshots of this page."],
+	["Cannot access a chrome:// URL", "Chrome does not let extensions read or capture this page."],
 	[
 		'Cannot access contents of url "file:///home/user/secret.html". Extension manifest must request permission to access this host.',
-		"Chrome does not allow screenshots of this page.",
+		'Chrome blocks extensions from local files; turn on "Allow access to file URLs" for omp.',
 	],
 	["Taking screenshots has been disabled", "Screenshots are turned off by browser policy."],
 	["Failed to capture tab: view is invisible", "The tab was not visible, so Chrome had nothing to capture."],
-	["No tab with id: 1.", "The tab closed before the screenshot was taken."],
-	["Tabs cannot be edited right now (user may be dragging a tab).", "Chrome was busy moving a tab; clip again."],
+	["No tab with id: 1.", "The tab was closed."],
+	["Tabs cannot be edited right now (user may be dragging a tab).", "Chrome was busy moving a tab; try again."],
 	["Failed to capture tab: image readback failed", "Chrome could not capture this tab."],
 	["", "Chrome could not capture this tab."],
 ])("keeps the clip and reports Chrome's %p screenshot refusal as %p", async (chromeText, copy) => {
@@ -446,6 +469,91 @@ it("fails a tab capture when another tab came to the front during the capture", 
 	switchToOnCapture = 2;
 	await expect(captureTab(1, 1, "viewport")).rejects.toThrow("Another tab was selected");
 	expect(captures).toEqual([{ windowId: 1, activeTabId: 1 }]);
+});
+
+it("discards a clip screenshot when another tab came to the front and left again during the capture", async () => {
+	switchAwayAndBackOnCapture = 2;
+	const clip = await clipTab(1, 1, { selection: true, screenshot: true });
+	// Chrome took the other tab's image, and the clipped tab is in front again by the time it answers.
+	expect(captures).toEqual([{ windowId: 1, activeTabId: 2 }]);
+	expect(tabsById.get(1)?.active).toBe(true);
+	expect(clip?.html).toBe(servedHtml);
+	expect(clip?.screenshotPng).toBeUndefined();
+	expect(clip?.screenshotError).toBe("Another tab was selected while the screenshot was taken; please retry.");
+	expect(activatedListeners.size).toBe(0);
+});
+
+it("fails a tab capture when another tab came to the front and left again during the capture", async () => {
+	switchAwayAndBackOnCapture = 2;
+	await expect(captureTab(1, 1, "viewport")).rejects.toThrow(
+		"Another tab was selected while the screenshot was taken; please retry.",
+	);
+	expect(captures).toEqual([{ windowId: 1, activeTabId: 2 }]);
+	expect(activatedListeners.size).toBe(0);
+});
+
+it("keeps a screenshot when only another window's tab was activated during the capture", async () => {
+	tabsById.set(3, { id: 3, windowId: 2, active: false, url: "https://elsewhere.example/", title: "Else" });
+	switchAwayAndBackOnCapture = 3;
+	const capture = await captureTab(1, 1, "viewport");
+	expect(pngHeader(capture!.image.data)).toEqual(PNG_SIGNATURE);
+	expect(captures).toEqual([{ windowId: 1, activeTabId: 1 }]);
+});
+
+it.each([
+	["Cannot access a chrome:// URL", "Chrome does not let extensions read or capture this page."],
+	["The extensions gallery cannot be scripted.", "Chrome does not let extensions read or capture this page."],
+	[
+		"Cannot access a chrome-extension:// URL of different extension",
+		"Chrome does not let extensions read or capture this page.",
+	],
+	[
+		"This page cannot be scripted due to an ExtensionsSettings policy.",
+		"Browser policy blocks extensions on this site.",
+	],
+	[
+		'Cannot access contents of url "https://bank.example/account?id=42". Extension manifest must request permission to access this host.',
+		"omp has no access to this page; check its Site access on chrome://extensions.",
+	],
+	[
+		'Cannot access contents of url "file:///home/user/secret.html". Extension manifest must request permission to access this host.',
+		'Chrome blocks extensions from local files; turn on "Allow access to file URLs" for omp.',
+	],
+	["Frame with ID 0 is showing error page", "The tab shows an error page; reload it and try again."],
+	["Frame with ID 0 was removed.", "The page navigated away; try again."],
+	["No tab with id: 1.", "The tab was closed."],
+	["Something new at https://bank.example/account?id=42", "Chrome could not read this page."],
+])("fails a clip Chrome refuses to script with %p as %p, keeping Chrome's text out of it", async (chromeText, copy) => {
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		preflightFailure = chromeText;
+		const settled = await clipTab(1, 1, { selection: true, screenshot: true }).then(
+			() => null,
+			(error: unknown) => (error instanceof Error ? error.message : String(error)),
+		);
+		expect(settled).toBe(copy);
+		expect(settled).not.toContain("bank.example");
+		expect(warn).toHaveBeenCalledWith("omp clip failed:", chromeText);
+		expect(pickMessages).toEqual([]);
+		expect(captures).toEqual([]);
+	} finally {
+		warn.mockRestore();
+	}
+});
+
+it("fails a tab capture Chrome refuses with short copy, keeping Chrome's text in the log", async () => {
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		const chromeText =
+			'Cannot access contents of url "https://bank.example/account?id=42". Extension manifest must request permission to access this host.';
+		screenshotFailure = chromeText;
+		await expect(captureTab(1, 1, "viewport")).rejects.toThrow(
+			"omp has no access to this page; check its Site access on chrome://extensions.",
+		);
+		expect(warn).toHaveBeenCalledWith("omp capture failed:", chromeText);
+	} finally {
+		warn.mockRestore();
+	}
 });
 
 describe("a clip while omp is working in the tab", () => {
@@ -620,7 +728,7 @@ it("fails a capture that never answers at the compositor's 20 s deadline", async
 		);
 		await waitForMicrotasks(() => captureCalls === 1);
 		vi.advanceTimersByTime(20_000);
-		expect(await settled).toBe("Capturing window 1 took longer than 20s");
+		expect(await settled).toBe("The page did not answer in time; reload it and try again.");
 	} finally {
 		vi.clearAllTimers();
 		vi.useRealTimers();
@@ -637,7 +745,7 @@ it("fails a clip whose page serialization never answers at the 30 s deadline", a
 		);
 		await waitForMicrotasks(() => scriptRuns === 2);
 		vi.advanceTimersByTime(30_000);
-		expect(await settled).toBe("Serializing the page in tab 1 timed out");
+		expect(await settled).toBe("The page did not answer in time; reload it and try again.");
 	} finally {
 		vi.clearAllTimers();
 		vi.useRealTimers();
