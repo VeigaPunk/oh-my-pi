@@ -12,7 +12,7 @@
  *
  * - Preventive: when the process would resolve the operator's agent dir, `PI_CODING_AGENT_DIR` is
  *   pointed at a fresh temp dir before any test module loads, so a stray writer that goes through
- *   `getAgentDir()` lands there instead of the real file and the directory dies with the process.
+ *   `getAgentDir()` lands there instead of the real file; the directory is removed after the last test.
  *   A suite that must observe the default or profile resolution opts out with
  *   `OMP_TEST_AGENT_DIR_ISOLATION=off`; a process already started with a sandbox agent dir, and a
  *   named profile (whose agent dir cannot be moved by the environment), keep what they resolve.
@@ -91,27 +91,23 @@ function watchedFiles(): string[] {
 
 /**
  * Point the run at a throwaway agent dir when it would otherwise resolve the operator's, so a test
- * writing `getAgentDir()` cannot reach the real file. Returns nothing: the directory is removed when
- * the process exits.
+ * writing `getAgentDir()` cannot reach the real file. Returns the directory it created, which the
+ * `afterAll` below removes once every test has run (`bun test` never fires `process.on("exit")`).
  */
-function isolateAgentDir(root: string): void {
-	if (process.env[ISOLATION_ENV] === "off") return;
+function isolateAgentDir(root: string): string | undefined {
+	if (process.env[ISOLATION_ENV] === "off") return undefined;
 	// A named profile derives its agent dir from the config root, so this variable cannot move it;
 	// the fingerprint check below still reports a write.
-	if (resolvedProfile() !== undefined) return;
+	if (resolvedProfile() !== undefined) return undefined;
 	const override = process.env.PI_CODING_AGENT_DIR;
 	if (override !== undefined) {
 		const relative = path.relative(root, path.resolve(override));
 		const outside = relative !== "" && (relative.startsWith("..") || path.isAbsolute(relative));
-		if (outside) return;
+		if (outside) return undefined;
 	}
 	const isolated = mkdtempSync(path.join(tmpdir(), "omp-test-agent-"));
 	process.env.PI_CODING_AGENT_DIR = isolated;
-	process.on("exit", () => {
-		try {
-			rmSync(isolated, { recursive: true, force: true });
-		} catch {}
-	});
+	return isolated;
 }
 
 function fingerprint(file: string): string | null {
@@ -125,10 +121,11 @@ function fingerprint(file: string): string | null {
 
 const watched = watchedFiles();
 const before = new Map(watched.map(file => [file, fingerprint(file)]));
-isolateAgentDir(realConfigRoot());
+const isolated = isolateAgentDir(realConfigRoot());
 
 afterAll(() => {
 	const changed = watched.filter(file => fingerprint(file) !== before.get(file));
+	if (isolated !== undefined) rmSync(isolated, { recursive: true, force: true });
 	if (changed.length === 0) return;
 	throw new Error(
 		`a test wrote the operator's agent config: ${changed.join(", ")}. ` +
