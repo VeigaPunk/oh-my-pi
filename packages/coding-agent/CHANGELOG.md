@@ -7,18 +7,6 @@
 - `openDesign.previewTimeoutMs` sets the stats dashboard's outer preview deadline (operator layers only; unset keeps the 30-second default), and `/stats`, `omp stats` and both `/trace` hosts forward it.
 - `open_design` and `omp open-design` read one prompt template's full prompt with the `promptTemplate` action (`surface` parameter, `--surface` flag).
 - `models.yml` `providers.<id>.apiKey` accepts a list of keys in priority order: the first is used while it works, and later ones only while an earlier key is rejected (401/403) or out of quota ([#18247](https://github.com/can1357/oh-my-pi/pull/18247) by [@VeigaPunk](https://github.com/VeigaPunk))
-### Fixed
-
-- `omp auth import` keeps every API key an export file holds for a provider instead of only the last, and reports how many credentials it wrote.
-- `OD_DAEMON_URL` and `OD_API_TOKEN` in the agent directory or `~/.env` are no longer discarded when the checkout's own `.env` defines the same names, so the documented fallback order holds even inside an Open Design checkout.
-- `open_design` no longer serves a stale preview thumbnail: the cache is keyed on the preview body's content hash, so a changed preview of the same length shows the changed image instead of the previous one for up to a minute.
-- `omp open-design` never overwrites an existing file, refuses an export larger than the same 100 MiB (1 GiB for mp4/zip) bound the tool applies, keeps no file when an export is interrupted, rejects `--json` for actions that return a file or an event stream, and names the valid actions when the action is unknown.
-- The `open_design` run card no longer shows progress and event lines the daemon never sends.
-
-## [19.6.0] - 2026-12-12
-
-### Added
-
 - Added the `open_design` agent tool for a local Open Design daemon: projects, runs, previews, exports, deploys, design systems, skills, plugins, templates, brands, live artifacts, media tasks, imports, critique, automations, and clips. It is disabled by default behind `openDesign.enabled`; `openDesign.daemonUrl`, `OD_DAEMON_URL`, and `OD_API_TOKEN` configure the daemon.
 - Added `omp open-design` for the same Open Design actions from the terminal, with kebab-case actions and `run`, `get-run`, and `export` aliases.
 - The browser relay and the stats dashboard admit scope-served Open Design preview files (`/api/open-design/preview/<scope>/<path>`) without the host's own credential, so a sandboxed iframe can render a multi-file project preview; the unguessable, project-bound, 30-minute scope is the capability, and the stats mount still requires a loopback peer.
@@ -31,6 +19,11 @@
 
 ### Fixed
 
+- `omp auth import` keeps every API key an export file holds for a provider instead of only the last, and reports how many credentials it wrote.
+- `OD_DAEMON_URL` and `OD_API_TOKEN` in the agent directory or `~/.env` are no longer discarded when the checkout's own `.env` defines the same names, so the documented fallback order holds even inside an Open Design checkout.
+- `open_design` no longer serves a stale preview thumbnail: the cache is keyed on the preview body's content hash, so a changed preview of the same length shows the changed image instead of the previous one for up to a minute.
+- `omp open-design` never overwrites an existing file, refuses an export larger than the same 100 MiB (1 GiB for mp4/zip) bound the tool applies, keeps no file when an export is interrupted, rejects `--json` for actions that return a file or an event stream, and names the valid actions when the action is unknown.
+- The `open_design` run card no longer shows progress and event lines the daemon never sends.
 - Switching model presets in one omp instance no longer changes the role models (and subagent models) of sessions running elsewhere, and resuming a session restores the preset it was on ([#22741](https://github.com/can1357/oh-my-pi/pull/22741) by [@JustasMasiulis](https://github.com/JustasMasiulis)).
 - A bash command that prints binary data such as a PNG to stdout no longer attaches tiny bogus `omp-image-*.png` images to its result ([#22744](https://github.com/can1357/oh-my-pi/issues/22744))
 - `/precise` now checks for changes to running sessions, services, user data or version history before acting on a predicted follow-up.
@@ -46,6 +39,7 @@
 ### Removed
 
 - Removed the `out://` mid-turn reply channel and its `out.enabled` setting; the agent replies in its final message
+
 ### Fixed
 
 - Composer predictions, `/btw`, recaps, handoff and auto-learn now reuse the conversation's prompt cache in Persistent mode, without inheriting its deadline ([#22767](https://github.com/can1357/oh-my-pi/issues/22767)), including when an extension rewrites the context.

@@ -11,8 +11,6 @@
 
 - Fixed `/login mistral` (Mistral Vibe sign-in) requests being billed to pay-as-you-go API credits, failing with 402 `billing_api_budget_exhausted` once those ran out, instead of the plan's Vibe Code quota
 - Fixed `PI_MISTRAL_API_BILLING=1` not covering `/login mistral` keys: opted-out requests no longer send Vibe's `call_type` billing marker
-### Fixed
-
 - A transient error carrying `x-should-retry: false` now goes straight to the fallback chain (or ends the turn) instead of being retried on the same model ([#22735](https://github.com/can1357/oh-my-pi/issues/22735))
 
 ## [19.6.0] - 2026-12-12
