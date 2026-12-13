@@ -74,7 +74,8 @@
 		"check:types": "bun check --no-script -p tsconfig.json && bun check --no-script -p tsconfig.client.json",
 		"lint": "oxlint .",
 		"fix": "oxlint --fix --fix-suggestions . && bun run fmt",
-		"fmt": "oxfmt --no-error-on-unmatched-pattern 'src/**/*.{ts,tsx}' '{test,bench,examples,scripts}/**/*.ts' '*.ts'"
+		"fmt": "oxfmt --no-error-on-unmatched-pattern 'src/**/*.{ts,tsx}' '{test,bench,examples,scripts}/**/*.ts' '*.ts'",
+		"test": "bun test --parallel --preload ../../scripts/test-agent-config-guard.ts"
 	},
 	"dependencies": {
 		"@oh-my-pi/open-design": "catalog:",

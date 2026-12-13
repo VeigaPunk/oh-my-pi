@@ -1,0 +1,5 @@
+# Bun reads bunfig.toml from its working directory only, so the repo-root preload never applies to a
+# `bun test` started in this directory: name it here so the run cannot write the operator's agent
+# config. See ./test-agent-config-guard.ts.
+[test]
+preload = ["./test-agent-config-guard.ts"]
