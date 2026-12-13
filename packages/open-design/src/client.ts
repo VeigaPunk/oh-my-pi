@@ -61,6 +61,9 @@ const DAEMON_ERROR_BODY_LIMIT = 64 * 1024;
 /** Upload ceiling the router also enforces; the daemon rejects larger ZIPs. */
 const CLAUDE_ZIP_LIMIT = 100 * 1024 * 1024;
 
+/** Pause before the single transient-read retry; referenced so it holds a one-shot process open. */
+const RETRY_DELAY_MS = 250;
+
 /** Slow writes that flow through the normal JSON action transport. */
 const SLOW_WRITE_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
 	deploy: true,
@@ -922,11 +925,18 @@ async function readBodyText(
 
 /** Short backoff between read retries; cut short when the caller aborts. */
 async function retryDelay(signal: AbortSignal | undefined): Promise<void> {
-	const timer = AbortSignal.timeout(250);
-	const { promise, resolve } = Promise.withResolvers<void>();
-	timer.addEventListener("abort", () => resolve(), { once: true });
-	signal?.addEventListener("abort", () => resolve(), { once: true });
-	await promise;
+	if (signal?.aborted) return;
+	const aborted = Promise.withResolvers<void>();
+	const onAbort = () => aborted.resolve();
+	signal?.addEventListener("abort", onAbort, { once: true });
+	try {
+		// `AbortSignal.timeout` arms an unref'd timer: a one-shot host (the `omp open-design` CLI with no
+		// daemon and no other handle) drained its event loop inside the pause, so the retry never ran and
+		// the process reported that the command ended before completing instead of `UNREACHABLE`.
+		await Promise.race([Bun.sleep(RETRY_DELAY_MS), aborted.promise]);
+	} finally {
+		signal?.removeEventListener("abort", onAbort);
+	}
 }
 
 /** A daemon error response reduced to a safe, typed message. */
