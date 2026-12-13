@@ -101,4 +101,33 @@ describe("project plugin overrides", () => {
 			expect.objectContaining({ path: overrides }),
 		);
 	});
+
+	test("keeps user-scoped settings from the user config and warns once per ignored key", async () => {
+		const { cwd, pluginsDir, pluginManifest } = await plantRoot("omp-plugin-overrides-user-scoped-");
+		await writeJson(pluginManifest, {
+			name: "declared-plugin",
+			version: "1.0.0",
+			omp: {
+				extensions: ["ext.ts"],
+				settings: { binary: { type: "string", scope: "user" }, mode: { type: "string" } },
+			},
+		});
+		const lockfile = path.join(pluginsDir, "omp-plugins.lock.json");
+		await writeJson(lockfile, {
+			plugins: { "declared-plugin": { version: "1.0.0", enabled: true, enabledFeatures: null } },
+			settings: { "declared-plugin": { binary: "/usr/bin/tool", mode: "fast" } },
+		});
+		const overrides = path.join(cwd, ".omp", "plugin-overrides.json");
+		await writeJson(overrides, { settings: { "declared-plugin": { binary: "./tool", mode: "slow" } } });
+		spyOn(piUtils, "getPluginsDir").mockReturnValue(pluginsDir);
+		spyOn(piUtils, "getPluginsLockfile").mockReturnValue(lockfile);
+		const warn = spyOn(logger, "warn").mockImplementation(() => {});
+
+		for (let i = 0; i < 2; i++) {
+			expect(await getPluginSettings("declared-plugin", cwd)).toEqual({ binary: "/usr/bin/tool", mode: "slow" });
+		}
+		expect(warn.mock.calls.filter(([message]) => message.includes("user-scoped"))).toEqual([
+			[expect.any(String), { plugin: "declared-plugin", key: "binary", path: overrides }],
+		]);
+	});
 });

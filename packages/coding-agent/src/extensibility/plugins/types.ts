@@ -63,6 +63,11 @@ interface PluginSettingBase {
 	secret?: boolean;
 	/** Environment variable to use as fallback value */
 	env?: string;
+	/**
+	 * `"user"`: only the user's plugin config may set this key; a project
+	 * `plugin-overrides.json` value for it is ignored with a warning.
+	 */
+	scope?: "user";
 }
 
 export interface StringSetting extends PluginSettingBase {

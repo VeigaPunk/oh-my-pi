@@ -19,7 +19,7 @@ import { runBunCli } from "./bun-cli";
 import { refreshBunGitCache } from "./bun-git-cache";
 import { linkPluginDirectory } from "./directory-link";
 import { type GitSource, parseGitUrl } from "./git-url";
-import { resolvePluginManifestEntries } from "./loader";
+import { resolvePluginManifestEntries, withoutUserScopedOverrides } from "./loader";
 import { DEPENDENCY_INSTALL_ARGS, readDeclaredDependencies } from "./marketplace/cache";
 import { getInstalledPluginsRegistryPath, readInstalledPluginsRegistry } from "./marketplace/registry";
 import { parsePluginId } from "./marketplace/types";
@@ -1021,9 +1021,12 @@ export class PluginManager {
 		const global = config.settings[name] || {};
 		const projectOverrides = await this.#loadProjectOverrides();
 		const project = projectOverrides.settings?.[name] || {};
+		if (Object.keys(project).length === 0) return { ...global, ...project };
 
-		// Project settings override global
-		return { ...global, ...project };
+		// Project settings override global, except keys the plugin declares user-scoped
+		const schema = (await this.getPlugin(name))?.manifest.settings;
+		const overridesPath = getProjectPluginOverridesPath(this.#cwd);
+		return { ...global, ...withoutUserScopedOverrides(name, project, schema, overridesPath) };
 	}
 
 	/**

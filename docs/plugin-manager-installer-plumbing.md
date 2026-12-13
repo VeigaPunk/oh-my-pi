@@ -51,7 +51,7 @@ The plugin root contains:
 
 Project-root resolution first walks upward for the nearest `.omp/`; only when none exists does it use the nearest `.git` anchor. Project runtime plugins live in `<anchor>/.omp/plugins/{node_modules,omp-plugins.lock.json}`. Explicit marketplace project installs can create `<cwd>/.omp/plugins/` when neither anchor exists (except when cwd is home). Enabled project packages shadow user packages with the same package name; disabled project packages do not. npm/git/link CLI operations remain user-scoped; their install handler warns and ignores `--scope`.
 
-Project-local overrides are searched through project config directories as `plugin-overrides.json` (normally `<project>/.omp/plugin-overrides.json`). Overrides are read-only from manager/loader perspective and can disable plugins or override features/settings.
+Project-local overrides are searched through project config directories as `plugin-overrides.json` (normally `<project>/.omp/plugin-overrides.json`). Overrides are read-only from manager/loader perspective and can disable plugins or override features/settings. A setting whose schema entry declares `scope: "user"` (for example a path to an executable the plugin runs, or an endpoint it sends credentials to) can only be set in the user lockfile: `getPluginSettings` (loader and `PluginManager`) drops a project override of that key and logs one warning per overrides file naming the plugin, the key, and the file (never the value). The schema comes from the plugin's active manifest (the enabled-plugin discovery cache in the loader, `getPlugin()` in the manager), looked up only when the overrides file sets something for that plugin; when no manifest resolves, every override applies as before.
 
 Marketplace installs add registry and cache state alongside those runtime entries:
 
@@ -272,7 +272,7 @@ Operationally, `doctor --fix` can repair some drift (`bun install`, orphaned con
 - `--dry-run` (install): returns a synthetic install result with no `bun install`, no network, and no writes (not even the plugins `package.json` skeleton).
 - `--dry-run` for local link/install paths prints a preview without reading the package; marketplace install/uninstall previews perform local validation without mutation. Marketplace `upgrade --dry-run` reads only the registries, cached catalogs and local manifests: with no id it lists the outdated pairs `checkForUpdates` reports (what `upgradeAllPlugins` acts on); with an id it lists every scope `upgradePlugin`/`upgradePluginAcrossScopes` would force-reinstall, same or older catalog versions included (`previewUpgradePlugin`, which shares the scope resolution of those two methods and the `classifyVersionChange` rule of `checkForUpdates`). Other mutating actions (`marketplace add|remove|update`, `upgrade` of npm/git plugins, `enable`, `disable`, `features` changes, `config set|delete`, `doctor --fix`) reject `--dry-run` with exit code 1 before writing anything (npm/git `upgrade` first reports an unknown or linked plugin as the real command does); read-only actions ignore it.
 - `--json`: requested output formatting, not a transactional guarantee; marketplace mutation handlers do not all emit JSON.
-- Project overrides always take precedence over global lockfile for feature/settings view.
+- Project overrides always take precedence over global lockfile for feature/settings view, except for settings declared `scope: "user"`.
 - Effective enablement is `runtimeEnabled && !projectDisabled`.
 
 ## Implementation files

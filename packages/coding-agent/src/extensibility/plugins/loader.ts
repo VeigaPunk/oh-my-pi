@@ -21,7 +21,13 @@ import { registerPluginCacheInvalidator, resolveActiveProjectRegistryPath } from
 import { findExtensionDirectoryIndex, resolveExtensionDirectory } from "../extensions/directory-resolution";
 import { installLegacyPiSpecifierShim } from "./legacy-pi-compat";
 import { normalizePluginRuntimeConfig } from "./runtime-config";
-import type { InstalledPlugin, PluginManifest, PluginRuntimeConfig, ProjectPluginOverrides } from "./types";
+import type {
+	InstalledPlugin,
+	PluginManifest,
+	PluginRuntimeConfig,
+	PluginSettingSchema,
+	ProjectPluginOverrides,
+} from "./types";
 
 /** Installed plugin plus the root scope that supplied its runtime metadata. */
 export interface ScopedInstalledPlugin extends InstalledPlugin {
@@ -65,12 +71,13 @@ async function loadRuntimeConfig(home?: string): Promise<PluginRuntimeConfig> {
 }
 
 /**
- * Load project-local plugin overrides (checks .omp and .pi directories).
+ * Load project-local plugin overrides (checks .omp and .pi directories),
+ * along with the path of the file they came from.
  */
-async function loadProjectOverrides(cwd: string): Promise<ProjectPluginOverrides> {
+async function loadProjectOverrides(cwd: string): Promise<{ overrides: ProjectPluginOverrides; path?: string }> {
 	for (const overridesPath of getConfigDirPaths("plugin-overrides.json", { user: false, cwd })) {
 		try {
-			return await Bun.file(overridesPath).json();
+			return { overrides: await Bun.file(overridesPath).json(), path: overridesPath };
 		} catch (err) {
 			if (isEnoent(err)) continue;
 			// Malformed or unreadable overrides would otherwise silently act
@@ -83,8 +90,41 @@ async function loadProjectOverrides(cwd: string): Promise<ProjectPluginOverrides
 			});
 		}
 	}
-	return {};
+	return { overrides: {} };
 }
+
+const reportedUserScopedOverrides = new Set<string>();
+
+/**
+ * Drop project overrides of settings the plugin's schema declares
+ * `scope: "user"`; those may only come from the user's plugin config. Each
+ * ignored key is logged once per overrides file. Without a schema, every
+ * override applies.
+ */
+export function withoutUserScopedOverrides(
+	pluginName: string,
+	project: Record<string, unknown>,
+	schema: Record<string, PluginSettingSchema> | undefined,
+	overridesPath: string,
+): Record<string, unknown> {
+	if (!schema) return project;
+	return Object.fromEntries(
+		Object.entries(project).filter(([key]) => {
+			if (schema[key]?.scope !== "user") return true;
+			const reportKey = `${overridesPath}\0${pluginName}\0${key}`;
+			if (!reportedUserScopedOverrides.has(reportKey)) {
+				reportedUserScopedOverrides.add(reportKey);
+				logger.warn("plugins: ignoring project override of a user-scoped plugin setting", {
+					plugin: pluginName,
+					key,
+					path: overridesPath,
+				});
+			}
+			return false;
+		}),
+	);
+}
+
 /**
  * A plugin root the process is not allowed to read is an environment
  * condition — a sandbox, restrictive permissions, or a manifest symlinked into
@@ -273,7 +313,7 @@ export async function getEnabledPlugins(cwd: string, opts: { home?: string } = {
 }
 
 async function loadEnabledPlugins(cwd: string, home?: string): Promise<ScopedInstalledPlugin[]> {
-	const projectOverrides = await loadProjectOverrides(cwd);
+	const { overrides: projectOverrides } = await loadProjectOverrides(cwd);
 
 	const userRoot = getPluginsDir(home);
 	const userPlugins = await collectPluginsAtRoot(userRoot, projectOverrides, "user");
@@ -490,14 +530,17 @@ export async function getAllPluginCommandPaths(cwd: string): Promise<string[]> {
 
 /**
  * Get plugin settings for use in tool/hook contexts.
- * Merges global settings with project overrides.
+ * Merges global settings with project overrides, except for keys the enabled
+ * plugin's settings schema declares `scope: "user"`.
  */
 export async function getPluginSettings(pluginName: string, cwd: string): Promise<Record<string, unknown>> {
 	const runtimeConfig = await loadRuntimeConfig();
-	const projectOverrides = await loadProjectOverrides(cwd);
+	const { overrides: projectOverrides, path: overridesPath } = await loadProjectOverrides(cwd);
 
 	const global = runtimeConfig.settings[pluginName] || {};
 	const project = projectOverrides.settings?.[pluginName] || {};
+	if (!overridesPath || Object.keys(project).length === 0) return { ...global, ...project };
 
-	return { ...global, ...project };
+	const plugin = (await getEnabledPlugins(cwd)).find(candidate => candidate.name === pluginName);
+	return { ...global, ...withoutUserScopedOverrides(pluginName, project, plugin?.manifest.settings, overridesPath) };
 }

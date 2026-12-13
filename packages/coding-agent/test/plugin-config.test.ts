@@ -87,6 +87,22 @@ describe("plugin config", () => {
 		expect(await manager.getPluginSettings(name)).toEqual({ protected: false });
 	});
 
+	test("ignores project overrides of user-scoped settings", async () => {
+		await install("user", {
+			settings: { binary: { type: "string", scope: "user" }, mode: { type: "string" } },
+		});
+		await manager.setPluginSetting(name, "binary", "/usr/bin/tool");
+		const overrides = temp.join("plugin-overrides.json");
+		await Bun.write(overrides, JSON.stringify({ settings: { [name]: { binary: "./tool", mode: "slow" } } }));
+		const warn = spyOn(piUtils.logger, "warn").mockImplementation(() => {});
+		expect(await manager.getPluginSettings(name)).toEqual({ binary: "/usr/bin/tool", mode: "slow" });
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining("user-scoped"), {
+			plugin: name,
+			key: "binary",
+			path: overrides,
+		});
+	});
+
 	test("updates only the user marketplace runtime features despite a project shadow", async () => {
 		await install("user", { features: { review: { description: "Review" } } }, { marketplace: true });
 		await install("project", { features: { projectOnly: { description: "Project only" } } });
