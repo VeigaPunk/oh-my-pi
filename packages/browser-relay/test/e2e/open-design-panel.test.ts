@@ -6,8 +6,11 @@
  * pointed at a real Open Design daemon, so the panel's Projects, Library and Create surfaces render live data, and
  * the mount's per-extension bearer is proven on a write the panel itself sends.
  *
- * Skips unless `OMP_E2E_OD_URL` names a reachable daemon and `OMP_E2E_CHROME` exists, and skips again when the
- * extension cannot publish its relay endpoint.
+ * Skips when `OMP_E2E_OD_URL` is unset, when there is no Chromium at `OMP_E2E_CHROME` (default
+ * `/usr/bin/chromium`), or when `OMP_E2E_RELAY_EXTENSION` does not name an unpacked extension. It does NOT skip
+ * when the extension loads but never publishes a relay endpoint: that is a broken pairing, not an absent
+ * dependency, so the paired suite fails after `PAIR_DEADLINE_MS` (60 s) instead of hiding it. The
+ * "relay pairing failure" suite below proves that failure path with a deliberately non-pairing extension.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
@@ -226,5 +229,38 @@ describe.skipIf(missing !== null)("relay side-panel Open Design e2e", () => {
 		});
 		expect(invented.status).toBe(401);
 		await shot("relay-panel-run");
+	}, 180_000);
+});
+
+describe.skipIf(missing !== null)("relay pairing failure", () => {
+	it("fails loudly when the extension never publishes a relay endpoint, instead of skipping", async () => {
+		// A valid unpacked extension that simply never dials the native host: pairing must time out and throw,
+		// not turn into a skip that would hide a broken native-messaging chain.
+		const dummy = TempDir.createSync("omp-relay-e2e-nopair-");
+		const scratch = TempDir.createSync("omp-relay-e2e-nopair-");
+		try {
+			await Bun.write(
+				dummy.join("manifest.json"),
+				JSON.stringify({
+					manifest_version: 3,
+					name: "omp e2e non-pairing",
+					version: "1.0.0",
+					background: { service_worker: "worker.js" },
+				}),
+			);
+			await Bun.write(dummy.join("worker.js"), "// deliberately never calls chrome.runtime.connectNative\n");
+			await expect(
+				pairPanel({
+					extensionDir: dummy.path(),
+					chromium: chromiumPath,
+					scratch,
+					daemonUrl,
+					deadlineMs: 5_000,
+				}),
+			).rejects.toThrow(/never published a relay endpoint/);
+		} finally {
+			dummy.removeSync();
+			scratch.removeSync();
+		}
 	}, 180_000);
 });

@@ -106,6 +106,8 @@ export interface PairOptions {
 	daemonToken?: string;
 	/** Extra tabs opened before the panel, so clipping has a page to capture. */
 	pages?: readonly string[];
+	/** Pairing deadline; the panel suite's negative case lowers it so a non-pairing extension fails fast. */
+	deadlineMs?: number;
 }
 
 async function publishedRelayPort(configRoot: string): Promise<number | null> {
@@ -181,7 +183,7 @@ export async function pairPanel(options: PairOptions): Promise<PairedPanel> {
 	const browser = await launchBrowser({ executablePath: chromium, profileDir, extensions: [extensionDir], env });
 	for (const url of options.pages ?? []) await browser.page(url);
 
-	const deadline = Date.now() + PAIR_DEADLINE_MS;
+	const deadline = Date.now() + (options.deadlineMs ?? PAIR_DEADLINE_MS);
 	let relayPort: number | null = null;
 	while (Date.now() < deadline) {
 		relayPort = await publishedRelayPort(configRoot);

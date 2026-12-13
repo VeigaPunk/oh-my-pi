@@ -16,6 +16,7 @@
  *   OMP_E2E_SHOTS           screenshot directory (default <tmp>/omp-open-design-e2e)
  *   OMP_E2E_DASHBOARD_PORT  fixed dashboard port (default 17523)
  *   OMP_E2E_RESTART_PORT    port for the restart scenario (default 17522)
+ *   OMP_E2E_REQUIRE_DAEMON=1  a missing daemon is a failure (exit 2) instead of a SKIPPED line
  *
  * Exits 0 with a SKIPPED line when the daemon is not running, so a checkout
  * without Open Design still passes. The browser pass is skipped, and reported,
@@ -26,10 +27,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 const packageRoot = path.join(import.meta.dir, "..");
-const daemonUrl = (process.env.OMP_E2E_OD_URL ?? "http://127.0.0.1:17521").trim();
+/** No trailing slash, the same rule the suites and the repo-root runner apply. */
+const daemonUrl = (process.env.OMP_E2E_OD_URL ?? "http://127.0.0.1:17521").trim().replace(/\/+$/, "");
 const chromium = (process.env.OMP_E2E_CHROME ?? "/usr/bin/chromium").trim();
 const shots = (process.env.OMP_E2E_SHOTS ?? path.join(os.tmpdir(), "omp-open-design-e2e")).trim();
 const mediaStubs = process.env.OMP_E2E_MEDIA_STUBS === "1";
+const requireDaemon = process.env.OMP_E2E_REQUIRE_DAEMON === "1";
 
 async function daemonReachable(): Promise<{ ok: boolean; detail: string }> {
 	try {
@@ -45,6 +48,10 @@ async function daemonReachable(): Promise<{ ok: boolean; detail: string }> {
 const daemon = await daemonReachable();
 if (!daemon.ok) {
 	console.log(`SKIPPED (Open Design daemon at ${daemonUrl}): ${daemon.detail}`);
+	if (requireDaemon) {
+		console.error("OMP_E2E_REQUIRE_DAEMON=1 is set, so a missing daemon is a failure.");
+		process.exit(2);
+	}
 	process.exit(0);
 }
 console.log(`Open Design daemon ${daemon.detail} at ${daemonUrl}`);

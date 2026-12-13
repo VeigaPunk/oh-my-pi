@@ -8,6 +8,7 @@
  * (or `/usr/bin/chromium`) exists. Screenshots go to `OMP_E2E_SHOTS` when set.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { existsSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -25,6 +26,7 @@ import {
 	setInputValueAt,
 	setSelectValue,
 } from "./cdp";
+import { cspDirectives } from "./csp";
 
 installStatsTestIsolation("pi-stats-e2e-dashboard-");
 
@@ -36,10 +38,66 @@ const DASHBOARD_PORT = Number(process.env.OMP_E2E_DASHBOARD_PORT ?? 17523);
 
 function skipReason(): string | null {
 	if (daemonUrl === "") return "OMP_E2E_OD_URL is unset";
+	if (!existsSync(chromiumPath)) return `no Chromium at ${chromiumPath}`;
 	return null;
 }
 
 const skipped = skipReason();
+
+/**
+ * The header's "reachable" half, checked once at module load so an unreachable URL becomes a
+ * registration-time skip instead of a throw from `beforeAll`. `beforeAll` still fails loudly if
+ * the daemon goes away between this probe and the browser launch.
+ */
+async function daemonSkipReason(): Promise<string | null> {
+	const probe = await fetch(`${daemonUrl}/api/version`, { signal: AbortSignal.timeout(10_000) }).catch(() => null);
+	if (probe?.ok !== true) return `no reachable daemon at ${daemonUrl}`;
+	return null;
+}
+
+const daemonSkip = skipped === null ? await daemonSkipReason() : null;
+
+/**
+ * The Media tab's Workspace Cloud catalogue is scoped to a project and answered by the daemon
+ * host's logged-in `vela`: without one, `/api/media/models?cloud=true` answers 503 and no
+ * generation can be submitted. Probe it over a throwaway project at registration time, so the
+ * placeholder-generation case reports a skip instead of failing late in a run that cannot succeed.
+ */
+async function mediaProbe(): Promise<string | null> {
+	if (process.env.OMP_E2E_MEDIA_STUBS !== "1") {
+		return "OMP_E2E_MEDIA_STUBS is unset (the daemon was not told OD_MEDIA_ALLOW_STUBS=1)";
+	}
+	if (daemonUrl === "" || skipped !== null) return skipped ?? "OMP_E2E_OD_URL is unset";
+	if (daemonSkip !== null) return daemonSkip;
+
+	// The daemon requires the caller's own id and skips the discovery brief, exactly like the smoke script's create.
+	const created = await fetch(`${daemonUrl}/api/projects`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({
+			id: crypto.randomUUID(),
+			name: `media probe ${crypto.randomUUID().slice(0, 8)}`,
+			skipDiscoveryBrief: true,
+		}),
+		signal: AbortSignal.timeout(30_000),
+	}).catch(() => null);
+	if (created?.status !== 200) return `the media probe project was not created (${created?.status ?? "no response"})`;
+	const body = (await created.json().catch(() => null)) as { project?: { id?: string } } | null;
+	const projectId = body?.project?.id ?? "";
+	if (projectId === "") return "the media probe project came back without an id";
+
+	const catalogue = await fetch(
+		`${daemonUrl}/api/media/models?cloud=true&projectId=${encodeURIComponent(projectId)}`,
+		{ signal: AbortSignal.timeout(30_000) },
+	).catch(() => null);
+	if (catalogue?.status !== 200) {
+		return `the scoped cloud catalogue answered ${catalogue?.status ?? "no response"} — the daemon needs a logged-in vela (vela login)`;
+	}
+	return null;
+}
+
+const mediaSkip = await mediaProbe();
+if (mediaSkip !== null) console.log(`stats dashboard e2e SKIPPED (media): ${mediaSkip}`);
 
 interface TabCase {
 	/** Tab button label, as `OD_TABS` spells it. */
@@ -67,7 +125,7 @@ const TABS: readonly TabCase[] = [
 	{ label: "Import", slug: "import", expect: ["Import"] },
 ];
 
-describe.skipIf(skipped !== null)("Open Design dashboard e2e", () => {
+describe.skipIf(skipped !== null || daemonSkip !== null)("Open Design dashboard e2e", () => {
 	let server: StatsServerHandle;
 	let browser: CdpBrowser;
 	let page: CdpPage;
@@ -217,7 +275,9 @@ describe.skipIf(skipped !== null)("Open Design dashboard e2e", () => {
 		// The scope URL the iframe uses is served with the sandbox CSP, so the frame itself cannot navigate out.
 		const scoped = await fetch(`${dashUrl()}${frame.src}`);
 		expect(scoped.status).toBe(200);
-		expect(scoped.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+		// Hardening directives may be added around it; losing the sandbox, or the script permission it grants,
+		// may not happen — that is what keeps the preview in an opaque origin.
+		expect(cspDirectives(scoped.headers.get("content-security-policy"))).toContain("sandbox allow-scripts");
 		expect(await bodyText()).toContain("Export");
 		await shot("project-detail-imported-preview");
 	}, 120_000);
@@ -256,96 +316,86 @@ describe.skipIf(skipped !== null)("Open Design dashboard e2e", () => {
 		await shot("media-unconfirmed");
 	}, 120_000);
 
-	it("runs one confirmed placeholder generation, warns about it, and stops watching without cancelling", async () => {
-		const surface = await page.evaluate<boolean>(setSelectValue("select[aria-label='Media surface']", "video"));
-		expect(surface).toBe(true);
-		await page.waitFor<boolean>(
-			`[...document.querySelectorAll("select[aria-label='Media model'] option")].some(option => option.value === "minimax-video-01")`,
-			"the stub video model in the catalogue",
-			30_000,
-		);
-		expect(await page.evaluate<boolean>(setSelectValue("select[aria-label='Media model']", "minimax-video-01"))).toBe(
-			true,
-		);
-		expect(
-			await page.evaluate<boolean>(setInputValue(".od-form textarea[rows='3']", "e2e placeholder generation")),
-		).toBe(true);
-
-		// The Media form's Workspace Cloud catalogue is scoped to the project and needs a logged-in `vela` on the
-		// daemon host; without one the daemon answers 503 and no generation can be submitted. Probe it through the
-		// dashboard proxy first, so this case is environment-gated like the browser legs instead of timing out.
-		const cloud = await fetch(`${dashUrl()}/api/open-design/media/models?cloud=true&projectId=${projectId}`, {
-			headers: { origin: dashUrl() },
-			signal: AbortSignal.timeout(30_000),
-		}).catch(() => null);
-		if (cloud?.status !== 200) {
-			console.log(
-				`stats e2e SKIPPED (placeholder generation): the scoped cloud catalogue answered ${cloud?.status ?? "no response"} — ` +
-					"the daemon needs a logged-in `vela` (`vela login`) for this project's workspace catalogue",
+	it.skipIf(mediaSkip !== null)(
+		"runs one confirmed placeholder generation, warns about it, and stops watching without cancelling",
+		async () => {
+			const surface = await page.evaluate<boolean>(setSelectValue("select[aria-label='Media surface']", "video"));
+			expect(surface).toBe(true);
+			await page.waitFor<boolean>(
+				`[...document.querySelectorAll("select[aria-label='Media model'] option")].some(option => option.value === "minimax-video-01")`,
+				"the stub video model in the catalogue",
+				30_000,
 			);
-			return;
-		}
-		expect(await page.evaluate<boolean>(click(".od-media-confirm input[type=checkbox]"))).toBe(true);
-		// Wait for the enabled state rather than clicking a button that would silently do nothing.
-		await page.waitFor<boolean>(
-			`(() => {
+			expect(
+				await page.evaluate<boolean>(setSelectValue("select[aria-label='Media model']", "minimax-video-01")),
+			).toBe(true);
+			expect(
+				await page.evaluate<boolean>(setInputValue(".od-form textarea[rows='3']", "e2e placeholder generation")),
+			).toBe(true);
+
+			expect(await page.evaluate<boolean>(click(".od-media-confirm input[type=checkbox]"))).toBe(true);
+			// Wait for the enabled state rather than clicking a button that would silently do nothing.
+			await page.waitFor<boolean>(
+				`(() => {
 	const button = [...document.querySelectorAll("button")].find(node => node.textContent.trim() === "Generate");
 	return button ? !button.disabled : false;
 })()`,
-			"the Generate button to become enabled",
-			60_000,
-		);
-		expect(await page.evaluate<boolean>(clickByText("button", "Generate"))).toBe(true);
-		await page.waitFor<boolean>(
-			`document.querySelector(".od-media-watch") !== null`,
-			"the media watch panel",
-			60_000,
-		);
-		await page.waitFor<boolean>(
-			`document.querySelector(".od-media-watch").innerText.includes("done")`,
-			"the placeholder task to finish",
-			60_000,
-		);
+				"the Generate button to become enabled",
+				60_000,
+			);
+			expect(await page.evaluate<boolean>(clickByText("button", "Generate"))).toBe(true);
+			await page.waitFor<boolean>(
+				`document.querySelector(".od-media-watch") !== null`,
+				"the media watch panel",
+				60_000,
+			);
+			await page.waitFor<boolean>(
+				`document.querySelector(".od-media-watch").innerText.includes("done")`,
+				"the placeholder task to finish",
+				60_000,
+			);
 
-		const watch = await page.evaluate<{ text: string; alerts: string[] }>(`(() => {
+			const watch = await page.evaluate<{ text: string; alerts: string[] }>(`(() => {
 	const panel = document.querySelector(".od-media-watch");
 	return { text: panel.innerText, alerts: [...panel.querySelectorAll("[role=alert]")].map(node => node.innerText) };
 })()`);
-		// Synthetic-media disclosure and the placeholder warning are what a reader must see.
-		expect(watch.text).toContain("Synthetic media");
-		expect(watch.alerts.join("\n")).toContain("Placeholder output — not a deliverable.");
-		expect(watch.alerts.join("\n")).toContain("intentionally produced a stub file");
-		await shot("media-placeholder-done");
+			// Synthetic-media disclosure and the placeholder warning are what a reader must see.
+			expect(watch.text).toContain("Synthetic media");
+			expect(watch.alerts.join("\n")).toContain("Placeholder output — not a deliverable.");
+			expect(watch.alerts.join("\n")).toContain("intentionally produced a stub file");
+			await shot("media-placeholder-done");
 
-		// The confirmation covered exactly one submission: it is cleared again.
-		const cleared = await page.evaluate<boolean>(
-			`document.querySelector(".od-media-confirm input[type=checkbox]").checked`,
-		);
-		expect(cleared).toBe(false);
+			// The confirmation covered exactly one submission: it is cleared again.
+			const cleared = await page.evaluate<boolean>(
+				`document.querySelector(".od-media-confirm input[type=checkbox]").checked`,
+			);
+			expect(cleared).toBe(false);
 
-		// The polling itself is observable through the page's own network traffic.
-		const polls = page
-			.requests()
-			.filter(request => request.url.includes("/media/tasks/") && request.url.endsWith("/wait"));
-		expect(polls.length).toBeGreaterThan(0);
+			// The polling itself is observable through the page's own network traffic.
+			const polls = page
+				.requests()
+				.filter(request => request.url.includes("/media/tasks/") && request.url.endsWith("/wait"));
+			expect(polls.length).toBeGreaterThan(0);
 
-		// The stub renderer finishes before the first poll returns, so the panel is already terminal and offers no
-		// Stop control. What is observable here is that polling ends and the task stays done; the Stop-watching
-		// control and its abort are covered by the component tests and by the HTTP pass's abandoned long poll.
-		const panel = await page.evaluate<string>(`document.querySelector(".od-media-watch").innerText`);
-		expect(panel).toContain("Not polling.");
-		expect(panel).not.toContain("Stop watching");
-		const pollsAfterDone = page
-			.requests()
-			.filter(request => request.url.includes("/media/tasks/") && request.url.endsWith("/wait")).length;
-		const taskId = await page.evaluate<string>(`document.querySelector(".od-media-watch .mono").textContent`);
-		const task = await fetch(`${daemonUrl}/api/projects/${projectId}/media/tasks?includeDone=1`, {
-			signal: AbortSignal.timeout(15_000),
-		}).then(async response => (await response.json()) as { tasks?: Array<{ taskId?: string; status?: string }> });
-		expect(task.tasks?.find(entry => entry.taskId === taskId)?.status).toBe("done");
-		expect(pollsAfterDone).toBeGreaterThan(0);
-		await shot("media-watch-terminal");
-	}, 180_000);
+			// The stub renderer finishes before the first poll returns, so the panel is already terminal and offers no
+			// Stop control. What is observable here is that polling ends and the task stays done; the Stop-watching
+			// control and its abort are covered by the component tests and by the HTTP pass's abandoned long poll.
+			const panel = await page.evaluate<string>(`document.querySelector(".od-media-watch").innerText`);
+			expect(panel).toContain("Not polling.");
+			expect(panel).not.toContain("Stop watching");
+			const pollsAfterDone = page
+				.requests()
+				.filter(request => request.url.includes("/media/tasks/") && request.url.endsWith("/wait")).length;
+			const taskId = await page.evaluate<string>(`document.querySelector(".od-media-watch .mono").textContent`);
+			const task = await fetch(`${daemonUrl}/api/projects/${projectId}/media/tasks?includeDone=1`, {
+				signal: AbortSignal.timeout(15_000),
+			}).then(async response => (await response.json()) as { tasks?: Array<{ taskId?: string; status?: string }> });
+			expect(task.tasks?.find(entry => entry.taskId === taskId)?.status).toBe("done");
+			expect(pollsAfterDone).toBeGreaterThan(0);
+			await shot("media-watch-terminal");
+		},
+		180_000,
+	);
 
 	it("recovers a write after the dashboard restarts, without a reload", async () => {
 		await openTab(TABS[1]);

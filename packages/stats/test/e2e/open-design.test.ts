@@ -18,10 +18,16 @@ import {
 	type StatsServerHandle,
 } from "../../src/server";
 import { installStatsTestIsolation } from "../helpers/temp-agent";
+import { cspDirectives } from "./csp";
 
 installStatsTestIsolation("pi-stats-e2e-open-design-");
 
 const daemonUrl = process.env.OMP_E2E_OD_URL?.trim() ?? "";
+/**
+ * The daemon must itself be started with `OD_MEDIA_ALLOW_STUBS=1` to render placeholders, so without the operator's
+ * opt-in these cases skip at registration (a visible skip) instead of failing.
+ */
+const mediaStubs = process.env.OMP_E2E_MEDIA_STUBS === "1";
 /** Fixed port for the restart scenario; the lane reserves 17520-17529 for this worktree. */
 const RESTART_PORT = Number(process.env.OMP_E2E_RESTART_PORT ?? 17522);
 
@@ -171,7 +177,8 @@ describe.skipIf(daemonUrl === "")("Open Design dashboard proxy e2e", () => {
 			// A scope URL is an iframe navigation: no Origin, no headers, only the unguessable scope.
 			const scoped = await fetch(`${origin()}${scopeUrl}`);
 			expect(scoped.status).toBe(200);
-			expect(scoped.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+			// Hardening directives may be added around it; losing the sandbox may not happen.
+			expect(cspDirectives(scoped.headers.get("content-security-policy"))).toContain("sandbox allow-scripts");
 			expect(scoped.headers.get("referrer-policy")).toBe("no-referrer");
 			expect(scoped.headers.get("x-content-type-options")).toBe("nosniff");
 			expect(await scoped.text()).toContain("scoped preview");
@@ -227,7 +234,8 @@ describe.skipIf(daemonUrl === "")("Open Design dashboard proxy e2e", () => {
 
 			const preview = await read(`/design-systems/${encodeURIComponent(id)}/preview`);
 			expect(preview.status).toBe(200);
-			expect(preview.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+			// Hardening directives may be added around it; losing the sandbox may not happen.
+			expect(cspDirectives(preview.headers.get("content-security-policy"))).toContain("sandbox allow-scripts");
 		});
 
 		it("lists runs, catalogs and the export manifest of a real project", async () => {
@@ -256,84 +264,88 @@ describe.skipIf(daemonUrl === "")("Open Design dashboard proxy e2e", () => {
 			return String(((await json(created)).project as Json).id);
 		}
 
-		it("refuses a generation without a literal confirm and never reaches the daemon", async () => {
-			if (process.env.OMP_E2E_MEDIA_STUBS !== "1") return;
-			const projectId = await newProject();
-			const before = await daemonTasks(projectId);
-			const body = { surface: "video", model: "minimax-video-01", prompt: "unconfirmed generation" };
+		it.skipIf(!mediaStubs)(
+			"refuses a generation without a literal confirm and never reaches the daemon",
+			async () => {
+				const projectId = await newProject();
+				const before = await daemonTasks(projectId);
+				const body = { surface: "video", model: "minimax-video-01", prompt: "unconfirmed generation" };
 
-			const missing = await write(`/projects/${encodeURIComponent(projectId)}/media/generate`, body);
-			expect(missing.status).toBe(400);
-			expect(JSON.stringify(await json(missing))).toContain("confirm");
+				const missing = await write(`/projects/${encodeURIComponent(projectId)}/media/generate`, body);
+				expect(missing.status).toBe(400);
+				expect(JSON.stringify(await json(missing))).toContain("confirm");
 
-			const rejected = await write(`/projects/${encodeURIComponent(projectId)}/media/generate`, {
-				...body,
-				confirm: false,
-			});
-			expect(rejected.status).toBe(400);
+				const rejected = await write(`/projects/${encodeURIComponent(projectId)}/media/generate`, {
+					...body,
+					confirm: false,
+				});
+				expect(rejected.status).toBe(400);
 
-			// The daemon itself accepts a confirm-less body, so an unchanged task list is what proves the proxy
-			// refused before it forwarded anything: nothing was reserved and nothing can be charged.
-			expect(await daemonTasks(projectId)).toHaveLength(before.length);
-		});
+				// The daemon itself accepts a confirm-less body, so an unchanged task list is what proves the proxy
+				// refused before it forwarded anything: nothing was reserved and nothing can be charged.
+				expect(await daemonTasks(projectId)).toHaveLength(before.length);
+			},
+		);
 
-		it("generates a placeholder task, polls it with nextSince, and stopping the watch cancels nothing", async () => {
-			if (process.env.OMP_E2E_MEDIA_STUBS !== "1") return;
-			const projectId = await newProject();
-			// `providerId` is not part of the generation body: the daemon derives the provider from the model id,
-			// and the proxy rejects any field outside its closed shape.
-			const created = await write(`/projects/${encodeURIComponent(projectId)}/media/generate`, {
-				surface: "video",
-				model: "minimax-video-01",
-				prompt: "e2e placeholder",
-				confirm: true,
-			});
-			expect([200, 202]).toContain(created.status);
-			const receipt = await json(created);
-			const taskId = String(receipt.taskId);
-			expect(taskId.length).toBeGreaterThan(10);
+		it.skipIf(!mediaStubs)(
+			"generates a placeholder task, polls it with nextSince, and stopping the watch cancels nothing",
+			async () => {
+				const projectId = await newProject();
+				// `providerId` is not part of the generation body: the daemon derives the provider from the model id,
+				// and the proxy rejects any field outside its closed shape.
+				const created = await write(`/projects/${encodeURIComponent(projectId)}/media/generate`, {
+					surface: "video",
+					model: "minimax-video-01",
+					prompt: "e2e placeholder",
+					confirm: true,
+				});
+				expect([200, 202]).toContain(created.status);
+				const receipt = await json(created);
+				const taskId = String(receipt.taskId);
+				expect(taskId.length).toBeGreaterThan(10);
 
-			const first = await write(`/media/tasks/${encodeURIComponent(taskId)}/wait`, { since: 0, timeoutMs: 2000 });
-			expect(first.status).toBe(200);
-			const snapshot = await json(first);
-			expect(snapshot.status).toBe("done");
-			const file = snapshot.file as Json;
-			// The stub renderer's placeholder is what the Media tab warns about: synthetic media that is not a
-			// deliverable, produced with no provider call and therefore no charge.
-			expect(file.intentionalStub).toBe(true);
-			expect(file.usedStubFallback).toBe(false);
-			expect(file.providerId).toBe("minimax");
+				const first = await write(`/media/tasks/${encodeURIComponent(taskId)}/wait`, { since: 0, timeoutMs: 2000 });
+				expect(first.status).toBe(200);
+				const snapshot = await json(first);
+				expect(snapshot.status).toBe("done");
+				const file = snapshot.file as Json;
+				// The stub renderer's placeholder is what the Media tab warns about: synthetic media that is not a
+				// deliverable, produced with no provider call and therefore no charge.
+				expect(file.intentionalStub).toBe(true);
+				expect(file.usedStubFallback).toBe(false);
+				expect(file.providerId).toBe("minimax");
 
-			// Resume from the cursor the daemon returned: a repeated poll is idempotent and terminal.
-			const resumed = await write(`/media/tasks/${encodeURIComponent(taskId)}/wait`, {
-				since: Number(snapshot.nextSince),
-				timeoutMs: 1000,
-			});
-			expect(resumed.status).toBe(200);
-			expect((await json(resumed)).status).toBe("done");
+				// Resume from the cursor the daemon returned: a repeated poll is idempotent and terminal.
+				const resumed = await write(`/media/tasks/${encodeURIComponent(taskId)}/wait`, {
+					since: Number(snapshot.nextSince),
+					timeoutMs: 1000,
+				});
+				expect(resumed.status).toBe(200);
+				expect((await json(resumed)).status).toBe("done");
 
-			// Stop watching: abandon a pending long poll, then read the daemon directly. The wait route is a read,
-			// so nothing was cancelled and the placeholder file is still there.
-			const controller = new AbortController();
-			const pending = fetch(`${origin()}/api/open-design/media/tasks/${encodeURIComponent(taskId)}/wait`, {
-				method: "POST",
-				headers: {
-					origin: origin(),
-					"content-type": "application/json",
-					[STATS_ACTION_HEADER]: "1",
-					[OPEN_DESIGN_TOKEN_HEADER]: token,
-				},
-				body: JSON.stringify({ since: 0, timeoutMs: 25_000 }),
-				signal: controller.signal,
-			});
-			controller.abort();
-			await expect(pending).rejects.toThrow();
+				// Stop watching: abandon a pending long poll, then read the daemon directly. The wait route is a read,
+				// so nothing was cancelled and the placeholder file is still there.
+				const controller = new AbortController();
+				const pending = fetch(`${origin()}/api/open-design/media/tasks/${encodeURIComponent(taskId)}/wait`, {
+					method: "POST",
+					headers: {
+						origin: origin(),
+						"content-type": "application/json",
+						[STATS_ACTION_HEADER]: "1",
+						[OPEN_DESIGN_TOKEN_HEADER]: token,
+					},
+					body: JSON.stringify({ since: 0, timeoutMs: 25_000 }),
+					signal: controller.signal,
+				});
+				controller.abort();
+				await expect(pending).rejects.toThrow();
 
-			const tasks = await daemonTasks(projectId);
-			const task = tasks.find(entry => String(entry.taskId) === taskId);
-			expect(task?.status).toBe("done");
-			expect(String((task?.file as Json | undefined)?.name)).toBe(String(file.name));
-		});
+				const tasks = await daemonTasks(projectId);
+				const task = tasks.find(entry => String(entry.taskId) === taskId);
+				expect(task?.status).toBe("done");
+				expect(String((task?.file as Json | undefined)?.name)).toBe(String(file.name));
+			},
+		);
 
 		it("serves the static media catalog the Media tab renders", async () => {
 			const models = await read("/media/models");
