@@ -5,6 +5,19 @@
  * assertions cover the shipped viewer bundle, not a jsdom stand-in. Puppeteer is
  * not a dependency of this package, so this drives the protocol directly over
  * Bun's `WebSocket`.
+ *
+ * Out-of-process frames matter here. A sandboxed `srcdoc` preview is an OOPIF in
+ * Chromium 155: the page session sees none of its traffic, so a page-session-only
+ * interceptor cannot refuse — or even notice — a preview script that navigates its
+ * own frame to the network. This harness auto-attaches every child target
+ * (`Target.setAutoAttach`, flattened), enables Network/Log/Fetch on each child
+ * session and refuses http(s) there too, aggregating each frame's requests and
+ * refusals into the page that owns it.
+ *
+ * `--host-resolver-rules` makes every hostname unresolvable, so a leak cannot
+ * leave the machine even if an assertion misses it. Loopback stays resolvable
+ * (`EXCLUDE 127.0.0.1`) so a test can prove a refusal against a real listener
+ * rather than against a DNS failure.
  */
 
 export interface CdpRequest {
@@ -12,14 +25,24 @@ export interface CdpRequest {
 	method: string;
 }
 
+export interface CdpFrame {
+	/** Target type, e.g. `iframe` for a sandboxed preview. */
+	type: string;
+	url: string;
+}
+
 export interface CdpPage {
 	evaluate<T = unknown>(expression: string): Promise<T>;
 	waitFor<T = unknown>(expression: string, label: string, timeoutMs?: number): Promise<T>;
 	screenshot(filePath: string): Promise<number>;
-	/** Every request the page issued, the refused ones included. */
+	/** Every request the page and its out-of-process frames issued, the refused ones included. */
 	requests(): readonly CdpRequest[];
-	/** Every http(s) request the browser refused to load. */
+	/** Every http(s) request the browser refused to load, frames included. */
 	blocked(): readonly string[];
+	/** Content-Security-Policy refusals logged by the page or by its frames. */
+	violations(): readonly string[];
+	/** The out-of-process targets the browser attached under this page. */
+	frames(): readonly CdpFrame[];
 	close(): Promise<void>;
 }
 
@@ -41,6 +64,19 @@ interface WireMessage {
 	error?: { message?: string };
 	sessionId?: string;
 }
+
+/** One page's traffic, frames included. Keyed by the page session that owns it. */
+interface PageState {
+	requests: CdpRequest[];
+	blocked: string[];
+	violations: string[];
+	frames: Map<string, CdpFrame>;
+}
+
+const FETCH_PATTERNS = [
+	{ urlPattern: "http://*", requestStage: "Request" },
+	{ urlPattern: "https://*", requestStage: "Request" },
+];
 
 async function readDevToolsEndpoint(child: Bun.Subprocess<"ignore", "ignore", "pipe">): Promise<string> {
 	const reader = (child.stderr as ReadableStream<Uint8Array>).getReader();
@@ -78,21 +114,38 @@ export async function launchBrowser(options: { executablePath: string; profileDi
 			"--disable-dev-shm-usage",
 			"--no-sandbox",
 			"--allow-file-access-from-files",
+			"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
 			"--window-size=1440,1600",
 			"about:blank",
 		],
 		{ stdout: "ignore", stderr: "pipe", stdin: "ignore" },
 	);
 	const socket = new WebSocket(await readDevToolsEndpoint(child));
-	await new Promise<void>((resolve, reject) => {
-		socket.addEventListener("open", () => resolve(), { once: true });
-		socket.addEventListener("error", () => reject(new Error("CDP socket failed")), { once: true });
-	});
+	const opened = Promise.withResolvers<void>();
+	socket.addEventListener("open", () => opened.resolve(), { once: true });
+	socket.addEventListener("error", () => opened.reject(new Error("CDP socket failed")), { once: true });
+	await opened.promise;
 
 	let nextId = 0;
 	const pending = new Map<number, Pending>();
-	const requests: CdpRequest[] = [];
-	const blocked: string[] = [];
+	/** Page session id → its traffic. */
+	const pages = new Map<string, PageState>();
+	/** Any session id (page or child frame) → the page session that owns it. */
+	const owners = new Map<string, string>();
+
+	const ownerOf = (sessionId: string | undefined): PageState | undefined => {
+		if (sessionId === undefined) return undefined;
+		return pages.get(owners.get(sessionId) ?? sessionId);
+	};
+
+	/** Enable the domains a child target needs, then let it run: auto-attached children start paused. */
+	const instrumentChild = async (sessionId: string): Promise<void> => {
+		await send("Runtime.enable", {}, sessionId).catch(() => {});
+		await send("Network.enable", {}, sessionId).catch(() => {});
+		await send("Log.enable", {}, sessionId).catch(() => {});
+		await send("Fetch.enable", { patterns: FETCH_PATTERNS }, sessionId).catch(() => {});
+		await send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => {});
+	};
 
 	socket.addEventListener("message", event => {
 		const message = JSON.parse(String(event.data)) as WireMessage;
@@ -104,19 +157,65 @@ export async function launchBrowser(options: { executablePath: string; profileDi
 			else entry.resolve(message.result);
 			return;
 		}
+		if (message.method === "Target.attachedToTarget") {
+			// A child frame (the sandboxed preview is one) becomes its own target; record it under the page and
+			// instrument its session before it resumes.
+			const params = message.params ?? {};
+			const childSession = String(params.sessionId);
+			const parent =
+				message.sessionId === undefined ? undefined : (owners.get(message.sessionId) ?? message.sessionId);
+			if (parent !== undefined) {
+				owners.set(childSession, parent);
+				const info = params.targetInfo as { targetId?: string; type?: string; url?: string } | undefined;
+				if (info?.targetId) {
+					pages.get(parent)?.frames.set(info.targetId, {
+						type: String(info.type ?? ""),
+						url: String(info.url ?? ""),
+					});
+				}
+			}
+			void instrumentChild(childSession);
+			return;
+		}
+		if (message.method === "Target.targetInfoChanged") {
+			const info = message.params?.targetInfo as { targetId?: string; type?: string; url?: string } | undefined;
+			const state = ownerOf(message.sessionId);
+			if (state && info?.targetId) {
+				state.frames.set(info.targetId, { type: String(info.type ?? ""), url: String(info.url ?? "") });
+			}
+			return;
+		}
 		if (message.method === "Network.requestWillBeSent") {
 			const request = message.params?.request as { url?: string; method?: string } | undefined;
-			if (request?.url) requests.push({ url: request.url, method: request.method ?? "GET" });
+			const state = ownerOf(message.sessionId);
+			if (state && request?.url) state.requests.push({ url: request.url, method: request.method ?? "GET" });
 			return;
 		}
 		if (message.method === "Fetch.requestPaused") {
 			// Chromium 155 dropped `Network.setBlockedURLs`; interception is the supported way to keep the page off
-			// the network, and it also records every URL it refused.
+			// the network, and it also records every URL it refused — frames included.
 			const params = message.params ?? {};
-			const requestId = String(params.requestId);
 			const request = params.request as { url?: string } | undefined;
-			if (request?.url) blocked.push(request.url);
-			void send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }, message.sessionId);
+			const state = ownerOf(message.sessionId);
+			if (state && request?.url) state.blocked.push(request.url);
+			void send(
+				"Fetch.failRequest",
+				{ requestId: String(params.requestId), errorReason: "BlockedByClient" },
+				message.sessionId,
+			);
+			return;
+		}
+		if (message.method === "Log.entryAdded") {
+			const entry = message.params?.entry as { text?: string; source?: string } | undefined;
+			const text = entry?.text?.trim() ?? "";
+			const state = ownerOf(message.sessionId);
+			if (
+				state &&
+				text !== "" &&
+				(entry?.source === "security" || /Content Security Policy|violates the following/.test(text))
+			) {
+				state.violations.push(text);
+			}
 		}
 	});
 
@@ -135,17 +234,18 @@ export async function launchBrowser(options: { executablePath: string; profileDi
 				sessionId: string;
 			};
 			const sessionId = attached.sessionId;
+			const state: PageState = { requests: [], blocked: [], violations: [], frames: new Map() };
+			pages.set(sessionId, state);
+			owners.set(sessionId, sessionId);
 			await send("Page.enable", {}, sessionId);
 			await send("Runtime.enable", {}, sessionId);
 			await send("Network.enable", {}, sessionId);
+			await send("Log.enable", {}, sessionId);
+			await send("Fetch.enable", { patterns: FETCH_PATTERNS }, sessionId);
+			// Before navigation, so a frame created during the load is attached and instrumented before it runs.
 			await send(
-				"Fetch.enable",
-				{
-					patterns: [
-						{ urlPattern: "http://*", requestStage: "Request" },
-						{ urlPattern: "https://*", requestStage: "Request" },
-					],
-				},
+				"Target.setAutoAttach",
+				{ autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
 				sessionId,
 			);
 			await send("Page.navigate", { url }, sessionId);
@@ -180,8 +280,10 @@ export async function launchBrowser(options: { executablePath: string; profileDi
 					await Bun.write(filePath, bytes);
 					return bytes.byteLength;
 				},
-				requests: () => requests,
-				blocked: () => blocked,
+				requests: () => state.requests,
+				blocked: () => state.blocked,
+				violations: () => state.violations,
+				frames: () => [...state.frames.values()],
 				async close() {
 					await send("Target.closeTarget", { targetId: created.targetId }).catch(() => {});
 				},

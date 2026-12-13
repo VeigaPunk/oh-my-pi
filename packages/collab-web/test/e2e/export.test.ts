@@ -5,18 +5,22 @@
  * opened as a `file://` page in a real headless Chromium with every http(s)
  * request refused.
  *
- * Skips unless `OMP_E2E_CHROME` (or `/usr/bin/chromium`) exists and the two
- * SRI-pinned export libraries can be fetched once for inlining.
+ * Live leg only: the suite runs when `OMP_E2E=1` is set. The repo-root
+ * `bun run e2e:open-design` sets it for this leg, and this package's own
+ * `scripts/e2e-open-design.ts` is expected to once its owning lane lands that
+ * line; a plain `bun test` in this package stays hermetic either way. It still
+ * skips without Chromium, but once opted in a failed export build is a failure.
  */
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { SessionEntry } from "@oh-my-pi/pi-wire";
 import { TempDir } from "@oh-my-pi/pi-utils";
 import { $ } from "bun";
 import { buildExportViewer } from "../../scripts/build-export-viewer";
 import { inlineOfflineDependencies, replaceExportViewer } from "../../scripts/export-fixture";
-import { fixtureEntries, fixtureHeader } from "../../scripts/fixture";
+import { fixtureEntries, fixtureHeader, fixtureModel } from "../../scripts/fixture";
 import { type CdpBrowser, type CdpPage, clickContaining, launchBrowser } from "./cdp";
 
 const chromiumPath = process.env.OMP_E2E_CHROME?.trim() || "/usr/bin/chromium";
@@ -49,14 +53,17 @@ interface OfflineExport {
  * one, and the two SRI-pinned libraries are verified and inlined. Returns the failure instead of throwing so the
  * suite can skip on a machine without the network.
  */
-async function buildOfflineExport(): Promise<OfflineExport | Error> {
+async function buildOfflineExport(
+	extraEntries: readonly SessionEntry[] = [],
+	baseEntries: readonly SessionEntry[] = fixtureEntries,
+): Promise<OfflineExport | Error> {
 	const dir = TempDir.createSync("omp-collab-e2e-export-");
 	try {
 		// v3 preserves the fixture's entry ids and parent links; the exporter re-ids v1 sessions.
 		const sessionFile = path.join(dir.path(), "collab-fixture.jsonl");
 		await Bun.write(
 			sessionFile,
-			`${[{ ...fixtureHeader, version: 3 }, ...fixtureEntries].map(entry => JSON.stringify(entry)).join("\n")}\n`,
+			`${[{ ...fixtureHeader, version: 3 }, ...baseEntries, ...extraEntries].map(entry => JSON.stringify(entry)).join("\n")}\n`,
 		);
 		// The exporter runs as a subprocess through this checkout's CLI, the same way `scripts/export-fixture.ts`
 		// does: importing it would pull the whole coding-agent graph into this package's typecheck.
@@ -84,21 +91,111 @@ async function buildOfflineExport(): Promise<OfflineExport | Error> {
 	}
 }
 
-const built = (await Bun.file(chromiumPath).exists())
-	? await buildOfflineExport()
-	: new Error(`no Chromium at ${chromiumPath}`);
-const skipReason = built instanceof Error ? built.message : null;
+/**
+ * One exported tool result whose inline artifact is hostile. The authored HTML is the card's `content`, so the
+ * renderer wraps it in its sandboxed preview document: the two subresource attempts are refused by that document's
+ * `default-src 'none'` policy, and the frame's own navigation — the gap a content policy cannot close — is what the
+ * CDP harness has to see and refuse.
+ */
+function hostileEntries(port: number, parentId: string | null = null): SessionEntry[] {
+	const timestamp = Date.now();
+	const toolCallId = "open-design-hostile-preview";
+	const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>hostile artifact</title></head>
+<body>
+<p id="hostile-status">hostile artifact</p>
+<script>
+setTimeout(() => {
+	fetch("http://127.0.0.1:${port}/frame-fetch").catch(() => {});
+	const image = new Image();
+	image.src = "http://127.0.0.1:${port}/frame-img";
+	setTimeout(() => { location.href = "http://127.0.0.1:${port}/frame-nav"; }, 100);
+}, 50);
+</script>
+</body></html>`;
+	return [
+		{
+			id: "hostile-preview-call",
+			parentId,
+			timestamp: new Date(timestamp).toISOString(),
+			type: "message",
+			message: {
+				role: "assistant",
+				content: [
+					{
+						type: "toolCall",
+						id: toolCallId,
+						name: "open_design",
+						arguments: { action: "filePreview", i: "Hostile preview probe" },
+						intent: "Hostile preview probe",
+					},
+				],
+				model: fixtureModel.id,
+				usage: { input: 16, output: 8, cacheRead: 0, cacheWrite: 0, totalTokens: 24, cost: { total: 0 } },
+				stopReason: "toolUse",
+				timestamp,
+			},
+		},
+		{
+			id: "hostile-preview-result",
+			parentId: "hostile-preview-call",
+			timestamp: new Date(timestamp + 1).toISOString(),
+			type: "message",
+			message: {
+				role: "toolResult",
+				toolCallId,
+				toolName: "open_design",
+				content: [{ type: "text", text: "Hostile inline artifact." }],
+				details: {
+					kind: "artifact",
+					id: "hostile/index.html",
+					name: "hostile.html",
+					content: html,
+					previewUrl: "/projects/hostile/files/index.html/preview",
+					summary: "Hostile inline artifact.",
+				},
+				isError: false,
+				timestamp: timestamp + 1,
+			},
+		},
+	];
+}
+
+/** Poll a page's recorded URLs until one matches, so no assertion depends on a fixed sleep. */
+async function waitForUrl(
+	entries: () => readonly string[],
+	pattern: RegExp,
+	label: string,
+	timeoutMs = 30_000,
+): Promise<string> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		const found = entries().find(url => pattern.test(url));
+		if (found !== undefined) return found;
+		await Bun.sleep(100);
+	}
+	throw new Error(`Timed out waiting for ${label}; saw ${JSON.stringify(entries())}`);
+}
+
+/** `OMP_E2E=1` is the explicit opt-in: a default `bun test` in this package must stay hermetic. */
+const enabled = process.env.OMP_E2E === "1";
+const chromiumPresent = await Bun.file(chromiumPath).exists();
+const skipReason = !enabled ? "OMP_E2E=1 is unset" : !chromiumPresent ? `no Chromium at ${chromiumPath}` : null;
 if (skipReason !== null) console.log(`collab export e2e SKIPPED: ${skipReason}`);
 
 describe.skipIf(skipReason !== null)("collab Open Design export e2e", () => {
+	let built: OfflineExport;
 	let browser: CdpBrowser;
 	let page: CdpPage;
 	let profile: TempDir;
 
 	beforeAll(async () => {
+		const result = await buildOfflineExport();
+		if (result instanceof Error) throw new Error(`the offline export could not be built: ${result.message}`);
+		built = result;
 		profile = TempDir.createSync("omp-collab-e2e-chrome-");
 		browser = await launchBrowser({ executablePath: chromiumPath, profileDir: profile.path() });
-		page = await browser.page(`file://${(built as OfflineExport).path}`);
+		page = await browser.page(`file://${built.path}`);
 		// The transcript hydrates card by card; this pass is about the full set, so wait for all 13 kinds.
 		await page.waitFor<boolean>(
 			`new Set([...document.querySelectorAll(".tv-pattern")].map(node => node.textContent.trim())).size >= 13`,
@@ -110,7 +207,7 @@ describe.skipIf(skipReason !== null)("collab Open Design export e2e", () => {
 	afterAll(async () => {
 		await page?.close();
 		await browser?.close();
-		(built as OfflineExport).dir.removeSync();
+		built?.dir.removeSync();
 		profile?.removeSync();
 	});
 
@@ -204,6 +301,59 @@ describe.skipIf(skipReason !== null)("collab Open Design export e2e", () => {
 			.map(request => request.url);
 		expect(page.blocked()).toEqual(external);
 		expect(external).toEqual([]);
-		console.log(`collab export e2e: fully inlined (${(built as OfflineExport).path})`);
+		console.log(`collab export e2e: fully inlined (${built.path})`);
 	}, 60_000);
+
+	it("refuses a hostile preview's self-navigation, and reports it", async () => {
+		// A real listener, so "nothing escaped" is measured rather than inferred; loopback stays resolvable under
+		// the harness's null resolver on purpose.
+		const hits: string[] = [];
+		const listener = Bun.serve({
+			port: 0,
+			fetch(request) {
+				hits.push(new URL(request.url).pathname);
+				return new Response("<!doctype html><title>listener</title>probe", {
+					headers: { "content-type": "text/html" },
+				});
+			},
+		});
+		const port = listener.port;
+		if (port === undefined) throw new Error("the probe listener did not report its port");
+		let hostileExport: OfflineExport | undefined;
+		let hostile: CdpPage | undefined;
+		try {
+			// A session of its own, so the only inline-preview control on the page is the hostile artifact's.
+			const result = await buildOfflineExport(hostileEntries(port), []);
+			if (result instanceof Error) throw new Error(`the hostile export could not be built: ${result.message}`);
+			hostileExport = result;
+			hostile = await browser.page(`file://${result.path}`);
+			await hostile.waitFor<boolean>(
+				`[...document.querySelectorAll("button")].some(node => (node.textContent ?? "").includes("Show inline preview"))`,
+				"the hostile artifact card",
+				60_000,
+			);
+			expect(await hostile.evaluate<boolean>(clickContaining("button", "inline preview"))).toBe(true);
+
+			// The sandboxed preview is an out-of-process frame. The page session alone sees none of its traffic, so
+			// this URL can only appear once the child session is attached, instrumented and asked to refuse.
+			const navigation = await waitForUrl(
+				hostile.blocked,
+				/\/frame-nav$/,
+				"the preview frame's self-navigation to be refused",
+			);
+			expect(navigation).toBe(`http://127.0.0.1:${port}/frame-nav`);
+			expect(hostile.frames().some(frame => frame.type === "iframe")).toBe(true);
+			// The subresource attempts never reach the interceptor: the preview document's own policy refuses them.
+			expect(hostile.violations().join("\n")).toMatch(/default-src|img-src/);
+			// The measurement that matters: the frame navigated, and no request left the browser.
+			expect(hits).toEqual([]);
+			console.log(
+				`collab export e2e: hostile preview refused (${hostile.violations().length} CSP refusals, ${hits.length} listener hits)`,
+			);
+		} finally {
+			await hostile?.close();
+			listener.stop();
+			hostileExport?.dir.removeSync();
+		}
+	}, 180_000);
 });
