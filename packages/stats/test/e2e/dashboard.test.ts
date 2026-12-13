@@ -271,7 +271,30 @@ describe.skipIf(skipped !== null)("Open Design dashboard e2e", () => {
 			await page.evaluate<boolean>(setInputValue(".od-form textarea[rows='3']", "e2e placeholder generation")),
 		).toBe(true);
 
+		// The Media form's Workspace Cloud catalogue is scoped to the project and needs a logged-in `vela` on the
+		// daemon host; without one the daemon answers 503 and no generation can be submitted. Probe it through the
+		// dashboard proxy first, so this case is environment-gated like the browser legs instead of timing out.
+		const cloud = await fetch(`${dashUrl()}/api/open-design/media/models?cloud=true&projectId=${projectId}`, {
+			headers: { origin: dashUrl() },
+			signal: AbortSignal.timeout(30_000),
+		}).catch(() => null);
+		if (cloud?.status !== 200) {
+			console.log(
+				`stats e2e SKIPPED (placeholder generation): the scoped cloud catalogue answered ${cloud?.status ?? "no response"} — ` +
+					"the daemon needs a logged-in `vela` (`vela login`) for this project's workspace catalogue",
+			);
+			return;
+		}
 		expect(await page.evaluate<boolean>(click(".od-media-confirm input[type=checkbox]"))).toBe(true);
+		// Wait for the enabled state rather than clicking a button that would silently do nothing.
+		await page.waitFor<boolean>(
+			`(() => {
+	const button = [...document.querySelectorAll("button")].find(node => node.textContent.trim() === "Generate");
+	return button ? !button.disabled : false;
+})()`,
+			"the Generate button to become enabled",
+			60_000,
+		);
 		expect(await page.evaluate<boolean>(clickByText("button", "Generate"))).toBe(true);
 		await page.waitFor<boolean>(
 			`document.querySelector(".od-media-watch") !== null`,

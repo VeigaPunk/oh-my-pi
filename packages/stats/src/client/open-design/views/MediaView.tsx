@@ -137,7 +137,11 @@ export function MediaView(props: OdViewProps) {
 	const taskRows = useMemo(() => mediaTaskRows(tasks.data ?? []), [tasks.data]);
 	const project = projects.data?.find(entry => entry.id === projectId) ?? null;
 	const currentTasks = tasks.stale ? { ...tasks, data: null } : tasks;
-	const currentCloud = cloud.stale ? { ...cloud, data: null } : cloud;
+	// A failed cloud catalogue leaves the previous project's rows as `stale` data forever (the hook keeps the last
+	// key's entry when the new fetch fails), so it must count as "no cloud rows" and must never keep the form
+	// pending: the static catalogue is the daemon's own list and stays submit-able.
+	const cloudFailed = cloud.error !== null;
+	const currentCloud = cloud.stale || cloudFailed ? { ...cloud, data: null } : cloud;
 
 	return (
 		<div className="stack" style={{ gap: 12 }}>
@@ -215,9 +219,9 @@ export function MediaView(props: OdViewProps) {
 						projectId={projectId}
 						projectName={project?.name ?? projectId}
 						staticCatalog={catalog.data}
-						cloudCatalog={cloud.stale ? null : cloud.data}
-						catalogPending={catalog.loading || cloud.loading || cloud.stale}
-						catalogFailed={catalog.error !== null || cloud.error !== null}
+						cloudCatalog={cloud.stale || cloudFailed ? null : cloud.data}
+						catalogPending={catalog.loading || (cloud.loading && !cloudFailed)}
+						catalogFailed={catalog.error !== null || cloudFailed}
 					/>
 				)}
 			</Card>
@@ -455,7 +459,7 @@ export function MediaGenerationForm({
 						catalogPending
 							? "Loading this project's media catalogues…"
 							: catalogFailed
-								? "A media catalogue could not be loaded. Retry below before submitting."
+								? "A media catalogue could not be loaded. Retry below; static catalog models can still be submitted."
 								: cloudCatalog
 									? "Workspace Cloud rows come from this project's workspace catalogue. Static rows are the daemon's fixed list and do not imply workspace availability."
 									: "Workspace Cloud models were not loaded for this project; only static catalogue rows are shown."
