@@ -81,8 +81,9 @@ export function installStatsTestIsolation(prefix: string): StatsTestIsolation {
  * agent dir to the developer's real `~/.omp/agent` until {@link installStatsTestIsolation} moves it,
  * and `Bun.write` truncates the whole file. That is how a stats test replaced the operator's routing
  * config with two `openDesign` keys on 2026-12-12. This helper refuses that write instead of
- * performing it; the `bunfig.toml` preload (`scripts/test-agent-config-guard.ts`) fails any run that
- * reaches the real file another way.
+ * performing it; the preload (`scripts/test-agent-config-guard.ts`, wired into `bunfig.toml`, every
+ * package test script and the CI runner) moves the run off the real agent dir and fails any run that
+ * reaches that file another way.
  *
  * @throws Error when no isolation is installed, or when the process resolves the real agent dir.
  */

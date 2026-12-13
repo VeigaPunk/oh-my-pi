@@ -28,7 +28,7 @@
     "bench:tb": "bun src/tb/cli.ts",
     "bench:tb-floor": "bun scripts/tb-floor.ts",
     "dev": "bun --hot src/server.ts",
-    "test": "bun test",
+    "test": "bun test --preload ../../scripts/test-agent-config-guard.ts",
     "bench:compaction": "bun src/compaction/cli.ts"
   },
   "dependencies": {

@@ -33,6 +33,9 @@ interface TestCommand {
 type CodingAgentTestPartition = Record<CodingAgentBucket, string[]>;
 
 const repoRoot = path.join(import.meta.dir, "..");
+// Bun reads `bunfig.toml` from its working directory only, so the root preload never reaches a
+// command that runs inside a package; every `bun test` this script starts names the guard itself.
+const guardPreloadArgs = ["--preload", path.join(repoRoot, "scripts/test-agent-config-guard.ts")];
 const args = process.argv.slice(2);
 const isDryRun = args.includes("--dry-run");
 const requestedMode = args.find(arg => !arg.startsWith("--")) ?? "all";
@@ -118,14 +121,14 @@ const nativeAndIntegrationPackages = [
 const projectToolTestCommand: TestCommand = {
 	label: ".omp/tests (project-local TUI debug tool)",
 	cwd: ".",
-	command: ["bun", "test", ...onlyFailuresArgs, "./.omp/tests/tui.test.ts"],
+	command: ["bun", "test", ...guardPreloadArgs, ...onlyFailuresArgs, "./.omp/tests/tui.test.ts"],
 	parallel: 1,
 };
 
 const releaseRegistrationTestCommand: TestCommand = {
 	label: "release registration",
 	cwd: ".",
-	command: ["bun", "test", ...onlyFailuresArgs, "scripts/ci-release-publish.test.ts"],
+	command: ["bun", "test", ...guardPreloadArgs, ...onlyFailuresArgs, "scripts/ci-release-publish.test.ts"],
 	parallel: 1,
 };
 
@@ -252,7 +255,7 @@ function workspaceTestCommand(pkg: string, parallel: number, options: { extraArg
 	return {
 		label: pkg,
 		cwd: pkg,
-		command: ["bun", "test", ...extraArgs],
+		command: ["bun", "test", ...guardPreloadArgs, ...extraArgs],
 		parallel,
 	};
 }
@@ -268,7 +271,7 @@ async function browserRelayOpenDesignTestCommand(options: { extraArgs?: string[]
 	return {
 		label: "packages/browser-relay (Open Design)",
 		cwd,
-		command: ["bun", "test", ...(options.extraArgs ?? []), ...testFiles],
+		command: ["bun", "test", ...guardPreloadArgs, ...(options.extraArgs ?? []), ...testFiles],
 		parallel: 4,
 	};
 }
@@ -573,7 +576,7 @@ async function codingAgentTestCommands(bucket: CodingAgentBucket): Promise<TestC
 		return {
 			label: `packages/coding-agent (${plan.label}; ${testFiles.length} files; parallel=${plan.parallel}${chunkLabel}; ${chunk.files.length} files)`,
 			cwd: codingAgentCwd,
-			command: ["bun", "test", ...onlyFailuresArgs, ...chunk.files],
+			command: ["bun", "test", ...guardPreloadArgs, ...onlyFailuresArgs, ...chunk.files],
 			parallel: plan.parallel,
 			estimatedSeconds: chunk.seconds === undefined ? undefined : roundSeconds(chunk.seconds),
 		};

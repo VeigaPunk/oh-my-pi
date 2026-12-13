@@ -57,7 +57,7 @@
 		"lint": "oxlint .",
 		"fix": "oxlint --fix --fix-suggestions . && bun run fmt",
 		"fmt": "oxfmt --no-error-on-unmatched-pattern 'src/**/*.{ts,tsx}' '{test,bench,examples,scripts}/**/*.ts' '*.ts'",
-		"test": "bun test --parallel"
+		"test": "bun test --parallel --preload ../../scripts/test-agent-config-guard.ts"
 	},
 	"devDependencies": {
 		"@types/bun": "catalog:"

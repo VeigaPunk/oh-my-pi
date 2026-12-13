@@ -13,7 +13,9 @@ saveTextLockfile = true
 ".lark" = "text"
 
 [test]
-# Fails a test run that writes the developer's real agent config.yml; see the file header.
+# Moves a test run off the developer's real agent config and fails one that writes it anyway; see the
+# file header. Bun reads bunfig.toml from its working directory only, so every package test script and
+# scripts/ci-test-ts.ts pass the same preload themselves.
 preload = ["./scripts/test-agent-config-guard.ts"]
 # bun test does NOT honor .gitignore; prune robomp's repo clones and
 # scratch dirs so a root-level `bun test` doesn't walk into them.
