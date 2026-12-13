@@ -148,8 +148,9 @@ deliverable; read the run's deliverable fields before claiming the project is fi
   On `queued` or `running`, wait again with `since` set to the returned `nextSince`. A timeout or stopping
   the wait does not cancel generation. On `done`, use the actual `file.name` and metadata; never claim
   a missing file or a placeholder as a generated deliverable. On `failed` or `interrupted`, report
-  `error.nextStep` when present. Never automatically resubmit generation, even on `retry-later` or
-  `confirm-paid-resubmission`.
+  `error.nextStep` when present, and `error.billingReason` / `error.rechargeUrl` when the provider needs
+  payment (point the user at the recharge link; never pay or retry on their behalf). Never automatically
+  resubmit generation, even on `retry-later` or `confirm-paid-resubmission`.
 - `mediaTasks`: project `id`; use `query: { "includeDone": "true" }` to reconcile a lost receipt or
   uncertain submission before considering another request.
 

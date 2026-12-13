@@ -9,6 +9,7 @@
 - Design-system palettes show every raw swatch value and support hex, named, and functional CSS colors such as `rgb()`, `hsl()`, and `oklch()`.
 - Project cards show the producer's real file total instead of the capped embedded list length, and the expand toggle states how many of the total files it can show.
 - Open Design media generation receipts and wait snapshots render offline: pending progress, completed file metadata, explicit stub/placeholder labels, and failure guidance from the classified `nextStep`.
+- Open Design cards explain a payment-required run or `PAYMENT_REQUIRED` error as a billing problem, and a failed media task card shows its billing reason and a safe "Recharge balance" link.
 
 ### Fixed
 
