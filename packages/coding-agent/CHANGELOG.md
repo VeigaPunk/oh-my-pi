@@ -37,6 +37,7 @@
 - Tern’s interactive Console can be minimized while it runs, reopened from Background jobs, or force-stopped from its context menu. Customize the composer bar’s items and order with `composer.bar`; active plans, goals, and loops stay visible on narrow layouts.
 - `glob` supports `!` exclusion patterns like `grep` and skips excluded directories.
 - Extensions can assign icons to select options and use `ctx.ui.searchSelect` for searchable, paginated choices, with a dialog fallback over RPC and ACP.
+- Check every stored credential without an auth broker: `omp usage check [--provider X] [--strict] [--json]` probes each OAuth account and API key and prints ok / FAIL / unknown per credential, the report `omp auth-gateway check` prints, and exits 1 when one fails
 
 ### Changed
 
