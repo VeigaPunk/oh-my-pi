@@ -18,7 +18,7 @@ import * as path from "node:path";
 import { readPluginInstall } from "@oh-my-pi/open-design";
 import { isRawResponse } from "@oh-my-pi/open-design/browser";
 import { OpenDesignClient, OpenDesignError, type OpenDesignRequest } from "@oh-my-pi/open-design/client";
-import { OPEN_DESIGN_ROUTES, type OpenDesignAction } from "@oh-my-pi/open-design/contract";
+import { OPEN_DESIGN_ROUTES, OUTCOME_UNKNOWN_HINT, type OpenDesignAction } from "@oh-my-pi/open-design/contract";
 import { formatBytes, isEexist, isEnoent, isRecord } from "@oh-my-pi/pi-utils";
 import { Args, CliUsageError, Command, Flags } from "@oh-my-pi/pi-utils/cli";
 import { openDesignHelp as commandHelp } from "../cli/command-help";
@@ -214,7 +214,8 @@ export default class OpenDesign extends Command {
 			if (error instanceof CliUsageError) throw error;
 			if (error instanceof OpenDesignError) {
 				const status = error.status > 0 ? ` (HTTP ${error.status})` : "";
-				process.stderr.write(`open-design: ${error.code}${status}: ${error.message}\n`);
+				const outcomeUnknown = error.outcomeUnknown === true ? ` ${OUTCOME_UNKNOWN_HINT}` : "";
+				process.stderr.write(`open-design: ${error.code}${status}: ${error.message}${outcomeUnknown}\n`);
 				process.exitCode = 1;
 				return;
 			}

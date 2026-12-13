@@ -242,6 +242,20 @@ describe("open_design fixture gallery", () => {
 		expect(html).toContain('<span class="tv-badge tv-badge--err">NOT_FOUND</span>');
 		expect(html).toContain("Project ‘missing-project’ was not found on the host daemon.");
 	});
+
+	it("warns that a timed-out write may have committed", () => {
+		const details = {
+			kind: "error",
+			code: "TIMEOUT",
+			message: "Open Design request was aborted",
+			outcomeUnknown: true,
+		};
+		const html = render(detailsResult(details));
+		expect(html).toContain('<span class="tv-badge tv-badge--err">TIMEOUT</span>');
+		expect(html).toContain("may have committed");
+		expect(html).toContain("tv-note--warn");
+		expect(render(detailsResult({ ...details, outcomeUnknown: undefined }))).not.toContain("may have committed");
+	});
 });
 
 describe("open_design hostile details", () => {

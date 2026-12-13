@@ -5,6 +5,7 @@ import type { AgentTool, AgentToolResult, ToolApprovalDecision } from "@oh-my-pi
 import { type } from "@oh-my-pi/omptype";
 import {
 	OPEN_DESIGN_ROUTES,
+	OUTCOME_UNKNOWN_HINT,
 	OpenDesignClient,
 	OpenDesignError,
 	type OpenDesignAction,
@@ -225,8 +226,14 @@ function redactSecrets(text: string): string {
 	return truncate(sanitizeText(redactPaths(redactSecretValues(text))), MAX_ERROR_MESSAGE_CHARS);
 }
 
-function classifyError(error: unknown): { code: OpenDesignErrorCode; message: string } {
-	if (error instanceof OpenDesignError) return { code: error.code, message: redactSecrets(error.message) };
+function classifyError(error: unknown): { code: OpenDesignErrorCode; message: string; outcomeUnknown?: boolean } {
+	if (error instanceof OpenDesignError) {
+		return {
+			code: error.code,
+			message: redactSecrets(error.message),
+			...(error.outcomeUnknown === true ? { outcomeUnknown: true } : {}),
+		};
+	}
 	if (error instanceof ToolError) return { code: "BAD_REQUEST", message: redactSecrets(error.message) };
 	return { code: "DAEMON_ERROR", message: redactSecrets(errorMessage(error)) };
 }
@@ -545,12 +552,15 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 	}
 
 	#errorResult(action: unknown, error: unknown): AgentToolResult<OpenDesignToolDetails> {
-		const { code, message } = classifyError(error);
+		const { code, message, outcomeUnknown } = classifyError(error);
 		const details: OpenDesignToolDetails = {
 			kind: "error",
 			code,
 			message,
-			summary: `open_design ${typeof action === "string" ? action : "call"} failed (${code}): ${message}`,
+			...(outcomeUnknown ? { outcomeUnknown } : {}),
+			summary:
+				`open_design ${typeof action === "string" ? action : "call"} failed (${code}): ${message}` +
+				(outcomeUnknown ? ` ${OUTCOME_UNKNOWN_HINT}` : ""),
 		};
 		return this.#result(details);
 	}

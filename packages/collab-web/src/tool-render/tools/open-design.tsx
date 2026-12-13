@@ -5,7 +5,7 @@
  * the omp proxy or daemon: relative preview paths are host-only, while inline
  * thumbnails and srcDoc previews also work in static HTML session exports.
  */
-import type { OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
+import { OUTCOME_UNKNOWN_HINT, type OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
 import type { ReactNode } from "react";
 import { useId, useMemo, useState } from "react";
 import { Badge, Kv, KvGrid, Note, ResultText, Row, type Tone } from "../parts";
@@ -874,6 +874,7 @@ function ErrorBody({ details }: { details: Details }): ReactNode {
 		<>
 			<Badge tone="err">{code}</Badge>
 			<Note tone="err">{message}</Note>
+			{details.outcomeUnknown === true && <Note tone="warn">{OUTCOME_UNKNOWN_HINT}</Note>}
 		</>
 	);
 }

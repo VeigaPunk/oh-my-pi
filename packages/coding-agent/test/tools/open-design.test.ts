@@ -3,11 +3,12 @@
  * calls against an in-process fake daemon, waitRun polling, error propagation,
  * local export output and the bounded thumbnail helper.
  */
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { OPEN_DESIGN_ROUTES } from "@oh-my-pi/open-design/contract";
+import { OpenDesignClient, OpenDesignError } from "@oh-my-pi/open-design";
+import { OPEN_DESIGN_ROUTES, OUTCOME_UNKNOWN_HINT } from "@oh-my-pi/open-design/contract";
 import { type } from "@oh-my-pi/omptype";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { getProjectAgentDir } from "@oh-my-pi/pi-utils";
@@ -920,6 +921,34 @@ describe("open_design against a fake daemon", () => {
 		if (details?.kind !== "error") throw new Error("expected error details");
 		expect(details.code).toBe("UNREACHABLE");
 		expect(resultText(result)).not.toContain(scratch);
+	});
+
+	/**
+	 * A write that timed out may have committed: the client marks it, and the tool must keep the mark
+	 * so the model, the CLI and the cards do not present the timeout as a clean refusal. The 30 s
+	 * write deadline makes a real timeout impractical here, so the client method is stubbed with the
+	 * exact error it raises.
+	 */
+	it("keeps outcomeUnknown on a timed-out write instead of reporting a plain refusal", async () => {
+		const daemon = standardDaemon();
+		const timeout = new OpenDesignError("TIMEOUT", "Open Design request was aborted", 408, {
+			outcomeUnknown: true,
+		});
+		const request = spyOn(OpenDesignClient.prototype, "request").mockRejectedValue(timeout);
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const result = await tool.execute("create", { action: "createProject", body: { name: "Landing" } });
+			expect(result.isError).toBe(true);
+			const details = result.details;
+			expect(details?.kind).toBe("error");
+			if (details?.kind !== "error") throw new Error("expected error details");
+			expect(details.code).toBe("TIMEOUT");
+			expect(details.outcomeUnknown).toBe(true);
+			expect(resultText(result)).toContain(OUTCOME_UNKNOWN_HINT);
+		} finally {
+			request.mockRestore();
+			await daemon.close();
+		}
 	});
 });
 

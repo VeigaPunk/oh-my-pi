@@ -155,6 +155,14 @@ export type OpenDesignCallArgs<K extends OpenDesignAction, Options> = {
 export const MEDIA_CONFIRMATION_REQUIRED =
 	"Media generation uses a provider and may incur charges; confirm: true is required";
 
+/**
+ * Appended to a timed-out non-idempotent write's result wherever a human or a model reads it. The
+ * daemon may have committed the write before the deadline, so the caller must inspect the daemon's
+ * state instead of retrying, and the surfaces must not present the timeout as a clean refusal.
+ */
+export const OUTCOME_UNKNOWN_HINT =
+	"Outcome unknown: the write may have committed; check the daemon's state before retrying.";
+
 export function hasMediaConfirmation(body: unknown): boolean {
 	return (
 		typeof body === "object" &&
@@ -287,6 +295,12 @@ export interface OpenDesignErrorDetails extends OpenDesignToolDetailsBase {
 	kind: "error";
 	code: OpenDesignErrorCode;
 	message: string;
+	/**
+	 * Set only for a timed-out non-idempotent write: the daemon may have committed it before the
+	 * deadline, so the result is unknown and the write must not be replayed blindly. Mirrors
+	 * `OpenDesignError.outcomeUnknown` from the client and `CONTRACT.md` §Bounds.
+	 */
+	outcomeUnknown?: boolean;
 }
 
 /** Payload attached to every `open_design` tool result, discriminated by `kind`. */

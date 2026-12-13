@@ -228,6 +228,11 @@ Typed errors use these codes:
 The tool reports failures as `details.kind === "error"` with `code` and a bounded `message`; the CLI prints
 `open-design: <CODE> (HTTP <status>): <message>` to stderr and exits non-zero.
 
+A `TIMEOUT` on a non-idempotent write also carries `details.outcomeUnknown === true`, because the daemon may
+have committed it before the deadline. Every surface says so — the model-facing summary, the CLI line, the
+terminal presenter, and the collab card — instead of presenting the timeout as a clean refusal. Verify the
+daemon's state before retrying; the tool never replays the write.
+
 Ordinary non-streaming calls default to 30 seconds. The slow, non-idempotent `deploy`, `duplicateProject`,
 `importDesignSystem`, and `importFolder` writes default to 600 seconds. Writes are never replayed
 automatically (reads retry once on a transient transport failure); a non-idempotent write that loses its
@@ -272,9 +277,10 @@ Behavior worth knowing:
 - `previewUrl` (when present) is relative to the proxy prefix. `thumbnailDataUrl` is optional and offline.
 - `filePreview` streams raw daemon bytes for HTML, PDF, Markdown, text, code, images, audio, video, and other
   renderable/downloadable files. Only DOCX, PPTX, and XLSX use the daemon's structured document preview.
-- `waitRun` polls a run every 250 ms until `succeeded`, `failed`, or `canceled`, returning the terminal run
-  summary. It does not deliver run progress snapshots or recent event lines; use the stats Runs view or
-  the CLI `run-events` stream for those. A timeout returns `TIMEOUT`; the run is not canceled by the wait.
+- `waitRun` polls a run starting at 250 ms and doubling the delay up to 2 s until `succeeded`, `failed`, or
+  `canceled`, returning the terminal run summary. It does not deliver run progress snapshots or recent event
+  lines; use the stats Runs view or the CLI `run-events` stream for those. A timeout returns `TIMEOUT`; the run
+  is not canceled by the wait.
   Call it again with a larger `timeoutMs`, or cancel explicitly. The tool does not expose the raw
   `runEvents` stream.
 - `exportProject` streams to `output` relative to the session's cwd. A failed or aborted export removes the

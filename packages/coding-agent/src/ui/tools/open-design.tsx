@@ -10,7 +10,7 @@
  *
  * Terminal look: `open-design` (`src/ui/styles/tools/open-design.ts`).
  */
-import type { OpenDesignAction, OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
+import { OUTCOME_UNKNOWN_HINT, type OpenDesignAction, type OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
 import type { JSXNode } from "@oh-my-pi/pi-tui";
 import { replaceTabs, truncate } from "@oh-my-pi/pi-tui/text/width";
 import { formatBytes, formatCount, sanitizeText } from "@oh-my-pi/pi-utils";
@@ -399,11 +399,12 @@ function present(details: OpenDesignToolDetails, partial: boolean): Presentation
 		}
 		case "error": {
 			const code = oneLine(details.code, TRUNCATE_LENGTHS.SHORT);
+			const message = oneLine(details.message, TRUNCATE_LENGTHS.LONG) ?? "Open Design request failed";
 			return {
 				facts: code ? [code] : [],
 				rows: [],
 				tone: "error",
-				error: oneLine(details.message, TRUNCATE_LENGTHS.LONG) ?? "Open Design request failed",
+				error: details.outcomeUnknown === true ? `${message} ${OUTCOME_UNKNOWN_HINT}` : message,
 			};
 		}
 		default:
