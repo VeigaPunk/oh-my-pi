@@ -642,3 +642,36 @@ keep using `filePreview` / `exportProject`.
 For the route table and DTO ownership, see
 [`packages/open-design/CONTRACT.md`](../packages/open-design/CONTRACT.md) and
 [`packages/open-design/README.md`](../packages/open-design/README.md).
+
+## Verifying the integration end to end
+
+The live suites drive the real stack: a running Open Design daemon, and the real `omp` from this checkout in
+`--mode rpc` with an isolated agent directory. Only the model is scripted, so `open_design` resolves its own
+settings, talks HTTP to the daemon, and returns the `details` payload the transcript, the collab cards and
+the HTML export render. One command runs them all:
+
+```sh
+OD_DAEMON_URL=http://127.0.0.1:7456 bun run e2e:open-design
+```
+
+Start the daemon somewhere isolated first — its own data dir, telemetry off, placeholder providers allowed,
+and a deterministic `aider` stand-in on `PATH` so the run lifecycle never reaches a real agent or a paid
+provider:
+
+```sh
+cd <open-design checkout>
+OD_DATA_DIR=<scratch>/daemon OD_PORT=17510 OD_BIND_HOST=127.0.0.1 \
+  OPEN_DESIGN_VELA_TELEMETRY=0 OD_NEXT_TASK_OBSERVABILITY_MODE=off OD_MEDIA_ALLOW_STUBS=1 \
+  node apps/daemon/dist/cli.js --port 17510 --host 127.0.0.1 --no-open
+```
+
+The suites skip when `OD_DAEMON_URL` is absent or unreachable, so the default test run stays green. A daemon
+without an available `aider` agent skips the run cases; one without `OD_MEDIA_ALLOW_STUBS=1` skips the media
+cases, because placeholder bytes are the only way to exercise generation without charges.
+
+| Suite | Covers |
+| --- | --- |
+| `packages/coding-agent/test/open-design-e2e-tool.test.ts` | every `open_design` action against the daemon, approval tiers, the `confirm: true` gate, the dotenv trust boundary, `UNREACHABLE`, and the TUI presenter rendering of each result |
+| `packages/coding-agent/test/open-design-e2e-cli.test.ts` | `omp open-design` subcommands, exclusive export destinations, and behaviour with the setting off and with the daemon down |
+| `packages/coding-agent/test/open-design-e2e-relay.test.ts` | the browser relay's pairing, bearer scoping, writes and preview scopes against the live daemon |
+| `packages/open-design/scripts/smoke.ts` | a single-project proxy smoke: status, catalogs, clip, files, preview, exports (`OD_DAEMON_URL` required) |
