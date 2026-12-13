@@ -605,7 +605,8 @@ export function formatResult(action: OpenDesignAction, result: unknown): string 
 		return formatRun(result);
 	}
 
-	if (text(result.url) !== undefined && text(result.file) !== undefined && text(result.csp) !== undefined) {
+	// `previewUrl` answers exactly `{ url, file }`; the daemon's CSP/scope metadata does not cross the proxy.
+	if (text(result.url) !== undefined && text(result.file) !== undefined) {
 		return [`url: ${text(result.url)}`, `file: ${text(result.file)}`].join("\n");
 	}
 

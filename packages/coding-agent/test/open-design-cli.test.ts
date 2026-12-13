@@ -7,6 +7,16 @@ import { formatResult, writeRawResponse } from "@oh-my-pi/pi-coding-agent/comman
 import { CLI_ENTRY, closedLoopbackUrl, isolatedCliHome, runCli } from "./open-design-e2e/harness";
 
 describe("open-design CLI result formatting", () => {
+	test("a preview URL prints its url and file without the daemon's scope metadata", () => {
+		// `previewUrl` answers exactly `{ url, file }`; the CSP/sandbox/expiry fields describe the
+		// daemon's own scoped route and never reach the proxy, so requiring them silenced this row.
+		const output = formatResult("previewUrl", {
+			url: "/api/open-design/files/index.html/preview",
+			file: "index.html",
+		});
+		expect(output).toBe("url: /api/open-design/files/index.html/preview\nfile: index.html");
+	});
+
 	test("deploy prints the deployment, not the run that produced it", () => {
 		const deployment = {
 			id: "dep_1",
@@ -267,7 +277,7 @@ describe("open-design CLI interrupted export", () => {
 			idleTimeout: 120,
 			fetch: request => {
 				if (new URL(request.url).pathname.endsWith("/export/manifest")) {
-					return Response.json({ entryFile: "index.html" });
+					return Response.json({ entryFile: "index.html", files: [] });
 				}
 				if (!endless) {
 					return new Response("done", { headers: { "content-type": "application/pdf" } });

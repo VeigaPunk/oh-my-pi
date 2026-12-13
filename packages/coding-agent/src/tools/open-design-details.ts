@@ -1554,7 +1554,17 @@ function requestOptions(id: string | undefined, signal: AbortSignal | undefined)
 
 /** One optional daemon read; failures mean the details omit this information. */
 async function optionalRequest<
-	K extends Exclude<OpenDesignAction, "generateMedia" | "waitMediaTask" | "mediaTasks" | "promptTemplate">,
+	K extends Exclude<
+		OpenDesignAction,
+		// `promptTemplate` and the live-artifact routes require call arguments this helper never builds.
+		| "generateMedia"
+		| "waitMediaTask"
+		| "mediaTasks"
+		| "promptTemplate"
+		| "liveArtifacts"
+		| "liveArtifactPreview"
+		| "refreshLiveArtifact"
+	>,
 >(
 	client: OpenDesignClient,
 	action: K,
