@@ -37,6 +37,7 @@
 ### Fixed
 
 - Fixed transient errors marked with `x-should-retry: false` so they skip retries on the same model and proceed directly to the fallback chain, or end the turn if no fallback is available ([#22735](https://github.com/can1357/oh-my-pi/issues/22735)).
+- Checking stored credentials (`omp auth-gateway check`, `omp usage check`) no longer disables an OAuth login whose refresh the provider rejects, and no longer prints a key or token a provider echoes back in its error ([#22820](https://github.com/can1357/oh-my-pi/pull/22820) by [@VeigaPunk](https://github.com/VeigaPunk))
 
 ## [19.6.0] - 2026-12-12
 
