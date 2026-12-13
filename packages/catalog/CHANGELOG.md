@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Mistral requests made with a `/login mistral` (Vibe sign-in) key now count against the plan's Vibe Code quota instead of pay-as-you-go API credits
+- Mistral now preserves native parallel tool-call IDs and post-tool user turns on modern and Vibe-hosted models without legacy 9-character truncation or synthetic assistant bridges, and aligns thinking levels and `reasoning_effort: "none"` disable behavior across `mistral-large-latest`, Medium 3.5, Small, Magistral, DeepSeek V4.1 Flash, and unversioned GLM 5 aliases ([#22150](https://github.com/can1357/oh-my-pi/pull/22150) by [@eggpeat](https://github.com/eggpeat)).
+
 ## [19.6.0] - 2026-12-12
 
 ### Added

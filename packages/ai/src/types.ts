@@ -604,6 +604,8 @@ export interface StreamOptions {
 	credentialId?: number;
 	/** @internal Non-secret identity of the bearer serving this attempt; never persisted in history. */
 	oauthIdentity?: OAuthRequestIdentity;
+	/** @internal The bearer serving this attempt is a plan-billed `/login` API key; see {@link ResolvedApiKey.loginSubscription}. */
+	loginSubscription?: boolean;
 	cacheRetention?: CacheRetention;
 	/**
 	 * Anthropic preserved-thinking behavior when a signed block no longer matches
@@ -1528,6 +1530,13 @@ export interface AntigravityCliCheckpoint {
 	executions: number;
 }
 
+/** A Vibe ACP session whose reconstruction must match `digest`; no agy checkpoint. */
+export interface AcpProviderPayload {
+	type: "vibeAcp";
+	conversationId: string;
+	digest: string;
+}
+
 /**
  * Where an Antigravity CLI (`agy`) step ran. Written and read by the
  * `antigravity-acp` transport: when the transcript diverges from agy's own
@@ -1550,7 +1559,8 @@ export type ProviderPayload =
 	| AnthropicCompactionPayload
 	| CursorHistoryPayload
 	| GeminiNativeContentPayload
-	| AntigravityCliPayload;
+	| AntigravityCliPayload
+	| AcpProviderPayload;
 
 /** Provider-reported rewrite applied to request content before inference. */
 export interface ProviderInputTransformation {

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- `keys.setConfig` accepts an ordered list of key references; requests use the first unblocked entry, and `limits.rotate`/`limits.markReached` block a rejected entry so requests fall over to the next one ([#18247](https://github.com/can1357/oh-my-pi/pull/18247) by [@VeigaPunk](https://github.com/VeigaPunk))
+- Mistral requests to official `api.mistral.ai` hosts now send Mistral Vibe CLI attribution (`User-Agent` and `metadata`) and `x-affinity` KV-cache headers (leaving custom proxies on `x-session-id` and supporting `PI_MISTRAL_API_BILLING=1` opt-out), and `omp usage` now reports monthly Vibe & Studio and API allowances from `/v1/billing/budget` ([#22150](https://github.com/can1357/oh-my-pi/pull/22150) by [@eggpeat](https://github.com/eggpeat)).
+- Added `relocateDemotedReasoning` to `StreamOptions`: after a switch to Claude, structured notes from other models' reasoning move into their turns' tool results instead of being left out
+
+### Fixed
+
+- Fixed `/login mistral` (Mistral Vibe sign-in) requests being billed to pay-as-you-go API credits, failing with 402 `billing_api_budget_exhausted` once those ran out, instead of the plan's Vibe Code quota
+
 ## [19.6.0] - 2026-12-12
 
 ### Added

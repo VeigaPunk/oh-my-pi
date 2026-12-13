@@ -56,6 +56,11 @@ export interface ResolvedApiKey {
 	/** Durable row id of the credential that supplied this bearer, when known. */
 	credentialId?: number;
 	/**
+	 * Non-secret id of the config-list entry that supplied this bearer: a hash of the entry
+	 * text, never the text itself, which may be a literal key. Not set with `credentialId`.
+	 */
+	configEntryId?: string;
+	/**
 	 * The OAuth access token behind this bearer, when the bearer came from a
 	 * stored OAuth credential. A provider whose API key wraps the token in a
 	 * structured document makes the two differ, so a 401 recovery names this
@@ -70,6 +75,8 @@ export interface ResolvedApiKey {
 	afterSiblingWait?: boolean;
 	/** Non-secret request scope belonging to this bearer, replaced on account rotation. */
 	oauthIdentity?: OAuthRequestIdentity;
+	/** The bearer is a `/login` API key on a provider whose login keys bill its subscription plan. */
+	loginSubscription?: boolean;
 	/**
 	 * The request's {@link ApiKeyResolveContext.serviceTier} is known not to be
 	 * offered by this credential (not entitled, or refused it recently), and no
