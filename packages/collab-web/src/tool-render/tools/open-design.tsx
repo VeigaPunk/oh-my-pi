@@ -305,31 +305,10 @@ function ProjectBody({ details }: { details: Details }): ReactNode {
 	);
 }
 
-function runProgress(details: Details): number | null {
-	const value = num(details.progress);
-	if (value === null || value < 0) return null;
-	return Math.max(0, Math.min(100, value <= 1 ? value * 100 : value));
-}
-
-interface EventView {
-	label: string;
-	message: string | null;
-}
-
-function runEvents(details: Details): EventView[] {
-	if (!Array.isArray(details.events)) return [];
-	return details.events
-		.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
-		.slice(-6)
-		.map(item => ({ label: "event", message: truncate(normalizeWs(stripAnsi(item)), 300) }));
-}
-
 function RunBody({ details }: { details: Details }): ReactNode {
 	const run = isRecord(details.run) ? details.run : {};
 	const id = str(run.id) ?? "Run";
 	const status = statusText(run.status);
-	const progress = runProgress(details);
-	const events = runEvents(details);
 	const artifactCount = num(run.artifactCount);
 	const projectId = str(run.projectId);
 	const error = firstText(run, ["error", "errorCode"]);
@@ -344,37 +323,6 @@ function RunBody({ details }: { details: Details }): ReactNode {
 				{projectId && <Kv k="project">{projectId}</Kv>}
 				{artifactCount !== null && <Kv k="artifacts">{artifactCount}</Kv>}
 			</KvGrid>
-			{progress !== null && (
-				<div className="tv-od-progress-wrap">
-					<div className="tv-od-progress-label">
-						<span>Progress</span>
-						<span>{Math.round(progress)}%</span>
-					</div>
-					<div
-						className="tv-od-progress"
-						role="progressbar"
-						aria-label="Open Design run progress"
-						aria-valuemin={0}
-						aria-valuemax={100}
-						aria-valuenow={Math.round(progress)}
-					>
-						<span style={{ width: `${progress}%` }} />
-					</div>
-				</div>
-			)}
-			{events.length > 0 && (
-				<div className="tv-od-section">
-					<div className="tv-od-section-title">Recent events</div>
-					<div className="tv-list">
-						{events.map((event, index) => (
-							<div className="tv-row" key={`${event.label}-${index}`}>
-								<span className="tv-row-key">{event.label}</span>
-								<span className="tv-row-val">{event.message ?? "—"}</span>
-							</div>
-						))}
-					</div>
-				</div>
-			)}
 			{error && <Note tone="err">{truncate(normalizeWs(stripAnsi(error)), 300)}</Note>}
 		</>
 	);

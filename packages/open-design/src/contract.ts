@@ -176,7 +176,16 @@ export type OpenDesignCallArgs<K extends OpenDesignAction, Options> = {
 				? [options: Options & { id: string }]
 				: A extends "promptTemplate"
 					? [options: Options & { id: string; surface: PromptTemplateSurface }]
-					: [options?: Options];
+					: A extends "liveArtifacts"
+						? [options: Options & { query: Record<string, string> & { projectId: string } }]
+						: A extends "liveArtifactPreview" | "refreshLiveArtifact"
+							? [
+									options: Options & {
+										id: string;
+										query: Record<string, string> & { projectId: string };
+									},
+								]
+							: [options?: Options];
 }[K];
 
 export const MEDIA_CONFIRMATION_REQUIRED =

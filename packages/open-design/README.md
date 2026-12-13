@@ -112,7 +112,9 @@ keys. Only those routes plus the two preview-capability routes below are served:
 passthrough.
 
 Preview responses (`…/preview`) and export downloads stream through unchanged with their original content
-type, carrying `Content-Security-Policy: sandbox allow-scripts` and `X-Content-Type-Options: nosniff`.
+type, carrying
+`Content-Security-Policy: sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'`
+and `X-Content-Type-Options: nosniff`.
 
 `filePreview` asks the daemon's structured document route only for DOCX, PPTX, and XLSX. HTML, PDF,
 Markdown, text, code, images, audio, video, and other media stream from `/raw/` so the consumer receives the

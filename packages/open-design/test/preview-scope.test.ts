@@ -134,7 +134,9 @@ describe("preview scopes", () => {
 		expect(response.status).toBe(200);
 		expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([...bytes]);
 		expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
-		expect(response.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+		expect(response.headers.get("content-security-policy")).toBe(
+			"sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+		);
 		expect(response.headers.get("x-content-type-options")).toBe("nosniff");
 		expect(response.headers.get("cache-control")).toBe("no-store");
 		expect(response.headers.get("referrer-policy")).toBe("no-referrer");
@@ -160,14 +162,18 @@ describe("preview scopes", () => {
 		const { scope } = await mint(router);
 
 		const html = await mustRespond(router(proxyRequest(previewPath(scope, "index.html"))));
-		expect(html.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+		expect(html.headers.get("content-security-policy")).toBe(
+			"sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+		);
 
 		const css = await mustRespond(router(proxyRequest(previewPath(scope, "styles.css"))));
 		expect(css.status).toBe(200);
 		expect(await css.text()).toBe("body{color:red}");
 		expect(css.headers.get("content-type")).toBe("text/css; charset=utf-8");
 		// Unconditional: a scope URL may be opened top-level, so every file it serves carries the sandbox CSP.
-		expect(css.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+		expect(css.headers.get("content-security-policy")).toBe(
+			"sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+		);
 		expect(daemon.requests.map(call => call.path)).toEqual([
 			"/api/projects/p1/raw/index.html",
 			"/api/projects/p1/raw/styles.css",

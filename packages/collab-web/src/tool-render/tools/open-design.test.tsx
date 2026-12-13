@@ -117,18 +117,13 @@ describe("open_design fixture gallery", () => {
 		);
 	});
 
-	it("renders run progress, status and recent events", () => {
+	it("renders the run card without progress or recent events", () => {
 		const html = card("run");
 		expect(html).toContain("<strong>run_01KCEXAMPLECOLLAB</strong>");
 		expect(html).toContain('<span class="tv-badge tv-badge--accent">running</span>');
-		expect(html).toContain("<span>Progress</span><span>68%</span>");
-		expect(html).toContain('aria-valuenow="68"');
-		expect(html).toContain('<span style="width:68%"></span>');
 		expect(html).toContain('<span class="tv-kv-key">artifacts</span><span class="tv-kv-val">2</span>');
-		expect(html).toContain("Recent events");
-		expect(html).toContain("run_started · Airbnb design system loaded");
-		expect(html).toContain("artifact_write · index.html");
-		expect(html).toContain("preview_refresh · waiting for final layout");
+		expect(html).not.toContain("Progress");
+		expect(html).not.toContain("Recent events");
 	});
 
 	it("renders the artifact inline preview toggle and thumbnail without an iframe until expanded", () => {

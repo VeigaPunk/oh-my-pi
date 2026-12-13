@@ -263,14 +263,16 @@ export interface ConversationsResponse {
 	conversations: Conversation[];
 }
 
+/**
+ * Proxy file URL for one preview entry, plus the entry's project-relative path.
+ *
+ * The daemon's `csp`, `iframeSandbox`, `opaqueOrigin` and `expiresAt` describe its own scoped
+ * preview route; the proxy rewrites the URL to its host-authorized `/files/:name/preview` route,
+ * which has neither that scope nor that lifetime, so those fields are not carried across.
+ */
 export interface ProjectPreviewUrl {
 	url: string;
 	file: string;
-	csp: string;
-	iframeSandbox: string;
-	opaqueOrigin: true;
-	/** Unix epoch milliseconds when the bearer scope stops authorizing assets. */
-	expiresAt: number;
 }
 
 export interface DocumentPreviewSection {

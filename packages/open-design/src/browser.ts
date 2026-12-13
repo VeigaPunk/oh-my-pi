@@ -30,6 +30,10 @@ export interface OpenDesignBrowserClientOptions {
 	baseUrl?: string;
 	/** Transport; defaults to `globalThis.fetch`. */
 	fetch?: OpenDesignBrowserFetch;
+	/** Bound on the decoded text of a successful JSON body (64 MiB by default); longer bodies truncate. */
+	bodyTextLimit?: number;
+	/** Bound on the decoded text of an error body (64 KiB by default); longer bodies truncate. */
+	errorBodyLimit?: number;
 }
 
 export interface OpenDesignRequestOptions {
@@ -126,6 +130,12 @@ const RAW_RESPONSE_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
 /** A daemon SSE line or event may not grow without bound in browser memory. */
 const SSE_BUFFER_LIMIT = 1024 * 1024;
 
+/** A successful JSON body decodes at most this many characters into browser memory. */
+const DEFAULT_BODY_TEXT_LIMIT = 64 * 1024 * 1024;
+
+/** Error bodies decode at most this many characters; only their first 300 reach the message. */
+const DEFAULT_ERROR_BODY_LIMIT = 64 * 1024;
+
 /** Whether an action resolves to a raw `Response` on both sides of the proxy. */
 export function isRawResponse(action: OpenDesignAction): boolean {
 	return RAW_RESPONSE_ACTIONS[action] === true;
@@ -137,6 +147,8 @@ const PATH_PARAMETER = /:([A-Za-z][A-Za-z0-9_]*)/g;
 export function createOpenDesignBrowserClient(options: OpenDesignBrowserClientOptions = {}): OpenDesignBrowserClient {
 	const baseUrl = normalizeBaseUrl(options.baseUrl ?? OPEN_DESIGN_PREFIX);
 	const fetchImpl = options.fetch ?? globalThis.fetch;
+	const bodyTextLimit = options.bodyTextLimit ?? DEFAULT_BODY_TEXT_LIMIT;
+	const errorBodyLimit = options.errorBodyLimit ?? DEFAULT_ERROR_BODY_LIMIT;
 
 	const url = (action: OpenDesignAction, requestOptions: OpenDesignRequestOptions = {}): string =>
 		buildUrl(baseUrl, action, requestOptions);
@@ -172,12 +184,12 @@ export function createOpenDesignBrowserClient(options: OpenDesignBrowserClientOp
 			});
 		}
 
-		if (!response.ok) throw await createHttpError(response, action);
+		if (!response.ok) throw await createHttpError(response, action, errorBodyLimit);
 		if (isRawResponse(action)) return response as OpenDesignResponses[K];
 
 		let payload: unknown;
 		try {
-			payload = await response.json();
+			payload = JSON.parse(await readTextAtMost(response, bodyTextLimit));
 		} catch (error) {
 			if (isAbortError(error) || requestOptions.signal?.aborted) {
 				throw new OpenDesignBrowserError(`Open Design ${action} response was aborted`, {
@@ -249,10 +261,10 @@ export function createOpenDesignBrowserClient(options: OpenDesignBrowserClientOp
 				cause: error,
 			});
 		}
-		if (!response.ok) throw await createHttpError(response);
+		if (!response.ok) throw await createHttpError(response, undefined, errorBodyLimit);
 		let payload: unknown;
 		try {
-			payload = await response.json();
+			payload = JSON.parse(await readTextAtMost(response, bodyTextLimit));
 		} catch (error) {
 			throw new OpenDesignBrowserError("Open Design returned an invalid preview scope", {
 				code: "INVALID_RESPONSE",
@@ -468,10 +480,41 @@ function serializeBody(body: unknown): SerializedBody {
 	}
 }
 
-async function createHttpError(response: Response, action?: OpenDesignAction): Promise<OpenDesignBrowserError> {
+/**
+ * Decode a response body, stopping at `limit` characters. Reaching the cap truncates the text and
+ * cancels the reader instead of throwing, so an oversized body fails later as invalid JSON.
+ */
+async function readTextAtMost(response: Response, limit: number): Promise<string> {
+	if (!response.body) return "";
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
 	let text = "";
 	try {
-		text = await response.text();
+		while (text.length < limit) {
+			const { done, value } = await reader.read();
+			if (done) return text + decoder.decode();
+			text += decoder.decode(value, { stream: true });
+		}
+		text = text.slice(0, limit);
+		try {
+			await reader.cancel();
+		} catch {
+			// The stream may already be closed or errored.
+		}
+		return text;
+	} finally {
+		reader.releaseLock();
+	}
+}
+
+async function createHttpError(
+	response: Response,
+	action?: OpenDesignAction,
+	errorBodyLimit = DEFAULT_ERROR_BODY_LIMIT,
+): Promise<OpenDesignBrowserError> {
+	let text = "";
+	try {
+		text = await readTextAtMost(response, errorBodyLimit);
 	} catch {
 		// The body may be gone; the status still identifies the failure.
 	}

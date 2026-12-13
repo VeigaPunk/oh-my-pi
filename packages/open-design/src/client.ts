@@ -27,10 +27,12 @@
 
 import { isRawResponse } from "./browser";
 import { handleClip } from "./clip";
+import { BODY_TEXT_LIMIT, DAEMON_ERROR_BODY_LIMIT, readResponseText } from "./body";
 import {
 	isPromptTemplateSurface,
 	OPEN_DESIGN_PREFIX,
 	OPEN_DESIGN_ROUTES,
+	requiresProjectId,
 	type OpenDesignAction,
 	type OpenDesignCallArgs,
 	type OpenDesignErrorCode,
@@ -55,12 +57,6 @@ const SLOW_WRITE_TIMEOUT_MS = 600_000;
 /** The daemon long-polls media waits for up to 25 s; a shorter client budget would always lose. */
 const WAIT_MEDIA_BUDGET_MS = 26_000;
 
-/** Decoded response bodies are capped; streaming callers use `execute`/`send` instead. */
-const BODY_TEXT_LIMIT = 64 * 1024 * 1024;
-
-/** Daemon error bodies are bounded before parsing or sanitizing. */
-const DAEMON_ERROR_BODY_LIMIT = 64 * 1024;
-
 /** Upload ceiling the router also enforces; the daemon rejects larger ZIPs. */
 const CLAUDE_ZIP_LIMIT = 100 * 1024 * 1024;
 
@@ -73,6 +69,14 @@ const SLOW_WRITE_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
 	duplicateProject: true,
 	importDesignSystem: true,
 	importFolder: true,
+};
+
+/**
+ * Raw actions answer with a stream and otherwise carry no budget. Plugin install is the exception:
+ * a stalled daemon or half-open connection must not hold the CLI or agent tool forever.
+ */
+const RAW_ACTION_BUDGETS: Partial<Record<OpenDesignAction, number>> = {
+	installPlugin: 15 * 60_000,
 };
 
 /** Characters that never belong in a URL path or a header value. */
@@ -178,6 +182,16 @@ function filteredQuery(
 	action: OpenDesignAction,
 	query: Record<string, string> | undefined,
 ): Record<string, string> | undefined {
+	if (requiresProjectId(action)) {
+		const projectId = query?.projectId;
+		if (typeof projectId !== "string" || projectId.length === 0) {
+			throw new OpenDesignError(
+				"BAD_REQUEST",
+				`Open Design action ${action} requires a projectId query parameter`,
+				400,
+			);
+		}
+	}
 	if (query === undefined) return undefined;
 	const allowed = QUERY_KEYS[action];
 	const keys = Object.keys(query);
@@ -225,6 +239,8 @@ export interface OpenDesignClientOptions {
 	token?: string;
 	/** Budget for one non-streaming call; `0` disables it. Slow writes and media waits keep safe minimums. */
 	timeoutMs?: number;
+	/** Cap for a decoded response body; defaults to {@link BODY_TEXT_LIMIT} (64 MiB). */
+	bodyTextLimit?: number;
 	/** Transport, injected for tests. */
 	fetch?: (input: string, init?: RequestInit) => Promise<Response>;
 }
@@ -235,6 +251,7 @@ export class OpenDesignClient {
 	readonly #configuredUrl: string;
 	readonly #token: string | undefined;
 	readonly #timeoutMs: number;
+	readonly #bodyTextLimit: number;
 	readonly #fetch: (input: string, init?: RequestInit) => Promise<Response>;
 	readonly #configError: OpenDesignError | undefined;
 
@@ -262,6 +279,11 @@ export class OpenDesignClient {
 				: typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
 					? timeoutMs
 					: DEFAULT_TIMEOUT_MS;
+		const bodyTextLimit = options.bodyTextLimit;
+		this.#bodyTextLimit =
+			typeof bodyTextLimit === "number" && Number.isFinite(bodyTextLimit) && bodyTextLimit > 0
+				? bodyTextLimit
+				: BODY_TEXT_LIMIT;
 		this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
 	}
 
@@ -334,7 +356,9 @@ export class OpenDesignClient {
 		}
 		const response = await this.execute(action, options);
 		if (isRawResponse(action)) return response as OpenDesignResponses[K];
-		const text = await readBodyText(response, options.signal, undefined, {
+		const text = await readResponseText(response, {
+			signal: options.signal,
+			limit: this.#bodyTextLimit,
 			outcomeUnknown: isWriteAction(action),
 		});
 		if (text.trim() === "") {
@@ -467,15 +491,22 @@ export class OpenDesignClient {
 	 * Rewrite the daemon's scoped preview URL to the proxy's file route. The daemon
 	 * mints `/api/projects/:id/preview/:scope/...` with a bearer scope; handing that
 	 * to a browser would leak the scope past the proxy, so only the file name
-	 * survives and the proxy re-serves the bytes.
+	 * survives and the proxy re-serves the bytes. The daemon's scope metadata
+	 * (`csp`, `iframeSandbox`, `opaqueOrigin`, `expiresAt`) describes that discarded
+	 * route, not this one, so it is dropped rather than passed on.
 	 */
 	async #previewUrl(options: OpenDesignRequest): Promise<ProjectPreviewUrl> {
 		const id = requireId(options.id);
 		const response = await this.#call("previewUrl", options);
 		let payload: unknown;
 		try {
-			payload = await response.json();
+			const text = await readResponseText(response, {
+				signal: options.signal,
+				limit: this.#bodyTextLimit,
+			});
+			payload = JSON.parse(text) as unknown;
 		} catch (error) {
+			if (error instanceof OpenDesignError) throw error;
 			if (isAbortError(error) || options.signal?.aborted) {
 				throw new OpenDesignError("TIMEOUT", "Open Design preview-url response was aborted", 408);
 			}
@@ -490,7 +521,7 @@ export class OpenDesignClient {
 			throw new OpenDesignError("INVALID_RESPONSE", "Open Design preview-url returned no file", 502);
 		}
 		const url = `${OPEN_DESIGN_PREFIX}/projects/${encodeURIComponent(id)}/files/${encodeURIComponent(file)}/preview`;
-		return { ...fields, file, url } as ProjectPreviewUrl;
+		return { url, file };
 	}
 
 	/**
@@ -609,7 +640,9 @@ export class OpenDesignClient {
 	}
 
 	async #sendWithBody(path: string, action: OpenDesignAction, options: OpenDesignRequest): Promise<Response> {
-		const timeoutMs = isRawResponse(action) ? 0 : actionBudget(action, this.#timeoutMs);
+		const timeoutMs = isRawResponse(action)
+			? (RAW_ACTION_BUDGETS[action] ?? 0)
+			: actionBudget(action, this.#timeoutMs);
 		const method = OPEN_DESIGN_ROUTES[action].method;
 		const query = filteredQuery(action, options.query);
 		if (method === "GET") {
@@ -667,8 +700,13 @@ export class OpenDesignClient {
 			this.#timeoutMs,
 		);
 		try {
-			return await response.json();
+			const text = await readResponseText(response, {
+				signal: options.signal,
+				limit: this.#bodyTextLimit,
+			});
+			return JSON.parse(text) as unknown;
 		} catch (error) {
+			if (error instanceof OpenDesignError) throw error;
 			if (isAbortError(error) || options.signal?.aborted) {
 				throw new OpenDesignError("TIMEOUT", "Open Design daemon response was aborted", 408);
 			}
@@ -809,9 +847,12 @@ function fillPath(template: string, action: OpenDesignAction, options: OpenDesig
 	if (template.includes(":name")) {
 		throw new OpenDesignError("BAD_REQUEST", `Open Design action ${action} needs its file route`, 400);
 	}
+	// Skill ids are author-chosen display names ("Alpha Skill", "设计技能"), not the daemon's project
+	// grammar; every other route keeps the strict path-id alphabet.
+	const id = action === "skill" || action === "skillExample" ? requireCatalogId(options.id) : requireId(options.id);
 	let path = template;
 	if (path.includes(":surface")) path = path.replace(":surface", requireSurface(options.surface));
-	path = path.replace(":id", encodeURIComponent(requireId(options.id)));
+	path = path.replace(":id", encodeURIComponent(id));
 	if (path.includes(":")) {
 		throw new OpenDesignError("BAD_REQUEST", `Open Design action ${action} has an unresolved route`, 400);
 	}
@@ -877,45 +918,6 @@ function actionBudget(action: OpenDesignAction, configured: number): number {
 	return configured;
 }
 
-/**
- * Read a body inside the typed-error contract and cancel it as soon as its cap is crossed.
- * A write's body can be cut after the daemon committed, so its failures carry `outcomeUnknown`.
- */
-async function readBodyText(
-	response: Response,
-	signal?: AbortSignal,
-	limit: number = BODY_TEXT_LIMIT,
-	options: { outcomeUnknown?: boolean } = {},
-): Promise<string> {
-	const reader = response.body?.getReader();
-	if (reader === undefined) return "";
-	const decoder = new TextDecoder();
-	let text = "";
-	try {
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (value) {
-				text += decoder.decode(value, { stream: true });
-				if (text.length > limit) {
-					await reader.cancel().catch(() => {});
-					return text.slice(0, limit);
-				}
-			}
-			if (done) return text + decoder.decode();
-		}
-	} catch (error) {
-		await reader.cancel().catch(() => {});
-		if (isAbortError(error) || signal?.aborted) {
-			throw new OpenDesignError("TIMEOUT", "Open Design response body was aborted", 408, {
-				outcomeUnknown: options.outcomeUnknown,
-			});
-		}
-		throw new OpenDesignError("INVALID_RESPONSE", "Open Design response body could not be read", response.status, {
-			outcomeUnknown: options.outcomeUnknown,
-		});
-	}
-}
-
 /** Short backoff between read retries; cut short when the caller aborts. */
 async function retryDelay(signal: AbortSignal | undefined): Promise<void> {
 	if (signal?.aborted) return;
@@ -938,7 +940,7 @@ async function daemonError(response: Response, token: string | undefined): Promi
 	const fallback = `Open Design daemon answered ${response.status}`;
 	let text = "";
 	try {
-		text = await readBodyText(response, undefined, DAEMON_ERROR_BODY_LIMIT);
+		text = await readResponseText(response, { limit: DAEMON_ERROR_BODY_LIMIT, truncate: true });
 	} catch {
 		// The body may already be gone; the status alone still identifies the failure.
 		return new OpenDesignError(code, fallback, response.status);
@@ -1036,12 +1038,27 @@ function requestHeaders(source: ConstructorParameters<typeof Headers>[0] | undef
 }
 
 /**
- * Route id grammar. The daemon's own catalog ids contain `:` — a user design system is `user:<dir>`
- * (`apps/daemon/src/design-systems/server-services.ts`) and a derived skill card is `<parent>:<child>`
- * (`apps/daemon/src/skills.ts`) — so the separator is allowed. Every caller passes the result through
- * `encodeURIComponent`, which escapes it as `%3A` and keeps it inside one path segment. Path separators,
- * backslashes, control characters, whitespace, dot-only ids and anything over 128 characters stay refused.
+ * Skill ids come from author-supplied frontmatter (`apps/daemon/src/skills.ts`): spaces, Unicode and
+ * `:` are legal, while path separators, backslashes, percent escapes, control characters, leading or
+ * trailing whitespace and dot-only ids stay refused. The daemon matches the id exactly, so a
+ * permissive-but-safe alphabet here never widens the route surface.
  */
+const CATALOG_ID_LIMIT = 512;
+
+function requireCatalogId(id: string | undefined): string {
+	if (
+		typeof id !== "string" ||
+		id.length === 0 ||
+		id.length > CATALOG_ID_LIMIT ||
+		id !== id.trim() ||
+		/^\.+$/.test(id) ||
+		/[\\/%\u0000-\u001f\u007f]/.test(id)
+	) {
+		throw new OpenDesignError("BAD_REQUEST", "Open Design catalog id is missing or invalid", 400);
+	}
+	return id;
+}
+
 function requireSurface(surface: unknown): PromptTemplateSurface {
 	if (!isPromptTemplateSurface(surface)) {
 		throw new OpenDesignError("BAD_REQUEST", "Open Design prompt-template surface must be image or video", 400);
@@ -1049,6 +1066,14 @@ function requireSurface(surface: unknown): PromptTemplateSurface {
 	return surface;
 }
 
+/**
+ * Route id grammar for project, media and run paths. The daemon's own catalog ids contain `:` — a
+ * user design system is `user:<dir>` (`apps/daemon/src/design-systems/server-services.ts`) and a
+ * derived skill card is `<parent>:<child>` (`apps/daemon/src/skills.ts`) — so the separator is
+ * allowed for those routes too. Every caller passes the result through `encodeURIComponent`, which
+ * escapes it as `%3A` and keeps it inside one path segment. Path separators, backslashes, control
+ * characters, whitespace, dot-only ids and anything over 128 characters stay refused.
+ */
 function requireId(id: string | undefined): string {
 	if (
 		typeof id !== "string" ||
