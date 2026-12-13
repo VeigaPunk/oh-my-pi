@@ -652,34 +652,6 @@
 	color: var(--tv-faint);
 }
 
-.tv-od-progress-wrap {
-	display: flex;
-	flex-direction: column;
-	gap: 3px;
-}
-
-.tv-od-progress-label {
-	display: flex;
-	justify-content: space-between;
-	font-size: 10.5px;
-	color: var(--tv-muted);
-}
-
-.tv-od-progress {
-	height: 5px;
-	border-radius: 3px;
-	background: var(--tv-inset);
-	overflow: hidden;
-}
-
-.tv-od-progress > span {
-	display: block;
-	height: 100%;
-	border-radius: inherit;
-	background: var(--tv-accent);
-	transition: width 0.2s ease;
-}
-
 .tv-od-preview {
 	display: flex;
 	flex-direction: column;
@@ -898,8 +870,7 @@
 		animation: tv-pulse 1.4s ease-in-out infinite;
 	}
 
-	.tv-chev,
-	.tv-od-progress > span {
+	.tv-chev {
 		transition: none;
 	}
 

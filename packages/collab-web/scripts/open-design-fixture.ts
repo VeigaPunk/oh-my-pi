@@ -141,13 +141,6 @@ const CALLS: FixtureCall[] = [
 				updatedAt: 1_797_027_830_000,
 				artifactCount: 2,
 			},
-			progress: 0.68,
-			events: [
-				"run_started · Airbnb design system loaded",
-				"artifact_write · index.html",
-				"artifact_write · styles.css",
-				"preview_refresh · waiting for final layout",
-			],
 			summary: "Generation is running with two artifacts written.",
 		},
 	},

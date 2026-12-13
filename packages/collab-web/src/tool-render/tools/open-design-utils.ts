@@ -19,12 +19,16 @@ export const DEFAULT_STRING_LIST_LIMIT = 12;
 
 /**
  * CSP for a sandboxed preview document. Everything is denied by default:
- * only inline styles/scripts and data:/blob: images and media may load, so a
- * preview cannot reach the network, load remote fonts/scripts, or navigate
- * the embedding page through `<base>`.
+ * only inline styles/scripts and data:/blob: images and media may load, so
+ * every subresource request to the network (remote fonts and scripts
+ * included) is blocked and `<base>` cannot retarget the embedding page.
+ * Scripts can still navigate the preview frame itself; the embedding host
+ * page must add `frame-src 'none'` to block that (omp's collab page and
+ * exported template do).
  */
 export const PREVIEW_CSP = [
 	"default-src 'none'",
+	"connect-src 'none'",
 	"img-src data: blob:",
 	"media-src data: blob:",
 	"font-src data:",
