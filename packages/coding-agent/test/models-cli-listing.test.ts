@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from "bun
 import * as path from "node:path";
 import { AuthStorage } from "@oh-my-pi/pi-ai";
 import type { Api, ModelSpec } from "@oh-my-pi/pi-ai/types";
+import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { MODEL_KINDS, type ModelKind, modelKind } from "@oh-my-pi/pi-catalog/types";
 import {
 	type ModelsListingSource,
@@ -70,6 +71,43 @@ describe("omp models kind filtering", () => {
 			{ id: "image-runner", kind: "image" },
 		]);
 		expect(requested).toEqual(["chat", "image", "all"]);
+	});
+});
+
+describe("omp models default thinking level", () => {
+	const ladder = [Effort.Low, Effort.High, Effort.Max];
+	const models = [
+		proxyModel({
+			id: "defaulted",
+			reasoning: true,
+			thinking: { mode: "effort", efforts: ladder, defaultLevel: Effort.High },
+		}),
+		proxyModel({ id: "ladder-only", reasoning: true, thinking: { mode: "effort", efforts: ladder } }),
+		proxyModel({ id: "plain" }),
+	];
+	const source: ModelsListingSource = { getAvailable: () => models, getError: () => undefined };
+
+	it("reports the model's own default beside an unchanged effort ladder, only when declared", async () => {
+		const rows: Record<string, unknown>[] = JSON.parse(await render(source, "chat", true)).models;
+		const byId = new Map(rows.map(row => [row.id, row]));
+		expect(byId.get("defaulted")).toMatchObject({ thinking: ladder, defaultThinkingLevel: "high" });
+		expect(byId.get("ladder-only")).toMatchObject({ thinking: ladder });
+		expect(byId.get("plain")).toMatchObject({ thinking: null });
+		expect(["ladder-only", "plain"].map(id => Object.hasOwn(byId.get(id)!, "defaultThinkingLevel"))).toEqual([
+			false,
+			false,
+		]);
+	});
+
+	it("marks the default in the table's thinking column", async () => {
+		const lines = (await render(source)).split("\n");
+		const cell = (id: string) =>
+			lines
+				.find(line => line.includes(` ${id} `))
+				?.split("│")[4]
+				?.trim();
+		expect(cell("defaulted")).toBe("low,high,max (default high)");
+		expect(cell("ladder-only")).toBe("low,high,max");
 	});
 });
 
