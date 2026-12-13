@@ -218,7 +218,8 @@ export function OpenDesignPanel(props: {
 	const [systemQuery, setSystemQuery] = useState("");
 	const [skillQuery, setSkillQuery] = useState("");
 	const [pluginQuery, setPluginQuery] = useState("");
-	const [pluginTargets, setPluginTargets] = useState<Record<string, string>>({});
+	// One project for every plugin row: a picker per row rendered the whole project list once per plugin.
+	const [pluginProjectId, setPluginProjectId] = useState("");
 	const [pluginBusy, setPluginBusy] = useState<string | null>(null);
 	const [pluginError, setPluginError] = useState<string | null>(null);
 	const [pluginNotice, setPluginNotice] = useState<string | null>(null);
@@ -1027,7 +1028,7 @@ export function OpenDesignPanel(props: {
 
 	const applyPlugin = async (plugin: OpenDesignPlugin): Promise<void> => {
 		const client = gateway;
-		const projectId = pluginTargets[plugin.id] ?? "";
+		const projectId = pluginProjectId;
 		if (
 			client === null ||
 			projectId === "" ||
@@ -1140,6 +1141,8 @@ export function OpenDesignPanel(props: {
 		[plugins, pluginFilter],
 	);
 
+	const pluginTargetValid = projectList.some(project => project.id === pluginProjectId);
+
 	const clipLocked = props.tab === null || gateway === null || clipBusy;
 	const clipTarget = resolveTarget();
 	// A disabled button that does not say why is the panel's most common dead end: a clip needs a tab,
@@ -1190,9 +1193,13 @@ export function OpenDesignPanel(props: {
 					<span className="od-tab-title" title={tabTitle}>
 						{tabTitle}
 					</span>
-					<span className="od-tab-url" title={props.tab?.url}>
-						{props.tab?.url ?? "Open a page in this window to clip it."}
-					</span>
+					{props.tab === null ? (
+						<span className="od-hint">Open a page in this window to clip it.</span>
+					) : (
+						<span className="od-tab-url" title={props.tab.url}>
+							{props.tab.url}
+						</span>
+					)}
 				</div>
 				<div className="od-options">
 					<label className="od-check">
@@ -1871,6 +1878,26 @@ export function OpenDesignPanel(props: {
 							{visiblePlugins.length} of {plugins.length}
 						</span>
 					</div>
+					<div className="od-plugin-form">
+						<label className="pn-form-label" htmlFor={`${base}-plugin-project`}>
+							Apply to
+						</label>
+						<select
+							id={`${base}-plugin-project`}
+							className="pn-field"
+							value={pluginTargetValid ? pluginProjectId : ""}
+							disabled={projectList.length === 0 || pluginBusy !== null}
+							onChange={event => setPluginProjectId(event.target.value)}
+						>
+							<option value="">{projectList.length === 0 ? "No projects yet" : "Choose a project"}</option>
+							{projectList.map(project => (
+								<option key={project.id} value={project.id}>
+									{project.name}
+								</option>
+							))}
+						</select>
+					</div>
+					<p className="od-plugin-note">A plugin is applied to this project’s next run.</p>
 					<div className="od-search">
 						<Search size={13} aria-hidden="true" />
 						<input
@@ -1894,56 +1921,28 @@ export function OpenDesignPanel(props: {
 						<EmptyState title="No matches" hint="Try a different search." />
 					) : (
 						<ul className="od-cards">
-							{visiblePlugins.map(plugin => {
-								const targetProjectId = pluginTargets[plugin.id] ?? "";
-								const hasTarget = projectList.some(project => project.id === targetProjectId);
-								return (
-									<li key={plugin.id} className="od-item">
-										<div className="od-item-head">
-											<span className="od-item-title">
-												{plugin.name}
-												{plugin.version !== undefined && (
-													<span className="od-item-version"> v{plugin.version}</span>
-												)}
-											</span>
-										</div>
-										{plugin.description !== undefined && <p className="od-copy">{plugin.description}</p>}
-										<p className="od-plugin-note">Applied to the selected project’s next run.</p>
-										<div className="od-plugin-form">
-											<select
-												className="pn-field"
-												aria-label={`Project for ${plugin.name}`}
-												value={hasTarget ? targetProjectId : ""}
-												disabled={projectList.length === 0 || pluginBusy !== null}
-												onChange={event =>
-													setPluginTargets(current => ({
-														...current,
-														[plugin.id]: event.target.value,
-													}))
-												}
-											>
-												<option value="">
-													{projectList.length === 0 ? "No projects yet" : "Choose a project"}
-												</option>
-												{projectList.map(project => (
-													<option key={project.id} value={project.id}>
-														{project.name}
-													</option>
-												))}
-											</select>
-											<button
-												type="button"
-												className="sh-btn pn-btn pn-btn--small"
-												disabled={gateway === null || pluginBusy !== null || !hasTarget}
-												aria-busy={pluginBusy === plugin.id}
-												onClick={() => void applyPlugin(plugin)}
-											>
-												{pluginBusy === plugin.id ? "Applying…" : "Apply on next run"}
-											</button>
-										</div>
-									</li>
-								);
-							})}
+							{visiblePlugins.map(plugin => (
+								<li key={plugin.id} className="od-item">
+									<div className="od-item-head">
+										<span className="od-item-title">
+											{plugin.name}
+											{plugin.version !== undefined && (
+												<span className="od-item-version"> v{plugin.version}</span>
+											)}
+										</span>
+										<button
+											type="button"
+											className="sh-btn pn-btn pn-btn--small"
+											disabled={gateway === null || pluginBusy !== null || !pluginTargetValid}
+											aria-busy={pluginBusy === plugin.id}
+											onClick={() => void applyPlugin(plugin)}
+										>
+											{pluginBusy === plugin.id ? "Applying…" : "Apply on next run"}
+										</button>
+									</div>
+									{plugin.description !== undefined && <p className="od-copy">{plugin.description}</p>}
+								</li>
+							))}
 						</ul>
 					)}
 				</section>

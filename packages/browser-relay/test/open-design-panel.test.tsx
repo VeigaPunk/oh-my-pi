@@ -1088,6 +1088,44 @@ describe("Open Design panel plugins", () => {
 		expect(harness.inputs[0]?.pluginId).toBe("pl1");
 	});
 
+	it("lists the projects once for every plugin and stages the chosen plugin on the chosen project", async () => {
+		const harness = await mount();
+		harness.projectRows = [
+			{ id: "p1", name: "Project One" },
+			{ id: "p2", name: "Project Two" },
+		];
+		harness.pluginRows = [
+			{ id: "pl1", name: "Plugin One" },
+			{ id: "pl2", name: "Plugin Two" },
+			{ id: "pl3", name: "Plugin Three" },
+		];
+		await act(async () => harness.connectWorker());
+		await settle();
+		await harness.panel.click("Library");
+		await harness.panel.click("Plugins");
+		// A picker per plugin rendered every project once per row; a long catalog made the tab take seconds.
+		expect(harness.panel.container.querySelectorAll("select")).toHaveLength(1);
+		expect(harness.panel.container.querySelectorAll("option")).toHaveLength(3);
+		expect(harness.panel.hasButton("Apply on next run")).toBe(false);
+
+		await harness.panel.choose(".od-plugin-form select", "p2");
+		const applyButtons = harness.panel.container
+			.querySelectorAll("button")
+			.filter(button => button.textContent.trim() === "Apply on next run");
+		expect(applyButtons).toHaveLength(3);
+		await act(async () => applyButtons[2]?.click());
+		await settle();
+		expect(harness.calls).toContain("applyPlugin:pl3");
+		expect(harness.panel.text()).toContain("Plugin Three will be applied to the next run in Project Two.");
+
+		await harness.panel.click("Create");
+		await harness.panel.choose('select[id$="-run-project"]', "p2");
+		await harness.panel.type('textarea[id$="-run-prompt"]', "Make a page");
+		await harness.panel.click("Start run");
+		expect(harness.inputs[0]?.projectId).toBe("p2");
+		expect(harness.inputs[0]?.pluginId).toBe("pl3");
+	});
+
 	it("drops a staged plugin the rebuilt catalog no longer offers and explains why", async () => {
 		const harness = await mount();
 		await harness.panel.click("Library");
