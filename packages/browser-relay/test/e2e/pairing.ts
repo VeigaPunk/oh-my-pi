@@ -26,10 +26,60 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { TempDir } from "@oh-my-pi/pi-utils";
-import { extensionIdForPath } from "../../../coding-agent/src/tools/browser/relay/extension-files";
-import { writeRelayNativeHost } from "../../../coding-agent/src/tools/browser/relay/native-host-manifest";
-import { NATIVE_HOST } from "../../../coding-agent/src/tools/browser/relay/protocol";
 import { type CdpBrowser, type CdpPage, launchBrowser } from "./cdp";
+
+/**
+ * The native messaging host name the extension dials. Kept as a literal — importing the relay's protocol module
+ * would pull the coding-agent source graph into this package's typecheck, which is the mistake this harness used to
+ * make. If the name ever changes, the failure is loud: the extension publishes no relay endpoint and the pass says so.
+ */
+const NATIVE_HOST = "sh.omp.browser";
+
+/** Chrome's id for an unpacked extension: the first 16 SHA-256 bytes of the absolute path, mapped a–p. */
+function extensionIdForPath(absolutePath: string): string {
+	const hex = Bun.SHA256.hash(Buffer.from(absolutePath, "utf8"), "hex").slice(0, 32);
+	let id = "";
+	for (const nibble of hex) id += String.fromCharCode(97 + Number.parseInt(nibble, 16));
+	return id;
+}
+
+/**
+ * Write the launcher and the host manifests Chromium reads, for `extensionIds` only. Same files the repo's
+ * `browser-relay install` writes, produced here directly so the harness needs no coding-agent import.
+ */
+async function writeNativeHost(
+	extensionIds: readonly string[],
+	options: { dir: string; command: readonly string[]; home: string; configHome: string },
+): Promise<string[]> {
+	const launcher = path.join(options.dir, "native-host");
+	await fs.mkdir(options.dir, { recursive: true });
+	const quoted = options.command.map(argument => `'${argument.replaceAll("'", `'\\''`)}'`).join(" ");
+	await Bun.write(
+		launcher,
+		`#!/bin/sh\nexport HOME='${options.home}'\nexport XDG_CONFIG_HOME='${options.configHome}'\nexec ${quoted}\n`,
+		{ mode: 0o700 },
+	);
+	const manifest = `${JSON.stringify(
+		{
+			name: NATIVE_HOST,
+			description: "omp browser native messaging host",
+			path: launcher,
+			type: "stdio",
+			allowed_origins: [...new Set(extensionIds)].sort().map(id => `chrome-extension://${id}/`),
+		},
+		null,
+		2,
+	)}\n`;
+	const targets = ["chromium", path.join("google-chrome")].map(browser =>
+		path.join(options.configHome, browser, "NativeMessagingHosts", `${NATIVE_HOST}.json`),
+	);
+	for (const target of targets) {
+		await fs.mkdir(path.dirname(target), { recursive: true });
+		await Bun.write(target, manifest);
+	}
+	await fs.chmod(launcher, 0o700);
+	return targets;
+}
 
 const PAIR_DEADLINE_MS = 60_000;
 
@@ -108,13 +158,17 @@ export async function pairPanel(options: PairOptions): Promise<PairedPanel> {
 	);
 
 	const extensionId = extensionIdForPath(extensionDir);
-	const manifests = await writeRelayNativeHost([extensionId], {
+	const manifests = await writeNativeHost([extensionId], {
 		dir: scratch.join("native-host"),
-		// Chrome starts the launcher with the desktop environment; the launcher pins this checkout's entry.
-		command: [process.execPath, path.join(import.meta.dir, "../../../coding-agent/src/cli.ts")],
+		// Chrome starts the launcher with the desktop environment, so the launcher pins this checkout's own entry.
+		command: [
+			process.execPath,
+			path.join(import.meta.dir, "../../../coding-agent/src/cli.ts"),
+			"browser-relay",
+			"native-host",
+		],
 		home,
 		configHome,
-		env,
 	});
 	const chromiumManifest = manifests.find(file => file.includes(`${path.sep}chromium${path.sep}`));
 	if (!chromiumManifest)

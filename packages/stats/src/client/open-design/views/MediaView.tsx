@@ -108,6 +108,35 @@ function totalModels(catalog: OdMediaModels): number {
 	return image + video + audio;
 }
 
+/** What one media catalogue query contributes to the generation form. */
+export interface MediaCatalogueInputs {
+	/** The daemon's own, project-independent catalogue. */
+	loading: boolean;
+	error: Error | null;
+	/** The project-scoped Workspace Cloud catalogue. */
+	cloudLoading: boolean;
+	cloudStale: boolean;
+	cloudError: Error | null;
+}
+
+/**
+ * How a settled or failed catalogue decides the form's state. A failed cloud fetch must not keep the form pending:
+ * the static catalogue is the daemon's own list and stays submit-able, and the failed rows are not shown as stale
+ * data from the previous project.
+ */
+export function mediaCatalogueState(inputs: MediaCatalogueInputs): {
+	pending: boolean;
+	failed: boolean;
+	showCloud: boolean;
+} {
+	const cloudFailed = inputs.cloudError !== null;
+	return {
+		pending: inputs.loading || (inputs.cloudLoading && !cloudFailed),
+		failed: inputs.error !== null || cloudFailed,
+		showCloud: !inputs.cloudStale && !cloudFailed,
+	};
+}
+
 export function MediaView(props: OdViewProps) {
 	const generation = useOdGeneration();
 	const projects = useQuery(["od", "projects", generation], ({ signal }) => getOdProjects(signal), {
@@ -140,8 +169,14 @@ export function MediaView(props: OdViewProps) {
 	// A failed cloud catalogue leaves the previous project's rows as `stale` data forever (the hook keeps the last
 	// key's entry when the new fetch fails), so it must count as "no cloud rows" and must never keep the form
 	// pending: the static catalogue is the daemon's own list and stays submit-able.
-	const cloudFailed = cloud.error !== null;
-	const currentCloud = cloud.stale || cloudFailed ? { ...cloud, data: null } : cloud;
+	const catalogState = mediaCatalogueState({
+		loading: catalog.loading,
+		error: catalog.error,
+		cloudLoading: cloud.loading,
+		cloudStale: cloud.stale,
+		cloudError: cloud.error,
+	});
+	const currentCloud = catalogState.showCloud ? cloud : { ...cloud, data: null };
 
 	return (
 		<div className="stack" style={{ gap: 12 }}>
@@ -219,9 +254,9 @@ export function MediaView(props: OdViewProps) {
 						projectId={projectId}
 						projectName={project?.name ?? projectId}
 						staticCatalog={catalog.data}
-						cloudCatalog={cloud.stale || cloudFailed ? null : cloud.data}
-						catalogPending={catalog.loading || (cloud.loading && !cloudFailed)}
-						catalogFailed={catalog.error !== null || cloudFailed}
+						cloudCatalog={catalogState.showCloud ? cloud.data : null}
+						catalogPending={catalogState.pending}
+						catalogFailed={catalogState.failed}
 					/>
 				)}
 			</Card>
