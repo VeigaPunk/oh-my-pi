@@ -38,6 +38,7 @@ import {
 	SAMPLING_PARAMETER_NAMES,
 	type Api,
 	type FetchImpl,
+	type KindApiKind,
 	type Model,
 	type ModelKind,
 	type ModelSpec,
@@ -2110,17 +2111,33 @@ function openCodeBaseUrlForApi(api: Api, basePath: string): string {
 	if (api === "google-generative-ai" && basePath === OPENCODE_ZEN_BASE_PATH) {
 		return OPENCODE_ZEN_GOOGLE_BASE_URL;
 	}
+	// Embeddings ride OpenAI's API under the gateway's `/openai` prefix (console/go#embedding-models).
+	if (api === "openai-embeddings") return `${basePath}/openai/v1`;
 	return api === "anthropic-messages" ? basePath : `${basePath}/v1`;
 }
 
 // Cached rows predating these identity corrections carry stale capabilities until TTL expiry.
 const OPENCODE_CACHE_MIGRATION_MODEL_IDS = [
 	"deepseek-flash",
+	"gemini-embedding-2",
 	"glm-5.3-flash",
 	"longcat-2.5-preview-free",
+	"qwen3-embedding-8b",
 	"space-bunny-free",
+	"text-embedding-3-small",
 ] as const;
 const OPENCODE_ZEN_CACHE_MIGRATION_MODEL_IDS = ["gemini-3.7-flash", "gemini-3.8-flash"] as const;
+
+/**
+ * Runner kind and API the provider's rules give a discovered row: a `models … { kind }`
+ * rule naming a non-chat kind the provider maps through `kind-apis`; undefined for chat rows.
+ */
+function ruleRunnerRoute(spec: ModelSpec<Api>): { kind: KindApiKind; api: Api } | undefined {
+	const assigned = resolveCatalogAxes(spec).kind;
+	const kind = KIND_API_KINDS.find(value => value === assigned);
+	const api = kind && providerEntry(spec.provider)?.kindApis?.[kind];
+	return api ? { kind, api } : undefined;
+}
 
 const OPENCODE_VARIANT_SUFFIXES = ["-contributor", "-free"] as const;
 
@@ -2206,6 +2223,19 @@ function openCodeModelManagerOptions(
 								api: "typesafe",
 								baseUrl: openCodeSystemOneBaseUrl(basePath),
 								kind: "judge",
+								reasoning: false,
+								supportsTools: false,
+							};
+						}
+						// Rule-classified runner rows (Go's embedding models) leave the chat route.
+						const runner = ruleRunnerRoute(defaults);
+						if (runner) {
+							return {
+								...defaults,
+								name,
+								api: runner.api,
+								baseUrl: openCodeBaseUrlForApi(runner.api, basePath),
+								kind: runner.kind,
 								reasoning: false,
 								supportsTools: false,
 							};

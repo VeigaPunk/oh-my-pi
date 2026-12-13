@@ -64,10 +64,15 @@ function byProviderThenId(left: Model<Api>, right: Model<Api>): number {
 	return left.provider.localeCompare(right.provider) || left.id.localeCompare(right.id);
 }
 
-/** One `--json` row; `compat` holds sparse overrides in force with `extraBody` values redacted, null when none. */
+/**
+ * One `--json` row; `compat` holds sparse overrides in force with `extraBody` values redacted, null when none.
+ * `defaultThinkingLevel`, present only when the model declares one, is the level a new session starts at
+ * over the configured `defaultThinkingLevel` (a role, preset or selector level, or a configured `auto`, still wins).
+ */
 function toModelJson(model: Model<Api>) {
 	// Scalar legs report the card in force now, not the one current when the row was built.
 	const { input, output, cacheRead, cacheWrite } = getEffectiveTokenCost(model.cost);
+	const defaultThinkingLevel = model.thinking?.defaultLevel;
 	return {
 		provider: model.provider,
 		kind: modelKind(model),
@@ -78,6 +83,7 @@ function toModelJson(model: Model<Api>) {
 		maxTokens: model.maxTokens,
 		reasoning: model.reasoning,
 		thinking: model.thinking ? getSupportedEfforts(model) : null,
+		...(defaultThinkingLevel !== undefined && { defaultThinkingLevel }),
 		input: model.input,
 		cost: { ...model.cost, input, output, cacheRead, cacheWrite },
 		pricingStatus: getModelPricingStatus(model),
@@ -99,6 +105,14 @@ function redactCompatBody(config: object): Record<string, unknown> {
 		out.extraBody = Object.fromEntries(Object.keys(out.extraBody).map(key => [key, "[redacted]"]));
 	}
 	return out;
+}
+
+/** Table `thinking` cell: the effort ladder plus the model's own default level, `yes` for an uncontrollable reasoner. */
+function thinkingCell(model: Model<Api>): string {
+	if (!model.thinking) return model.reasoning ? "yes" : "-";
+	const ladder = getSupportedEfforts(model).join(",");
+	const defaultLevel = model.thinking.defaultLevel;
+	return defaultLevel === undefined ? ladder : `${ladder} (default ${defaultLevel})`;
 }
 
 const MODEL_COLUMNS: readonly { header: string; right?: boolean }[] = [
@@ -201,7 +215,7 @@ export function renderProviderModels(
 			model.id,
 			formatLimit(model.contextWindow),
 			formatLimit(model.maxTokens),
-			model.thinking ? getSupportedEfforts(model).join(",") : model.reasoning ? "yes" : "-",
+			thinkingCell(model),
 			// Wire truth, not the declared `input`: the transport drops image parts for
 			// models the catalog marks text-only (`compat.stripImageInput`, #9697).
 			sendsImageInputOnWire(model) ? "yes" : "no",

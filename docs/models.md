@@ -1102,7 +1102,16 @@ Both surfaces keep provider-prefixed concrete models visible and selectable.
 - Other flags: `--json`, `-e <path>` / `--extension <path>` (repeatable), `--no-extensions` (skip ambient discovery; explicit `-e` still loads), and `--config <overlay>` (repeatable).
 
 JSON includes `provider`, `kind`, `id`, `selector`, `name`, limits, reasoning/thinking metadata,
-declared `input`, and `cost`; it does not expose the model's transport `api`.
+declared `input`, and `cost`; it does not expose the model's transport `api`. `thinking` is the
+model's supported effort ladder (an array, or `null` when it has no controllable effort).
+`defaultThinkingLevel` appears only on models that declare their own default level, such as
+`"high"`: a new session on that model starts there instead of at the configured
+`defaultThinkingLevel`, unless a selector suffix, role or preset level sets one, or the configured
+default is `auto` or `persistent`. The table shows it in the `thinking` column, as in `low,high,max (default high)`.
+
+OpenCode Go lists its embedding models (`text-embedding-3-small`, `qwen3-embedding-8b`,
+`gemini-embedding-2`) in its chat roster; they are listed as `kind: embedding` runners on the
+gateway's Embeddings API (`omp models --kind embedding`), not as chat models.
 
 Selecting a provider row stores its explicit `provider/modelId`.
 

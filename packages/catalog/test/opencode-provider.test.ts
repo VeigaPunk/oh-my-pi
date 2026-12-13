@@ -832,6 +832,45 @@ describe("OpenCode provider discovery", () => {
 		});
 	});
 
+	test("classifies Go's embedding roster as embedding runners on the gateway's Embeddings API", async () => {
+		// Go's /models lists these as bare ids; without the rule they became chat rows with null limits.
+		for (const [baseUrl, runnerBase] of [
+			[undefined, "https://opencode.ai/inference/go/openai/v1"],
+			["https://proxy.example/go/v1", "https://proxy.example/go/openai/v1"],
+		] as const) {
+			const { specs } = await discover(
+				"opencode-go",
+				["text-embedding-3-small", "qwen3-embedding-8b", "gemini-embedding-2", "kimi-k3"],
+				{ baseUrl },
+			);
+			const models = new Map(specs.map(spec => [spec.id, buildModel(spec)]));
+			for (const [id, input] of [
+				["text-embedding-3-small", 0.02],
+				["qwen3-embedding-8b", 0.01],
+				["gemini-embedding-2", 0.2],
+			] as const) {
+				const model = models.get(id)!;
+				expect(model).toMatchObject({
+					kind: "embedding",
+					api: "openai-embeddings",
+					baseUrl: runnerBase,
+					reasoning: false,
+					cost: { input, output: 0 },
+				});
+				expect(model.thinking).toBeUndefined();
+			}
+			expect(models.get("kimi-k3")?.kind).toBeUndefined();
+			expect(models.get("kimi-k3")?.api).toBe("openai-completions");
+		}
+	});
+
+	test("rules classify a Go embedding row even on a stale chat route, but not the same id on Zen", () => {
+		const spec = (provider: Gateway) =>
+			modelSpec("qwen3-embedding-8b", "openai-completions", provider, { contextWindow: null, maxTokens: null });
+		expect(buildModel(spec("opencode-go")).kind).toBe("embedding");
+		expect(buildModel(spec("opencode-zen")).kind).toBeUndefined();
+	});
+
 	test("enriches gateway-first ids from stencil without changing their route", async () => {
 		await withTempDir(async dir => {
 			const options = gateway("opencode-zen", ["brand-new-stencil-model"], { apiKey: "zen-account-key" });
