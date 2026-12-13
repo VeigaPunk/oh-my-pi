@@ -311,6 +311,152 @@ describe("OpenDesignClient", () => {
 		expect(daemon.requests).toHaveLength(before);
 	});
 
+	it("routes a prompt-template detail through its surface and id", async () => {
+		const daemon = startDaemon(() =>
+			Response.json({ promptTemplate: { id: "photo-1", surface: "image", prompt: "A soft studio portrait" } }),
+		);
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+
+		const detail = await client.request("promptTemplate", { surface: "image", id: "photo-1" });
+		expect(daemon.requests[0]?.path).toBe("/api/prompt-templates/image/photo-1");
+		expect(detail.promptTemplate.prompt).toBe("A soft studio portrait");
+
+		await client.request("promptTemplates");
+		expect(daemon.requests[1]?.path).toBe("/api/prompt-templates");
+
+		const before = daemon.requests.length;
+		for (const options of [{ id: "photo-1" }, { surface: "audio", id: "photo-1" }, { surface: "image", id: "a/b" }]) {
+			const error = clientError(await rejectionOf(client.execute("promptTemplate", options as never)));
+			expect(error.code).toBe("BAD_REQUEST");
+			expect(error.status).toBe(400);
+		}
+		expect(daemon.requests).toHaveLength(before);
+	});
+
+	it("narrows previewUrl to the proxy file route and drops daemon scope metadata", async () => {
+		const daemon = startDaemon(() =>
+			Response.json({
+				url: "http://127.0.0.1:7456/api/projects/p1/preview/SCOPE/index.html",
+				file: "index.html",
+				csp: "sandbox allow-scripts allow-forms",
+				iframeSandbox: "allow-scripts allow-forms",
+				opaqueOrigin: true,
+				expiresAt: 123,
+				scope: "SCOPE",
+				previewUrl: "leak",
+			}),
+		);
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+		const preview = await client.request("previewUrl", { id: "p1" });
+		expect(preview).toEqual({
+			url: "/api/open-design/projects/p1/files/index.html/preview",
+			file: "index.html",
+		});
+		expect(JSON.stringify(preview)).not.toContain("SCOPE");
+
+		const nested = startDaemon(() => Response.json({ file: "pages/landing page.html" }));
+		const nestedClient = new OpenDesignClient({ daemonUrl: nested.url });
+		expect(await nestedClient.request("previewUrl", { id: "p1" })).toEqual({
+			url: "/api/open-design/projects/p1/files/pages%2Flanding%20page.html/preview",
+			file: "pages/landing page.html",
+		});
+
+		const unsafe = startDaemon(() => Response.json({ file: "../secret.html" }));
+		const unsafeClient = new OpenDesignClient({ daemonUrl: unsafe.url });
+		const error = clientError(await rejectionOf(unsafeClient.request("previewUrl", { id: "p1" })));
+		expect(error.code).toBe("INVALID_RESPONSE");
+		expect(error.status).toBe(502);
+	});
+
+	it("requires query.projectId for the live-artifact actions before any daemon call", async () => {
+		const daemon = startDaemon(request => Response.json({ path: request.path, search: request.search }));
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+		const before = daemon.requests.length;
+		for (const action of ["liveArtifacts", "liveArtifactPreview", "refreshLiveArtifact"] as const) {
+			const error = clientError(await rejectionOf(client.execute(action, { id: "a1" } as never)));
+			expect(error.code).toBe("BAD_REQUEST");
+			expect(error.status).toBe(400);
+		}
+		expect(daemon.requests).toHaveLength(before);
+
+		await client.request("liveArtifacts", { query: { projectId: "p1" } });
+		expect(daemon.requests.at(-1)?.path).toBe("/api/live-artifacts");
+		expect(daemon.requests.at(-1)?.search).toBe("?projectId=p1");
+	});
+
+	it("accepts author-chosen skill ids while project ids keep the strict grammar", async () => {
+		const daemon = startDaemon(request => Response.json({ id: request.path }));
+		const client = new OpenDesignClient({ daemonUrl: daemon.url });
+
+		const accepted: Array<[string, string, string]> = [
+			["skill", "Alpha Skill", "/api/skills/Alpha%20Skill"],
+			["skill", "设计技能", `/api/skills/${encodeURIComponent("设计技能")}`],
+			["skill", "x".repeat(300), `/api/skills/${"x".repeat(300)}`],
+			["skillExample", "设计技能:preview", `/api/skills/${encodeURIComponent("设计技能:preview")}/example`],
+		];
+		for (const [action, id, path] of accepted) {
+			const response = await client.execute(action as "skill" | "skillExample", { id });
+			await response.body?.cancel();
+			expect(daemon.requests.at(-1)?.path).toBe(path);
+		}
+
+		const before = daemon.requests.length;
+		for (const id of ["a/b", "a\\b", "a%2Fb", "a\tb", " lead", "trail ", "", ".", "x".repeat(513)]) {
+			const error = clientError(await rejectionOf(client.execute("skill", { id } as never)));
+			expect(error.code).toBe("BAD_REQUEST");
+		}
+		const project = clientError(await rejectionOf(client.execute("project", { id: "Alpha Skill" })));
+		expect(project.code).toBe("BAD_REQUEST");
+		expect(daemon.requests).toHaveLength(before);
+	});
+
+	it("bounds success JSON and cancels the reader", async () => {
+		let produced = 0;
+		let cancelled = false;
+		const bounded = new OpenDesignClient({
+			daemonUrl: "http://127.0.0.1:7456",
+			bodyTextLimit: 128,
+			fetch: async () =>
+				new Response(
+					new ReadableStream<Uint8Array>({
+						pull(controller) {
+							produced++;
+							controller.enqueue(new Uint8Array(64).fill(0x20));
+						},
+						cancel() {
+							cancelled = true;
+						},
+					}),
+					{ headers: { "content-type": "application/json" } },
+				),
+		});
+		const boundedError = clientError(await rejectionOf(bounded.request("projects")));
+		expect(boundedError.code).toBe("INVALID_RESPONSE");
+		expect(boundedError.message).toContain("exceeds");
+		expect(produced).toBeLessThanOrEqual(4);
+		expect(cancelled).toBe(true);
+
+		// The same cap applies to a streaming daemon answer, not just the transport shim.
+		const chunks = [0, 1, 2].map(() => new Uint8Array(200).fill(0x20));
+		const daemon = startDaemon(() => {
+			let index = 0;
+			return new Response(
+				new ReadableStream<Uint8Array>({
+					pull(controller) {
+						const chunk = chunks[index++];
+						if (chunk === undefined) controller.close();
+						else controller.enqueue(chunk);
+					},
+				}),
+				{ headers: { "content-type": "application/json" } },
+			);
+		});
+		const streamed = new OpenDesignClient({ daemonUrl: daemon.url, bodyTextLimit: 256 });
+		const status = await streamed.status();
+		expect(status.reachable).toBe(false);
+		expect(status.errorCode).toBe("INVALID_RESPONSE");
+	});
+
 	it("bounds error bodies, redacts paths and refuses spoofed transport codes", async () => {
 		let produced = 0;
 		let cancelled = false;

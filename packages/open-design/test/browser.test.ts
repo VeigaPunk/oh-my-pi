@@ -68,6 +68,13 @@ describe("createOpenDesignBrowserClient", () => {
 		expect(missing.code).toBe("BAD_REQUEST");
 		expect(missing.action).toBe("project");
 		expect(() => client.url("project", { id: ".." })).toThrow(OpenDesignBrowserError);
+
+		expect(client.url("promptTemplate", { surface: "video", id: "clip-1" })).toBe(
+			"/api/open-design/prompt-templates/video/clip-1",
+		);
+		const badSurface = browserError(thrownBy(() => client.url("promptTemplate", { surface: "audio", id: "x" })));
+		expect(badSurface.code).toBe("BAD_REQUEST");
+		expect(badSurface.action).toBe("promptTemplate");
 	});
 
 	it("parses JSON responses and dispatches per-action methods", async () => {
@@ -180,6 +187,54 @@ describe("createOpenDesignBrowserClient", () => {
 		);
 		expect(transportError.code).toBe("UNREACHABLE");
 		expect(transportError.status).toBe(0);
+	});
+
+	it("truncates oversized success bodies and cancels the stream", async () => {
+		const encoder = new TextEncoder();
+		let cancelled = false;
+		let pulls = 0;
+		const stream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				if (pulls++ < 2) controller.enqueue(encoder.encode('{"projects":[{"id":"p1"}]}'));
+				else controller.close();
+			},
+			cancel() {
+				cancelled = true;
+			},
+		});
+		const { fetch } = fakeFetch(() => new Response(stream, { headers: { "content-type": "application/json" } }));
+		const client = createOpenDesignBrowserClient({ fetch, bodyTextLimit: 12 });
+
+		const error = browserError(await rejectionOf(client.projects()));
+		expect(error.code).toBe("INVALID_RESPONSE");
+		expect(error.status).toBe(200);
+		expect(error.action).toBe("projects");
+		expect(cancelled).toBe(true);
+	});
+
+	it("bounds oversized error bodies and cancels the stream", async () => {
+		const encoder = new TextEncoder();
+		let cancelled = false;
+		let pulls = 0;
+		const stream = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				if (pulls++ < 2) controller.enqueue(encoder.encode("x".repeat(64)));
+				else controller.close();
+			},
+			cancel() {
+				cancelled = true;
+			},
+		});
+		const { fetch } = fakeFetch(() => new Response(stream, { status: 500 }));
+		const client = createOpenDesignBrowserClient({ fetch, errorBodyLimit: 32 });
+
+		const error = browserError(await rejectionOf(client.projects()));
+		expect(error.code).toBe("DAEMON_ERROR");
+		expect(error.status).toBe(500);
+		expect(error.action).toBe("projects");
+		expect(error.message).toBe(`Open Design projects failed: ${"x".repeat(32)}`);
+		expect(error.detail).toBe("x".repeat(32));
+		expect(cancelled).toBe(true);
 	});
 
 	it("decodes SSE records across CRLF and multibyte chunk boundaries", async () => {

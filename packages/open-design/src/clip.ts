@@ -29,6 +29,7 @@
  * signature-checked before it is uploaded.
  */
 
+import { BODY_TEXT_LIMIT, readResponseText } from "./body";
 import type { ClipResponse, Project } from "./contract";
 import { OpenDesignError, type OpenDesignClient, type OpenDesignRequest } from "./client";
 import { isRecord, isSafeProjectId } from "./validation";
@@ -636,8 +637,10 @@ function escapeHtml(value: string): string {
 async function readJsonRecord(response: Response, what: string, write: boolean): Promise<Record<string, unknown>> {
 	let payload: unknown;
 	try {
-		payload = await response.json();
+		const text = await readResponseText(response, { limit: BODY_TEXT_LIMIT, outcomeUnknown: write });
+		payload = JSON.parse(text) as unknown;
 	} catch (error) {
+		if (error instanceof OpenDesignError) throw error;
 		if (
 			typeof error === "object" &&
 			error !== null &&

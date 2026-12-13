@@ -5,6 +5,7 @@ import { createOpenDesignRouter, type OpenDesignRouter, type OpenDesignRouterOpt
 interface DaemonRequest {
 	method: string;
 	path: string;
+	search: string;
 	headers: Headers;
 }
 
@@ -18,7 +19,13 @@ function startDaemon(handler: (request: DaemonRequest) => Response | Promise<Res
 	const server = Bun.serve({
 		port: 0,
 		fetch: raw => {
-			const request: DaemonRequest = { method: raw.method, path: new URL(raw.url).pathname, headers: raw.headers };
+			const url = new URL(raw.url);
+			const request: DaemonRequest = {
+				method: raw.method,
+				path: url.pathname,
+				search: url.search,
+				headers: raw.headers,
+			};
 			requests.push(request);
 			return handler(request);
 		},
@@ -129,6 +136,47 @@ describe("createOpenDesignRouter write refusal headers", () => {
 		expect(response.status).toBe(403);
 		expect(response.headers.get("x-test-refusal")).toBe("1");
 		expect(daemon.requests).toHaveLength(0);
+	});
+
+	it("treats a project GET that materializes a directory as a write", async () => {
+		const daemon = startDaemon(() => new Response("unexpected", { status: 500 }));
+		const router = routerFor(daemon.url, () => false);
+
+		// Presence, not truthiness: any `ensureDir` value creates the directory on the daemon.
+		for (const query of ["?ensureDir=1", "?ensureDir=0"]) {
+			const response = await mustRespond(router(proxyRequest(`/api/open-design/projects/p1${query}`)));
+			expect(response.status).toBe(403);
+			const body = (await response.json()) as { error: { code: string } };
+			expect(body.error.code).toBe("FORBIDDEN");
+		}
+		expect(daemon.requests).toHaveLength(0);
+	});
+
+	it("forwards an authorized ensureDir GET with its query intact", async () => {
+		const daemon = startDaemon(() => Response.json({ project: { id: "p1", name: "Demo" } }));
+		const router = routerFor(daemon.url, () => true);
+
+		const response = await mustRespond(router(proxyRequest("/api/open-design/projects/p1?ensureDir=1")));
+		expect(response.status).toBe(200);
+		expect(daemon.requests).toHaveLength(1);
+		expect(daemon.requests[0]?.method).toBe("GET");
+		expect(daemon.requests[0]?.path).toBe("/api/projects/p1");
+		expect(daemon.requests[0]?.search).toBe("?ensureDir=1");
+	});
+
+	it("leaves a plain project read exempt from the write gate", async () => {
+		const daemon = startDaemon(() => Response.json({ project: { id: "p1", name: "Demo" } }));
+		let gateCalls = 0;
+		const router = routerFor(daemon.url, () => {
+			gateCalls += 1;
+			return false;
+		});
+
+		const response = await mustRespond(router(proxyRequest("/api/open-design/projects/p1")));
+		expect(response.status).toBe(200);
+		expect(gateCalls).toBe(0);
+		expect(daemon.requests).toHaveLength(1);
+		expect(daemon.requests[0]?.search).toBe("");
 	});
 
 	it("gates DELETE before forwarding it", async () => {

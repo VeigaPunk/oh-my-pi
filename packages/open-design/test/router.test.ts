@@ -116,7 +116,9 @@ describe("createOpenDesignRouter", () => {
 		expect(nested.status).toBe(200);
 		expect(await nested.text()).toContain("nested");
 		expect(nested.headers.get("content-type")).toContain("text/html");
-		expect(nested.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+		expect(nested.headers.get("content-security-policy")).toBe(
+			"sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+		);
 		expect(nested.headers.get("x-content-type-options")).toBe("nosniff");
 		expect(nested.headers.get("cache-control")).toBe("no-store");
 		expect(nested.headers.get("x-frame-options")).toBeNull();
@@ -140,6 +142,22 @@ describe("createOpenDesignRouter", () => {
 			"NOT_FOUND",
 		);
 		expect(daemon.requests).toHaveLength(1);
+	});
+
+	it("stamps the exact shared CSP on a preview document", async () => {
+		const daemon = startDaemon(
+			() =>
+				new Response("<!doctype html><h1>preview</h1>", {
+					headers: { "content-type": "text/html; charset=utf-8" },
+				}),
+		);
+		const router = routerFor(daemon.url);
+
+		const response = await mustRespond(router(proxyRequest("/api/open-design/projects/p1/files/index.html/preview")));
+		expect(response.status).toBe(200);
+		expect(response.headers.get("content-security-policy")).toBe(
+			"sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+		);
 	});
 
 	it("denies writes by default and checks authorization before reading the body", async () => {
@@ -345,7 +363,9 @@ describe("createOpenDesignRouter", () => {
 		expect(html.status).toBe(200);
 		expect(html.headers.get("content-type")).toContain("text/html");
 		expect(html.headers.get("content-disposition")).toBe('attachment; filename="index.html"');
-		expect(html.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+		expect(html.headers.get("content-security-policy")).toBe(
+			"sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+		);
 		expect(html.headers.get("x-content-type-options")).toBe("nosniff");
 		expect(html.headers.get("cache-control")).toBe("no-store");
 		expect(html.headers.get("x-frame-options")).toBeNull();
@@ -465,6 +485,36 @@ describe("createOpenDesignRouter", () => {
 				"BAD_REQUEST",
 			);
 			expect(daemon.requests).toHaveLength(before);
+		}
+	});
+
+	it("forwards a prompt-template detail's surface and id", async () => {
+		const daemon = startDaemon(request => {
+			if (request.path === "/api/prompt-templates/video/clip-1") {
+				return Response.json({ promptTemplate: { id: "clip-1", surface: "video", prompt: "Slow dolly" } });
+			}
+			return new Response(`unexpected ${request.path}`, { status: 500 });
+		});
+		const router = routerFor(daemon.url);
+
+		const response = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/prompt-templates/video/clip-1`)));
+		expect(response.status).toBe(200);
+		const body = (await response.json()) as { promptTemplate: { prompt: string } };
+		expect(body.promptTemplate.prompt).toBe("Slow dolly");
+		expect(daemon.requests[0]?.path).toBe("/api/prompt-templates/video/clip-1");
+
+		const before = daemon.requests.length;
+		await proxyError(
+			await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/prompt-templates/audio/clip-1`))),
+			400,
+			"BAD_REQUEST",
+		);
+		expect(daemon.requests).toHaveLength(before);
+
+		for (const path of ["/prompt-templates/video", "/prompt-templates/image/a/b"]) {
+			const missing = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}${path}`)));
+			expect(missing.status).toBe(404);
+			await missing.body?.cancel();
 		}
 	});
 
