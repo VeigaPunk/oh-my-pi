@@ -237,11 +237,16 @@
 	overflow-y: auto;
 }
 
+/* A wide panel keeps a readable column instead of stretching forms and previews edge to edge. */
 .od-panel-section {
 	display: flex;
 	flex-direction: column;
 	gap: 12px;
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 680px;
 	min-width: 0;
+	margin-inline: auto;
 }
 
 .od-panel-section[hidden] {
@@ -283,7 +288,7 @@
 .od-card-sub {
 	min-width: 0;
 	overflow: hidden;
-	color: var(--fg-faint);
+	color: var(--fg-muted);
 	font-size: 10.5px;
 	text-overflow: ellipsis;
 	white-space: nowrap;
@@ -322,7 +327,7 @@
 }
 
 .od-hint {
-	color: var(--fg-faint);
+	color: var(--fg-muted);
 	font-size: 11px;
 }
 
@@ -358,7 +363,7 @@
 
 .od-tab-url {
 	overflow: hidden;
-	color: var(--fg-faint);
+	color: var(--fg-muted);
 	font-family: var(--font-mono);
 	font-size: 10.5px;
 	text-overflow: ellipsis;
@@ -411,6 +416,12 @@
 .od-radio:has(input:disabled) {
 	cursor: default;
 	opacity: 0.55;
+}
+
+/* A disabled fieldset already dims everything in it; its controls must not dim a second time. */
+.od-fieldset:disabled .od-check,
+.od-fieldset:disabled .od-radio {
+	opacity: 1;
 }
 
 .od-indent {
@@ -554,6 +565,16 @@
 	color: var(--err);
 }
 
+/* A section's error stays in view while the list scrolls under it; the tint is mixed over the panel so it stays
+ * opaque, and the shadow covers the body's top padding, where scrolled content would otherwise show above it. */
+.od-panel-section > .od-notice--error {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	background: color-mix(in srgb, var(--err) 10%, var(--panel));
+	box-shadow: 0 -12px 0 var(--panel);
+}
+
 .od-notice--ok {
 	background: color-mix(in srgb, var(--ok) 10%, transparent);
 	color: var(--ok);
@@ -693,7 +714,10 @@
 .od-preview {
 	display: block;
 	width: 100%;
-	height: 260px;
+	aspect-ratio: 16 / 10;
+	height: auto;
+	min-height: 180px;
+	max-height: 60vh;
 	border: 1px solid var(--border);
 	border-radius: var(--radius);
 	background: var(--bg-inset);

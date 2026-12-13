@@ -231,5 +231,7 @@ export class Overlay {
 		const concealed = this.#conceals > 0;
 		mounted.stage.classList.toggle("concealed", concealed);
 		mounted.pickerLayer.classList.toggle("concealed", concealed);
+		// The tab icon is page markup a clip serializes, not shadow chrome: it goes back to the page's own for the hide.
+		mounted.favicon.conceal(concealed);
 	}
 }

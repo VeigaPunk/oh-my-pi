@@ -123,9 +123,14 @@ export class Picker {
 		return promise;
 	}
 
-	/** The page element under a viewport point, looking through the scrim and into open shadow roots. */
+	/**
+	 * The page element under a viewport point, looking through the scrim and into open shadow roots. The document and
+	 * its body are the page's shell, not something on it: over bare background nothing is picked, rather than the
+	 * whole page passed off as a selection.
+	 */
 	#elementAt(point: Point): Element | null {
 		let found = document.elementsFromPoint(point.x, point.y).find(element => element !== this.#host) ?? null;
+		if (found === document.documentElement || found === document.body) return null;
 		while (found?.shadowRoot) {
 			const inner = found.shadowRoot.elementFromPoint(point.x, point.y);
 			if (!inner || inner === found) break;

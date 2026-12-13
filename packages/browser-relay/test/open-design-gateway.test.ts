@@ -260,9 +260,41 @@ describe("createOpenDesignGateway", () => {
 		});
 
 		const gateway = await createOpenDesignGateway(worker);
+		// Recorded at notification time: listeners hear of the new bearer before the refused request is replayed.
+		const notices: number[] = [];
+		const unsubscribe = gateway.onCredentialRefresh(() => notices.push(authorizations.length));
 		await gateway.status();
 		expect(credentialCalls).toBe(2);
 		expect(authorizations).toEqual(["Bearer relay-1", "Bearer relay-2"]);
+		expect(notices).toEqual([1]);
+
+		unsubscribe();
+		authorizations.length = 0;
+		await gateway.status();
+		expect(notices).toEqual([1]);
+	});
+
+	it("does not notify credential listeners when a refresh hands back the same bearer", async () => {
+		let credentialCalls = 0;
+		const worker = {
+			request: async () => {
+				credentialCalls++;
+				return { baseUrl: "http://127.0.0.1:43123/api/open-design", token: "relay-same" };
+			},
+		} as unknown as WorkerClient;
+		Reflect.set(globalThis, "fetch", async () =>
+			Response.json(
+				{ error: { code: "UNAUTHORIZED", message: "expired" } },
+				{ status: 401, headers: { [OPEN_DESIGN_RELAY_AUTH_HEADER]: OPEN_DESIGN_RELAY_AUTH_VALUE } },
+			),
+		);
+
+		const gateway = await createOpenDesignGateway(worker);
+		let notices = 0;
+		gateway.onCredentialRefresh(() => notices++);
+		await gateway.status().catch(() => {});
+		expect(credentialCalls).toBe(2);
+		expect(notices).toBe(0);
 	});
 
 	it("shares one relay credential refresh across concurrent 401 responses", async () => {
