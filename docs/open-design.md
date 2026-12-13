@@ -750,7 +750,7 @@ and a deterministic `aider` stand-in so the run lifecycle never reaches a real a
 
 ```sh
 git clone --no-local --no-checkout <open-design checkout> <scratch>/od-daemon
-git -C <scratch>/od-daemon checkout --detach 21cc20074038bdb50a45f0e8766f573e4d82cca6
+git -C <scratch>/od-daemon checkout --detach 54855ad6708eda666ed1ec69f5c1d84012171177
 cd <scratch>/od-daemon
 OPEN_DESIGN_POSTINSTALL_PHASE=dependencies pnpm install --frozen-lockfile
 OPEN_DESIGN_POSTINSTALL_TARGETS='["apps/daemon"]' OPEN_DESIGN_POSTINSTALL_CONCURRENCY=8 pnpm run postinstall build
@@ -773,7 +773,9 @@ OD_DATA_DIR=<scratch>/daemon OD_PORT=17531 OD_BIND_HOST=127.0.0.1 \
 
 `pnpm` and Node must come from the open-design checkout's toolchain (Node 24, pnpm 10.33.2). The phases
 matter: with `OPEN_DESIGN_POSTINSTALL_PHASE=dependencies` the install skips the workspace TypeScript build,
-and the second command builds only `apps/daemon` and its workspace dependencies.
+and the second command builds only `apps/daemon` and its workspace dependencies. The install also compiles
+`node-pty`'s native addon from source on Linux (the daemon's terminal sessions; no e2e leg drives them), so
+the host needs a C/C++ toolchain: `gcc`/`g++`, `make` and `python3`.
 
 Every skip is visible in the run's own counts:
 

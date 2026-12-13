@@ -12,9 +12,10 @@
  *   OMP_E2E_CHROME  Chromium binary (default /usr/bin/chromium)
  *   OMP_E2E_SHOTS   screenshot directory (default <tmp>/omp-open-design-e2e)
  *
- * Exits 0 with a SKIPPED line when no Chromium is installed or the two
- * SRI-pinned export libraries cannot be fetched for inlining, so a checkout
- * without a browser or network stays green.
+ * Exits 0 with a SKIPPED line when no Chromium is installed, so a checkout
+ * without a browser stays green. Once Chromium is present the leg is opted in:
+ * the two SRI-pinned export libraries must be fetchable once for inlining, and
+ * a failed offline export build (no network, integrity mismatch) fails the leg.
  */
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -29,7 +30,7 @@ if (!fs.existsSync(chromium)) {
 	process.exit(0);
 }
 console.log(`Browser pass: ${chromium}; screenshots in ${shots}`);
-console.log("The export test skips itself when the pinned export libraries cannot be fetched.");
+console.log("The export build fetches the two SRI-pinned libraries once; a failed fetch fails this leg.");
 
 const child = Bun.spawn([process.execPath, "test", "test/e2e/export.test.ts"], {
 	cwd: packageRoot,
