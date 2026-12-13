@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { Server } from "bun";
+import type { StatsJudgeProvider } from "../src/frustration";
 import {
 	OPEN_DESIGN_TOKEN_HEADER,
 	OPEN_DESIGN_TOKEN_STALE_HEADER,
@@ -48,6 +49,9 @@ beforeAll(() => {
 				if (body.name === "Daemon refusal") {
 					return Response.json({ error: { code: "FORBIDDEN", message: "daemon denied" } }, { status: 403 });
 				}
+			}
+			if (url.pathname === "/api/health") {
+				return Response.json({ version: "0.27.4" });
 			}
 			if (url.pathname.endsWith("/wait")) {
 				return Response.json({
@@ -319,6 +323,76 @@ describe("Open Design writes and stale tokens", () => {
 				expect(status.reachable).toBe(false);
 			} finally {
 				replaced.stop();
+			}
+		} finally {
+			first.stop();
+		}
+	});
+
+	/**
+	 * `launchStatsDashboard` refreshes the judge on a second launch with `{judge}` alone. Those omitted
+	 * connection fields must mean "unchanged": the live dashboard keeps its daemon and token.
+	 */
+	it("keeps the live Open Design connection when a start only refreshes the judge", async () => {
+		const port = await freePort();
+		const first = await startServer(port, "127.0.0.1", {
+			openDesignDaemonUrl: daemonUrl(),
+			openDesignToken: DAEMON_TOKEN,
+		});
+		try {
+			resetRequests();
+			const judge: StatsJudgeProvider = () => Promise.reject(new Error("judge not exercised by this test"));
+			const refreshed = await startServer(port, "127.0.0.1", { judge });
+			expect(refreshed).toBe(first);
+
+			const base = `http://127.0.0.1:${first.port}`;
+			const statusResponse = await fetch(`${base}/api/open-design/status`);
+			expect(statusResponse.status).toBe(200);
+			const status = (await statusResponse.json()) as { reachable?: boolean };
+			expect(status.reachable).toBe(true);
+
+			const read = await fetch(`${base}/api/open-design/projects`);
+			expect(read.status).toBe(404);
+			await read.body?.cancel();
+			expect(requests).toContainEqual({
+				method: "GET",
+				path: "/api/projects",
+				authorization: `Bearer ${DAEMON_TOKEN}`,
+			});
+		} finally {
+			first.stop();
+		}
+	});
+
+	/** A handle stopped after its port was rebound must not evict the dashboard that replaced it. */
+	it("a stopped handle leaves the dashboard that replaced it serving", async () => {
+		const port = await freePort();
+		const first = await startServer(port, "127.0.0.1", { openDesignDaemonUrl: "http://127.0.0.1:1" });
+		try {
+			const second = await startServer(port, "127.0.0.1", {
+				openDesignDaemonUrl: daemonUrl(),
+				openDesignToken: DAEMON_TOKEN,
+			});
+			try {
+				expect(second).not.toBe(first);
+				first.stop();
+
+				const third = await startServer(port, "127.0.0.1", {
+					openDesignDaemonUrl: daemonUrl(),
+					openDesignToken: DAEMON_TOKEN,
+				});
+				try {
+					expect(third).toBe(second);
+					expect(third.reused).toBe(false);
+					const statusResponse = await fetch(`http://127.0.0.1:${third.port}/api/open-design/status`);
+					expect(statusResponse.status).toBe(200);
+					const status = (await statusResponse.json()) as { reachable?: boolean };
+					expect(status.reachable).toBe(true);
+				} finally {
+					third.stop();
+				}
+			} finally {
+				second.stop();
 			}
 		} finally {
 			first.stop();

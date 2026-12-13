@@ -96,8 +96,10 @@ export async function launchStatsDashboard(
 		});
 	} else {
 		requestedAddressIgnored = args.port !== activeStatsServer.port || args.host !== activeStatsServer.hostname;
-		// Resolves to the live in-process server; only re-registers the judge.
-		if (judge) await stats.startServer(activeStatsServer.port, activeStatsServer.hostname, { judge });
+		// An omitted connection is unchanged, so this returns the live in-process server after only
+		// re-registering the judge; keep the returned handle so a replacement is never left unowned.
+		if (judge)
+			activeStatsServer = await stats.startServer(activeStatsServer.port, activeStatsServer.hostname, { judge });
 	}
 
 	const url = stats.formatStatsDashboardUrl(activeStatsServer.hostname, activeStatsServer.port);

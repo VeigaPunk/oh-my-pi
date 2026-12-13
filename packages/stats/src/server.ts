@@ -806,22 +806,42 @@ export interface StatsServerHandle {
 // handle: probing our own port can time out under load and would then start
 // yet another dashboard on a fallback port.
 const activeServers = new Map<string, StatsServerHandle>();
+/** The Open Design connection one dashboard serves; an omitted field means "not set", never "cleared". */
+interface OpenDesignConnection {
+	daemonUrl?: string;
+	token?: string;
+	previewTimeoutMs?: number;
+}
 /**
  * Open Design connection each bound dashboard serves, so a second in-process start can tell "same
  * dashboard" from "same port, different daemon". Without it the cached handle would keep answering
  * with the first host's daemon URL and token after the operator changed the setting.
  */
-const activeServerConnections = new WeakMap<StatsServerHandle, string>();
+const activeServerConnections = new WeakMap<StatsServerHandle, OpenDesignConnection>();
 /** Dashboards bound by this process (any port); background ingest stops when the last one does. */
 let liveServers = 0;
 
-/** Identity of the Open Design connection a start request asks for. */
-function openDesignConnectionSignature(options: StartServerOptions): string {
-	return JSON.stringify([
-		options.openDesignDaemonUrl ?? null,
-		options.openDesignToken ?? null,
-		options.openDesignPreviewTimeoutMs ?? null,
-	]);
+/**
+ * The connection fields a start request sets; omitted ones stay absent so a reuse keeps what the live
+ * dashboard serves.
+ */
+function providedOpenDesignConnection(options: StartServerOptions): OpenDesignConnection {
+	const connection: OpenDesignConnection = {};
+	if (options.openDesignDaemonUrl !== undefined) connection.daemonUrl = options.openDesignDaemonUrl;
+	if (options.openDesignToken !== undefined) connection.token = options.openDesignToken;
+	if (options.openDesignPreviewTimeoutMs !== undefined) {
+		connection.previewTimeoutMs = options.openDesignPreviewTimeoutMs;
+	}
+	return connection;
+}
+
+/** True when every field the start request provides matches what the live dashboard serves. */
+function openDesignConnectionMatches(live: OpenDesignConnection, provided: OpenDesignConnection): boolean {
+	return (
+		(provided.daemonUrl === undefined || provided.daemonUrl === live.daemonUrl) &&
+		(provided.token === undefined || provided.token === live.token) &&
+		(provided.previewTimeoutMs === undefined || provided.previewTimeoutMs === live.previewTimeoutMs)
+	);
 }
 
 export interface StartServerOptions {
@@ -847,14 +867,19 @@ export async function startServer(
 	options: StartServerOptions = {},
 ): Promise<StatsServerHandle> {
 	if (options.judge) setStatsJudgeProvider(options.judge);
-	const connection = openDesignConnectionSignature(options);
+	// A launch that omits a connection field (`/stats` again, only refreshing the judge) keeps what the
+	// live dashboard serves; only a field it sets differently asks for a rebind.
+	let connection = providedOpenDesignConnection(options);
 	const requestedKey = `${hostname}:${port}`;
 	if (port !== 0) {
 		const active = activeServers.get(requestedKey);
 		if (active) {
-			if (activeServerConnections.get(active) === connection) return active;
+			const live = activeServerConnections.get(active) ?? {};
+			if (openDesignConnectionMatches(live, connection)) return active;
 			// Same port, different daemon: a caller in this process changed the operator's connection, so
-			// replace the dashboard instead of serving the stale one from the same port.
+			// replace the dashboard instead of serving the stale one from the same port. The rebind keeps
+			// the fields this request omitted, since "unchanged" is the only reading that does not drop them.
+			connection = { ...live, ...connection };
 			active.stop();
 		}
 	}
@@ -869,7 +894,8 @@ export async function startServer(
 			port: boundPort,
 			reused: false,
 			stop: () => {
-				for (const key of keys) activeServers.delete(key);
+				// A handle replaced on its port must not evict the live replacement a later start returned.
+				for (const key of keys) if (activeServers.get(key) === handle) activeServers.delete(key);
 				server.stop(true);
 				if (stopped) return;
 				stopped = true;
@@ -891,9 +917,9 @@ export async function startServer(
 		const server = bindDashboardServer(
 			port,
 			hostname,
-			options.openDesignDaemonUrl,
-			options.openDesignToken,
-			options.openDesignPreviewTimeoutMs,
+			connection.daemonUrl,
+			connection.token,
+			connection.previewTimeoutMs,
 		);
 		if (server) return register(server);
 		claim = await recoverStatsPort(port, hostname);
@@ -903,21 +929,15 @@ export async function startServer(
 		const server = bindDashboardServer(
 			port,
 			hostname,
-			options.openDesignDaemonUrl,
-			options.openDesignToken,
-			options.openDesignPreviewTimeoutMs,
+			connection.daemonUrl,
+			connection.token,
+			connection.previewTimeoutMs,
 		);
 		if (server) return register(server);
 	}
 	logger.warn("Stats dashboard port is held by another process; serving on an ephemeral port", { hostname, port });
 	return register(
-		createDashboardServer(
-			0,
-			hostname,
-			options.openDesignDaemonUrl,
-			options.openDesignToken,
-			options.openDesignPreviewTimeoutMs,
-		),
+		createDashboardServer(0, hostname, connection.daemonUrl, connection.token, connection.previewTimeoutMs),
 	);
 }
 
