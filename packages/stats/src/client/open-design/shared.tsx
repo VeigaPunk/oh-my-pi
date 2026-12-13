@@ -1,5 +1,5 @@
 import { OpenDesignBrowserError } from "@oh-my-pi/open-design/browser";
-import { OUTCOME_UNKNOWN_HINT } from "@oh-my-pi/open-design/contract";
+import { OUTCOME_UNKNOWN_HINT, PAYMENT_REQUIRED_HINT } from "@oh-my-pi/open-design/contract";
 import { toError } from "@oh-my-pi/pi-utils/type-guards";
 import { LoaderCircle } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -112,12 +112,17 @@ export function useAction(): ActionState {
 
 /**
  * A write whose answer was lost may have committed; the hint keeps a human from
- * retrying it as if the daemon had refused. Exported so a view that rewraps a write
- * failure keeps the flag's message instead of dropping it.
+ * retrying it as if the daemon had refused. A `PAYMENT_REQUIRED` refusal reads as
+ * a billing problem, not a broken request. Exported so a view that rewraps a write
+ * failure keeps the hint instead of dropping it.
  */
 export function writeErrorText(error: Error): string {
-	if (!(error instanceof OpenDesignBrowserError) || error.outcomeUnknown !== true) return error.message;
-	return error.message.endsWith(OUTCOME_UNKNOWN_HINT) ? error.message : `${error.message} ${OUTCOME_UNKNOWN_HINT}`;
+	if (!(error instanceof OpenDesignBrowserError)) return error.message;
+	let text = error.message;
+	if (error.code === "PAYMENT_REQUIRED" && !text.includes(PAYMENT_REQUIRED_HINT))
+		text = `${text} ${PAYMENT_REQUIRED_HINT}`;
+	if (error.outcomeUnknown === true && !text.endsWith(OUTCOME_UNKNOWN_HINT)) text = `${text} ${OUTCOME_UNKNOWN_HINT}`;
+	return text;
 }
 
 /** Inline result line under an action: spinner, error, or success notice. */

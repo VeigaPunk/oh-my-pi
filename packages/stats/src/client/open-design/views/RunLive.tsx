@@ -1,3 +1,4 @@
+import { PAYMENT_REQUIRED_HINT, PROVIDER_PAYMENT_REQUIRED } from "@oh-my-pi/open-design/contract";
 import { toError } from "@oh-my-pi/pi-utils/type-guards";
 import { ArrowLeft, RotateCw, Square, Wrench } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -250,6 +251,11 @@ export function RunLive({ runId, active, onBack, onOpenProject }: RunLiveProps) 
 										},
 									]}
 								/>
+								{data.errorCode === PROVIDER_PAYMENT_REQUIRED && (
+									<div className="od-error od-run-billing" role="alert">
+										{PAYMENT_REQUIRED_HINT}
+									</div>
+								)}
 								<div className="od-run-json">
 									<JsonBlock data={data} title="Raw run JSON" initialCollapsed />
 								</div>

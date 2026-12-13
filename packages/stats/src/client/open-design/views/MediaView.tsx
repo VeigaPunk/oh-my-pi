@@ -38,7 +38,7 @@ import {
 } from "../model";
 import { ActionStatus, Field, type OdViewProps, useAction } from "../shared";
 import type { AudioKind, GenerateMediaRequest, OdCloudMediaModels, OdMediaModel, OdMediaModels } from "../types";
-import { OD_MEDIA_TASK_COLUMNS } from "./media-tasks";
+import { MediaBilling, OD_MEDIA_TASK_COLUMNS } from "./media-tasks";
 import "./media.css";
 
 type Surface = GenerateMediaRequest["surface"];
@@ -460,7 +460,8 @@ export function MediaGenerationForm({
 		void generation.run(async () => {
 			const receipt = await generateOdMedia(projectId, body);
 			if (mounted.current) setWatchTaskId(receipt.taskId);
-			return `Submitted ${receipt.taskId} (${receipt.status})`;
+			// The watch panel below carries the live status; a status frozen at submit time would contradict it.
+			return `Submitted ${receipt.taskId}`;
 		});
 	};
 
@@ -917,6 +918,7 @@ function MediaWatchPanel({ taskId, active }: { taskId: string; active: boolean }
 							{MEDIA_NEXT_STEP_HINTS[watch.error.nextStep]}
 						</div>
 					)}
+					<MediaBilling billingReason={watch.error?.billingReason} rechargeUrl={watch.error?.rechargeUrl} />
 					<div className="micro muted">This dashboard never retries a generation automatically.</div>
 				</div>
 			)}

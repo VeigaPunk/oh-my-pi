@@ -501,6 +501,10 @@ export interface MediaTaskRow {
 	placeholder: boolean;
 	errorMessage: string | null;
 	nextStep: MediaFailureNextStep | null;
+	/** Daemon billing reason (`insufficient_balance`, …) when the provider refused the task for billing. */
+	billingReason: string | null;
+	/** Proxy-carried recharge link; render it through `MediaBilling`, which re-checks it before linking. */
+	rechargeUrl: string | null;
 }
 
 export function mediaTaskRows(tasks: readonly ProjectMediaTask[]): MediaTaskRow[] {
@@ -517,6 +521,8 @@ export function mediaTaskRows(tasks: readonly ProjectMediaTask[]): MediaTaskRow[
 		placeholder: isPlaceholderMediaFile(task.file),
 		errorMessage: task.error?.message ?? null,
 		nextStep: task.error?.nextStep ?? null,
+		billingReason: task.error?.billingReason || null,
+		rechargeUrl: task.error?.rechargeUrl || null,
 	}));
 }
 

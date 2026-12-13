@@ -238,6 +238,12 @@
 	align-self: flex-start;
 }
 
+/* A short key/value list (connection, project meta) shares a wide card: let its few
+   items take the row instead of wrapping URLs and dates inside empty 140px tracks. */
+.od-page .kv {
+	grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+}
+
 .od-error {
 	padding: 10px 14px;
 	border: 1px solid var(--bad);

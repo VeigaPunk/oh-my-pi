@@ -130,13 +130,35 @@ describe.skipIf(skipped !== null || daemonSkip !== null)("Open Design dashboard 
 	let browser: CdpBrowser;
 	let page: CdpPage;
 	let profile: TempDir;
+	/** The imported project works in this folder in place, so it must outlive the import case. */
+	let importFolder: TempDir;
 	/** Name of a project this run created, so assertions never depend on other data. */
 	const projectName = `e2e dashboard ${crypto.randomUUID().slice(0, 8)}`;
 	/** The same project's id, resolved from the Media tab's own selector. */
 	let projectId = "";
+	/** Page URL of the imported project, whose `index.html` gives it a scoped preview. */
+	let importedUrl = "";
+	/** Routines this run created on the daemon; removed again in `afterAll`. */
+	const routineIds: string[] = [];
 
-	async function shot(name: string): Promise<void> {
+	async function shot(name: string, scrollTo?: string): Promise<void> {
 		await fs.mkdir(shotsDir, { recursive: true });
+		if (scrollTo !== undefined) {
+			await page.evaluate(
+				`document.querySelector(${JSON.stringify(scrollTo)})?.scrollIntoView({ block: "center" })`,
+			);
+		}
+		// Let any render the last interaction scheduled commit, so its entrance animations exist before the check.
+		await page.evaluate(`(() => {
+	const { promise, resolve } = Promise.withResolvers();
+	requestAnimationFrame(() => requestAnimationFrame(resolve));
+	return promise;
+})()`);
+		// Cards fade and rise in; a shot taken mid-entrance records washed-out content, not the page.
+		await page.waitFor<boolean>(
+			`document.getAnimations().every(animation => animation.playState !== "running" || animation.effect?.getComputedTiming().iterations === Infinity)`,
+			`entrance animations to settle before ${name}`,
+		);
 		const bytes = await page.screenshot(path.join(shotsDir, `${name}.png`));
 		expect(bytes).toBeGreaterThan(2_000);
 	}
@@ -166,16 +188,24 @@ describe.skipIf(skipped !== null || daemonSkip !== null)("Open Design dashboard 
 		if (probe?.ok !== true) throw new Error(`OMP_E2E_OD_URL is not a reachable daemon: ${daemonUrl}`);
 		server = await startServer(DASHBOARD_PORT, "127.0.0.1", { openDesignDaemonUrl: daemonUrl });
 		profile = TempDir.createSync("pi-stats-e2e-chrome-");
+		importFolder = TempDir.createSync("pi-stats-e2e-import-");
 		browser = await launchBrowser({ executablePath: chromiumPath, profileDir: profile.path() });
 		page = await browser.page(`${dashUrl()}/#/open-design?range=24h`);
 		await page.waitFor<boolean>(`document.querySelector(".od-page") !== null`, "the Open Design page", 30_000);
 	});
 
 	afterAll(async () => {
+		for (const id of routineIds) {
+			await fetch(`${daemonUrl}/api/routines/${id}`, {
+				method: "DELETE",
+				signal: AbortSignal.timeout(10_000),
+			}).catch(() => {});
+		}
 		await page?.close();
 		await browser?.close();
 		server?.stop();
 		profile?.removeSync();
+		importFolder?.removeSync();
 	});
 
 	function dashUrl(): string {
@@ -233,9 +263,8 @@ describe.skipIf(skipped !== null || daemonSkip !== null)("Open Design dashboard 
 	}, 120_000);
 
 	it("imports a folder through the Import tab and previews it inside a sandboxed scope", async () => {
-		using folder = TempDir.createSync("pi-stats-e2e-import-");
 		await Bun.write(
-			path.join(folder.path(), "index.html"),
+			path.join(importFolder.path(), "index.html"),
 			'<!doctype html><html><body><h1>imported preview</h1><script>document.body.dataset.ran="1"</script></body></html>',
 		);
 		await openTab(TABS[12]);
@@ -243,7 +272,9 @@ describe.skipIf(skipped !== null || daemonSkip !== null)("Open Design dashboard 
 			`document.querySelector("form.od-form input.input") !== null`,
 			"the folder import form",
 		);
-		expect(await page.evaluate<boolean>(setInputValueAt("form.od-form input.input", 0, folder.path()))).toBe(true);
+		expect(await page.evaluate<boolean>(setInputValueAt("form.od-form input.input", 0, importFolder.path()))).toBe(
+			true,
+		);
 		expect(
 			await page.evaluate<boolean>(setInputValueAt("form.od-form input.input", 1, `e2e import ${projectName}`)),
 		).toBe(true);
@@ -279,6 +310,7 @@ describe.skipIf(skipped !== null || daemonSkip !== null)("Open Design dashboard 
 		// may not happen — that is what keeps the preview in an opaque origin.
 		expect(cspDirectives(scoped.headers.get("content-security-policy"))).toContain("sandbox allow-scripts");
 		expect(await bodyText()).toContain("Export");
+		importedUrl = await page.evaluate<string>("location.href");
 		await shot("project-detail-imported-preview");
 	}, 120_000);
 
@@ -363,7 +395,7 @@ describe.skipIf(skipped !== null || daemonSkip !== null)("Open Design dashboard 
 			expect(watch.text).toContain("Synthetic media");
 			expect(watch.alerts.join("\n")).toContain("Placeholder output — not a deliverable.");
 			expect(watch.alerts.join("\n")).toContain("intentionally produced a stub file");
-			await shot("media-placeholder-done");
+			await shot("media-placeholder-done", ".od-media-watch");
 
 			// The confirmation covered exactly one submission: it is cleared again.
 			const cleared = await page.evaluate<boolean>(
@@ -392,10 +424,195 @@ describe.skipIf(skipped !== null || daemonSkip !== null)("Open Design dashboard 
 			}).then(async response => (await response.json()) as { tasks?: Array<{ taskId?: string; status?: string }> });
 			expect(task.tasks?.find(entry => entry.taskId === taskId)?.status).toBe("done");
 			expect(pollsAfterDone).toBeGreaterThan(0);
-			await shot("media-watch-terminal");
+			await shot("media-watch-terminal", ".od-media-watch");
 		},
 		180_000,
 	);
+
+	it.skipIf(mediaSkip !== null)(
+		"keeps a finished watch on screen across hide and show without polling it again",
+		async () => {
+			const isWait = (request: { url: string }) =>
+				request.url.includes("/media/tasks/") && request.url.endsWith("/wait");
+			const taskId = await page.evaluate<string>(`document.querySelector(".od-media-watch .mono").textContent`);
+			const before = page.requests().filter(isWait).length;
+
+			// Visited dashboard pages stay mounted but hidden: leaving Open Design for another page hides the
+			// Media view (its watch sees `active: false`), and coming back shows the same instance again.
+			const goTo = (label: string) => `(() => {
+	const row = [...document.querySelectorAll(".sidebar .nav-row")].find(node => node.querySelector(".nav-row-label")?.textContent === ${JSON.stringify(label)});
+	if (!row) return false;
+	row.click();
+	return true;
+})()`;
+			expect(await page.evaluate<boolean>(goTo("Overview"))).toBe(true);
+			await page.waitFor<boolean>(
+				`document.querySelector(".od-page")?.closest("[hidden]") !== null`,
+				"the Open Design page to be hidden",
+			);
+			expect(await page.evaluate<boolean>(goTo("Open Design"))).toBe(true);
+			await page.waitFor<boolean>(
+				`document.querySelector(".od-page")?.closest("[hidden]") === null`,
+				"the Open Design page to be shown again",
+			);
+			const panel = await page.waitFor<string>(
+				`(() => {
+	const panel = document.querySelector(".od-media-watch");
+	return panel && panel.querySelector(".mono")?.textContent === ${JSON.stringify(taskId)} ? panel.innerText : null;
+})()`,
+				"the same finished watch after showing the tab again",
+			);
+			expect(panel).toContain("done");
+			expect(panel).toContain("Synthetic media");
+			expect(panel).toContain("Not polling.");
+			expect(panel).not.toContain("Watching for progress");
+			// Proving the absence of a poll needs a real window: a restarted loop would send its first long poll
+			// from the effect that just committed, so two frames plus a short margin of the page's own clock is enough.
+			await page.evaluate(`(() => {
+	const { promise, resolve } = Promise.withResolvers();
+	requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 500)));
+	return promise;
+})()`);
+			expect(page.requests().filter(isWait).length).toBe(before);
+			await shot("media-watch-after-show", ".od-media-watch");
+		},
+		120_000,
+	);
+
+	it("shows a prompt template's body, copies it and seeds a project from it", async () => {
+		await openTab(TABS[6]);
+		expect(await page.evaluate<boolean>(clickByText(".segmented button", "Prompt templates"))).toBe(true);
+		await page.waitFor<boolean>(
+			`document.querySelector(".od-tile .od-tile-title") !== null`,
+			"the prompt tiles",
+			30_000,
+		);
+		const title = await page.evaluate<string>(`document.querySelector(".od-tile .od-tile-title").textContent`);
+		expect(await page.evaluate<boolean>(click(".od-tile"))).toBe(true);
+
+		// The list route strips the body; the drawer fetches the detail and shows it verbatim.
+		const prompt = await page.waitFor<string>(
+			`document.querySelector("pre.code-block")?.textContent || null`,
+			"the prompt body in the drawer",
+			30_000,
+		);
+		const params = await page.evaluate<{ id: string; surface: string }>(`(() => {
+	const od = new URLSearchParams(location.hash.slice(location.hash.indexOf("?") + 1)).get("od") ?? "";
+	const id = od.slice(od.indexOf("prompt:") + "prompt:".length);
+	const surface = [...document.querySelectorAll(".kv-item")].find(item => item.querySelector(".kv-key")?.textContent === "Surface")?.querySelector(".kv-value")?.textContent ?? "";
+	return { id, surface };
+})()`);
+		const detail = (await fetch(
+			`${daemonUrl}/api/prompt-templates/${params.surface}/${encodeURIComponent(params.id)}`,
+			{ signal: AbortSignal.timeout(15_000) },
+		).then(response => response.json())) as { promptTemplate?: { prompt?: string } };
+		expect(prompt).toBe(detail.promptTemplate?.prompt ?? "");
+
+		// The clipboard needs a focused document and the clipboard permission; headless Chromium has neither by default.
+		await browser.send("Browser.grantPermissions", {
+			origin: dashUrl(),
+			permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
+		});
+		await page.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+		expect(await page.evaluate<boolean>(clickByText("button", "Copy prompt"))).toBe(true);
+		await page.waitFor<boolean>(
+			`[...document.querySelectorAll("button")].some(node => node.textContent.trim() === "Copied")`,
+			"the Copied confirmation",
+		);
+		expect(await page.evaluate<string>("navigator.clipboard.readText()")).toBe(prompt);
+		await shot("templates-prompt-drawer");
+
+		expect(await page.evaluate<boolean>(clickByText("button", "Create project"))).toBe(true);
+		// Seeding opens the new project; its daemon metadata carries the template body for the first run.
+		const seededId = await page.waitFor<string>(
+			`(() => {
+	const od = new URLSearchParams(location.hash.slice(location.hash.indexOf("?") + 1)).get("od") ?? "";
+	return od.startsWith("projects/") ? od.slice("projects/".length) : null;
+})()`,
+			"the seeded project's page",
+			30_000,
+		);
+		await page.waitFor<boolean>(
+			`document.body.innerText.includes(${JSON.stringify(title)})`,
+			"the seeded project's name",
+			30_000,
+		);
+		const seeded = (await fetch(`${daemonUrl}/api/projects/${encodeURIComponent(seededId)}`, {
+			signal: AbortSignal.timeout(15_000),
+		}).then(response => response.json())) as {
+			project?: {
+				metadata?: { kind?: string; promptTemplate?: { id?: string; surface?: string; prompt?: string } };
+			};
+		};
+		expect(seeded.project?.metadata?.kind).toBe(params.surface);
+		expect(seeded.project?.metadata?.promptTemplate).toMatchObject({
+			id: params.id,
+			surface: params.surface,
+			prompt,
+		});
+	}, 120_000);
+
+	it("starts one routine from its own row without touching the others", async () => {
+		// Routines are created over the daemon API: the dashboard only lists and runs them. Both reuse this
+		// run's project and the stub `aider`, so a manual run costs nothing.
+		const suffix = crypto.randomUUID().slice(0, 8);
+		const names = [`e2e routine a ${suffix}`, `e2e routine b ${suffix}`];
+		for (const name of names) {
+			const created = await fetch(`${daemonUrl}/api/routines`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					name,
+					prompt: "say hello",
+					schedule: { kind: "daily", time: "09:00", timezone: "UTC" },
+					target: { mode: "reuse", projectId },
+					agentId: "aider",
+					enabled: false,
+				}),
+				signal: AbortSignal.timeout(15_000),
+			});
+			expect(created.status).toBe(201);
+			const body = (await created.json()) as { routine?: { id?: string } };
+			routineIds.push(String(body.routine?.id));
+		}
+
+		await openTab(TABS[11]);
+		const rowState = (name: string) => `(() => {
+	const row = [...document.querySelectorAll("tr")].find(node => node.innerText.includes(${JSON.stringify(name)}));
+	const button = row?.querySelector("button");
+	return row && button ? { label: button.textContent.trim(), disabled: button.disabled, status: row.querySelector(".od-action-status")?.textContent ?? null } : null;
+})()`;
+		await page.waitFor(rowState(names[1]), "both routine rows", 30_000);
+		page.clearRequests();
+		expect(
+			await page.evaluate<boolean>(`(() => {
+	const row = [...document.querySelectorAll("tr")].find(node => node.innerText.includes(${JSON.stringify(names[0])}));
+	const button = row?.querySelector("button");
+	if (!button) return false;
+	button.click();
+	return true;
+})()`),
+		).toBe(true);
+
+		await page.waitFor<boolean>(
+			`${rowState(names[0])}?.status === "Routine run started."`,
+			"the started routine's own notice",
+			30_000,
+		);
+		// The other row kept its own action: same label, still enabled, no borrowed notice.
+		expect(await page.evaluate(rowState(names[1]))).toEqual({ label: "Run now", disabled: false, status: null });
+		const runs = page
+			.requests()
+			.filter(request => request.method === "POST" && /\/routines\/[^/]+\/run$/.test(request.url));
+		expect(runs.map(request => decodeURIComponent(request.url.split("/routines/")[1] ?? ""))).toEqual([
+			`${routineIds[0]}/run`,
+		]);
+		const history = (await fetch(`${daemonUrl}/api/routines/${routineIds[0]}/runs`, {
+			signal: AbortSignal.timeout(15_000),
+		}).then(response => response.json())) as { runs?: Array<{ trigger?: string }> };
+		expect(history.runs?.map(run => run.trigger)).toEqual(["manual"]);
+		await shot("routines-run-started");
+	}, 120_000);
 
 	it("recovers a write after the dashboard restarts, without a reload", async () => {
 		await openTab(TABS[1]);
@@ -429,5 +646,79 @@ describe.skipIf(skipped !== null || daemonSkip !== null)("Open Design dashboard 
 		expect(stale).toContain(403);
 		expect(stale).toContain(200);
 		await shot("projects-after-restart");
+	}, 120_000);
+
+	it("re-mints a held preview scope as soon as a write proves the dashboard restarted", async () => {
+		const frameSrc = `document.querySelector("iframe[src*='/api/open-design/preview/']")?.getAttribute("src") ?? null`;
+		await page.evaluate(`location.href = ${JSON.stringify(importedUrl)}`);
+		const before = await page.waitFor<string>(frameSrc, "the imported project's scoped preview", 30_000);
+		expect((await fetch(`${dashUrl()}${before}`)).status).toBe(200);
+
+		server.stop();
+		server = await startServer(DASHBOARD_PORT, "127.0.0.1", { openDesignDaemonUrl: daemonUrl });
+		// Scopes live in the stats-server process: the held one died with it.
+		expect((await fetch(`${dashUrl()}${before}`)).status).not.toBe(200);
+
+		// Any write from the page meets the stale token first; that refusal is what re-mints the preview at once,
+		// well before the scope's own expiry check would notice.
+		page.clearRequests();
+		expect(await page.evaluate<boolean>(clickByText("button", "Duplicate"))).toBe(true);
+		await page.waitFor<boolean>(
+			`document.body.innerText.includes("Duplicated as")`,
+			"the duplicate to succeed after the token refresh",
+			30_000,
+		);
+		const after = await page.waitFor<string>(
+			`(() => { const src = ${frameSrc}; return src && src !== ${JSON.stringify(before)} ? src : null; })()`,
+			"a fresh preview scope",
+			30_000,
+		);
+		expect((await fetch(`${dashUrl()}${after}`)).status).toBe(200);
+		const duplicates = page
+			.requests()
+			.filter(request => request.method === "POST" && request.url.endsWith("/duplicate"))
+			.map(request => request.status);
+		expect(duplicates).toEqual([403, 200]);
+		await page.waitFor<boolean>(
+			`(() => { const frame = document.querySelector("iframe[src*='/api/open-design/preview/']"); return frame?.contentDocument === null; })()`,
+			"the re-minted preview to stay in its opaque sandbox",
+		);
+		await shot("project-preview-reminted", "iframe");
+	}, 120_000);
+
+	it("streams an export through the save picker into the chosen file", async () => {
+		// Headless Chromium cannot show the native save dialog, so the picker is answered with a real
+		// origin-private file handle: the export still streams through a genuine FileSystemWritableFileStream,
+		// only the dialog itself is skipped.
+		await page.evaluate(`(() => {
+	window.__e2eSaves = [];
+	window.showSaveFilePicker = async ({ suggestedName }) => {
+		window.__e2eSaves.push(suggestedName);
+		const root = await navigator.storage.getDirectory();
+		return root.getFileHandle("e2e-export-" + suggestedName, { create: true });
+	};
+	return true;
+})()`);
+		page.clearRequests();
+		expect(await page.evaluate<boolean>(clickByText("button", "HTML"))).toBe(true);
+		const notice = await page.waitFor<string>(
+			`[...document.querySelectorAll(".od-action-status")].map(node => node.textContent).find(text => text.startsWith("Downloaded ")) ?? null`,
+			"the export to finish",
+			60_000,
+		);
+		const saves = await page.evaluate<string[]>("window.__e2eSaves");
+		expect(saves).toEqual(["index.html"]);
+		const saved = await page.evaluate<string>(`(async () => {
+	const root = await navigator.storage.getDirectory();
+	const handle = await root.getFileHandle("e2e-export-index.html");
+	return (await handle.getFile()).text();
+})()`);
+		expect(saved).toContain("imported preview");
+		const exports = page.requests().filter(request => request.method === "POST" && request.url.endsWith("/export"));
+		expect(exports.map(request => request.status)).toEqual([200]);
+		// No blob fallback: a streamed save never creates an object URL download.
+		expect(page.requests().some(request => request.url.startsWith("blob:"))).toBe(false);
+		expect(notice).toMatch(/^Downloaded \S+/);
+		await shot("project-export-streamed", "#od-export-help");
 	}, 120_000);
 });
