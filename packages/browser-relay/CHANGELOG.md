@@ -2,14 +2,17 @@
 
 ## [Unreleased]
 
-## [19.6.0] - 2026-12-12
-
 ### Added
 
 - Added an Open Design side-panel mode with authenticated relay access, page and element clipping, streaming design runs, project previews and exports, plugin application, and searchable design-system, skill and plugin libraries.
 - Open Design previews use project-scoped capabilities for HTML with sibling assets, run logs show human-readable stages and merged assistant output with a Raw toggle, and terminal run status is shown once. Closing the panel stops its Open Design work; reconnecting revokes old preview scopes and mints fresh ones.
 - "Apply on next run" names the plugin on the selected project's next accepted design run, where Open Design resolves and stores the immutable snapshot; it does not rewrite project metadata or start a run by itself.
 - New-project clips carry a per-capture idempotency key, captures exclude omp's overlay element, and screenshots come from the clipped tab even if another tab was selected meanwhile.
+
+## [19.6.0] - 2026-12-12
+
+### Added
+
 - Use `/fast` and `/ultrafast` in panel-owned chats to toggle speed, or add `on` or `off` to set it explicitly.
 
 ## [19.4.9] - 2026-12-08

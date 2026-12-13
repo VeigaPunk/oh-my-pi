@@ -2,13 +2,16 @@
 
 ## [Unreleased]
 
-## [19.6.0] - 2026-12-12
-
 ### Added
 
 - Added the `open_design` agent tool for a local Open Design daemon: projects, runs, previews, exports, deploys, design systems, skills, plugins, templates, brands, live artifacts, media tasks, imports, critique, automations, and clips. It is disabled by default behind `openDesign.enabled`; `openDesign.daemonUrl`, `OD_DAEMON_URL`, and `OD_API_TOKEN` configure the daemon.
 - Added `omp open-design` for the same Open Design actions from the terminal, with kebab-case actions and `run`, `get-run`, and `export` aliases.
 - The browser relay and the stats dashboard admit scope-served Open Design preview files (`/api/open-design/preview/<scope>/<path>`) without the host's own credential, so a sandboxed iframe can render a multi-file project preview; the unguessable, project-bound, 30-minute scope is the capability, and the stats mount still requires a loopback peer.
+
+## [19.6.0] - 2026-12-12
+
+### Added
+
 - Choose `/effort persistent` or `--thinking persistent` on supported Codex models such as GPT-6.3 Astra for long-running work with a renewable task deadline.
 - Read a file or directory at a Git revision with `git://show/<rev>:<path>`, without checking it out.
 - Set `compat.uncachedInstructions: false` in `models.yml` for an OpenAI Responses proxy that rejects `developer` messages; GPT-6.2 and later then send system prompts in `instructions` ([#22716](https://github.com/can1357/oh-my-pi/pull/22716) by [@TatsukiMeng](https://github.com/TatsukiMeng))
