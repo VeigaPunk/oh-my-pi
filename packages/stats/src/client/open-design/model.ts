@@ -3,6 +3,7 @@
  * tones, search, and safe rendering of daemon-provided values.
  */
 
+import { PREVIEW_SCOPE_TTL_MS } from "@oh-my-pi/open-design/contract";
 import type { Tone } from "../ui/Badge";
 import type {
 	AudioKind,
@@ -210,6 +211,25 @@ export function shouldRefreshPreviewScope(
 	windowMs = PREVIEW_SCOPE_REFRESH_WINDOW_MS,
 ): boolean {
 	return !scope || !Number.isFinite(scope.expiresAt) || scope.expiresAt - nowMs <= windowMs;
+}
+
+/**
+ * Re-anchor a freshly minted preview scope's expiry on this browser's clock. The server stamps
+ * `expiresAt` with its own clock, which need not agree with ours; a mint always produces a fresh
+ * scope, so a lifetime inside the refresh window can only mean the server clock lags, and a lifetime
+ * beyond the known TTL can only mean it leads. Trust the known TTL in the first case, cap at the TTL
+ * in the second, and otherwise keep the shorter (safe) observation.
+ */
+export function localizePreviewScope<T extends Pick<OpenDesignPreviewScope, "expiresAt">>(
+	scope: T,
+	nowMs = Date.now(),
+): T {
+	const observed = scope.expiresAt - nowMs;
+	const lifetime =
+		!Number.isFinite(observed) || observed <= PREVIEW_SCOPE_REFRESH_WINDOW_MS
+			? PREVIEW_SCOPE_TTL_MS
+			: Math.min(observed, PREVIEW_SCOPE_TTL_MS);
+	return { ...scope, expiresAt: nowMs + lifetime };
 }
 
 /** Why one export format can or cannot run for the selected project file. */

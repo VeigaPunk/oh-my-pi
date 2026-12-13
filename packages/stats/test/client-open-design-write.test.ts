@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { OPEN_DESIGN_SESSION_PATH, OPEN_DESIGN_TOKEN_HEADER, STATS_ACTION_HEADER } from "../src/open-design-protocol";
 import { createOdSessionStore, createOdTokenFetch } from "../src/client/open-design/client";
+import { odPreviewScopeEpoch } from "../src/client/open-design/invalidate";
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -35,6 +36,62 @@ describe("Open Design write token", () => {
 		expect((await post("/api/open-design/projects/1/duplicate", { method: "POST" })).status).toBe(200);
 		// Stale token, then stale token again for the previous request's retry, then the fresh one.
 		expect(sent).toEqual(["first-process", "first-process", "second-process"]);
+	});
+
+	it("bumps the preview-scope epoch only when the dashboard's token is stale", async () => {
+		// Scopes are minted by the stats-server process: only the dashboard's own
+		// stale-token answer proves the process that minted them is gone.
+		let issued = "first-process";
+		const restarted: (string | null)[] = [];
+		const restartedFetch: Fetch = async (input, init) => {
+			if (input === OPEN_DESIGN_SESSION_PATH) return Response.json({ token: issued });
+			const token = new Headers(init?.headers).get(OPEN_DESIGN_TOKEN_HEADER);
+			restarted.push(token);
+			if (token === "first-process") {
+				// The dashboard restarted after the page read its token: refuse it as stale.
+				issued = "second-process";
+				return Response.json({ error: { code: "FORBIDDEN", message: "stale" } }, { status: 403, headers: STALE });
+			}
+			return Response.json({ ok: true });
+		};
+		const initial = odPreviewScopeEpoch();
+		expect((await page(restartedFetch)("/api/open-design/projects/1/duplicate", { method: "POST" })).status).toBe(
+			200,
+		);
+		expect(restarted).toEqual(["first-process", "second-process"]);
+		expect(odPreviewScopeEpoch()).toBe(initial + 1);
+
+		// A daemon 403 is not the dashboard's stale-token answer: no retry, no reset.
+		const refused: (string | null)[] = [];
+		let refusedSessions = 0;
+		const refusedFetch: Fetch = async (input, init) => {
+			if (input === OPEN_DESIGN_SESSION_PATH) {
+				refusedSessions++;
+				return Response.json({ token: "valid" });
+			}
+			refused.push(new Headers(init?.headers).get(OPEN_DESIGN_TOKEN_HEADER));
+			return Response.json(
+				{ error: { code: "FORBIDDEN", message: "the daemon refused this project" } },
+				{ status: 403 },
+			);
+		};
+		const beforeDaemon = odPreviewScopeEpoch();
+		expect((await page(refusedFetch)("/api/open-design/projects/p1/deploy", { method: "POST" })).status).toBe(403);
+		expect(odPreviewScopeEpoch()).toBe(beforeDaemon);
+		expect(refused).toEqual(["valid"]);
+		expect(refusedSessions).toBe(1);
+
+		// The fresh token is stale too, so both the first and the retried answer bump.
+		const refusedTwice: (string | null)[] = [];
+		const twiceFetch: Fetch = async (input, init) => {
+			if (input === OPEN_DESIGN_SESSION_PATH) return Response.json({ token: "stale" });
+			refusedTwice.push(new Headers(init?.headers).get(OPEN_DESIGN_TOKEN_HEADER));
+			return Response.json({ error: { code: "FORBIDDEN", message: "nope" } }, { status: 403, headers: STALE });
+		};
+		const beforeTwice = odPreviewScopeEpoch();
+		expect((await page(twiceFetch)("/api/open-design/projects", { method: "POST" })).status).toBe(403);
+		expect(refusedTwice).toEqual(["stale", "stale"]);
+		expect(odPreviewScopeEpoch()).toBe(beforeTwice + 2);
 	});
 
 	it("retries exactly once when the fresh token is also refused, then clears it", async () => {

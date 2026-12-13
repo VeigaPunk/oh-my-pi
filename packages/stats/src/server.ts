@@ -599,6 +599,11 @@ function denyOpenDesign(req: Request, url: URL, server: Server<undefined>, port:
 	return null;
 }
 
+/** Scope paths carry the capability itself, so logs name the shape, never the minted scope. */
+function loggablePath(pathname: string): string {
+	return isPreviewScopePath(pathname) ? `${OPEN_DESIGN_PREFIX}/preview/:scope/*` : pathname;
+}
+
 /** Copy a response, stamping the identity headers every dashboard response carries (streams included). */
 function withDashboardHeaders(response: Response, dashboardHeaders: Record<string, string>): Response {
 	const headers = new Headers(response.headers);
@@ -646,7 +651,7 @@ function createDashboardServer(
 		onError: (error, request) => {
 			const context = {
 				method: request.method,
-				path: new URL(request.url).pathname,
+				path: loggablePath(new URL(request.url).pathname),
 				error: String(error),
 			};
 			if (error instanceof OpenDesignError) logger.debug("Open Design call failed", context);
@@ -729,7 +734,7 @@ function createDashboardServer(
 				// Add the dashboard identity header to all responses.
 				return withDashboardHeaders(response, dashboardHeaders);
 			} catch (error) {
-				logger.error("Stats dashboard request failed", { path, error: String(error) });
+				logger.error("Stats dashboard request failed", { path: loggablePath(path), error: String(error) });
 				return Response.json(
 					{ error: error instanceof Error ? error.message : "Unknown error" },
 					{ status: 500, headers: dashboardHeaders },

@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import type { Server } from "bun";
+import { logger } from "@oh-my-pi/pi-utils";
 import type { StatsJudgeProvider } from "../src/frustration";
 import {
 	OPEN_DESIGN_TOKEN_HEADER,
@@ -304,6 +305,62 @@ describe("Open Design writes and stale tokens", () => {
 		]);
 	});
 
+	it("gates an ensureDir project read as a write", async () => {
+		resetRequests();
+		const server = await startServer(0, undefined, {
+			openDesignDaemonUrl: daemonUrl(),
+			openDesignToken: DAEMON_TOKEN,
+		});
+		try {
+			const base = `http://127.0.0.1:${server.port}`;
+			const token = await sessionToken(base);
+			const read = (query: string, headers: Record<string, string> = {}) =>
+				fetch(`${base}/api/open-design/projects/p1${query}`, { headers });
+
+			// `?ensureDir` materializes a directory on the daemon, so the read is a write:
+			// without the dashboard's action header and token it must never leave the proxy.
+			const bare = await read("?ensureDir=1");
+			expect(bare.status).toBe(403);
+			expect(bare.headers.get(OPEN_DESIGN_TOKEN_STALE_HEADER)).toBeNull();
+			await bare.body?.cancel();
+
+			const untokened = await read("?ensureDir=1", { origin: base, [STATS_ACTION_HEADER]: "1" });
+			expect(untokened.status).toBe(403);
+			expect(untokened.headers.get(OPEN_DESIGN_TOKEN_STALE_HEADER)).toBe("1");
+			await untokened.body?.cancel();
+
+			// Presence, not truthiness: the core router treats every `ensureDir` value as a write.
+			const zero = await read("?ensureDir=0", {
+				origin: base,
+				[STATS_ACTION_HEADER]: "1",
+				[OPEN_DESIGN_TOKEN_HEADER]: token,
+			});
+			expect(zero.status).toBe(404);
+			await zero.body?.cancel();
+
+			const admitted = await read("?ensureDir=1", {
+				origin: base,
+				[STATS_ACTION_HEADER]: "1",
+				[OPEN_DESIGN_TOKEN_HEADER]: token,
+			});
+			expect(admitted.status).toBe(404);
+			await admitted.body?.cancel();
+
+			// A plain project read stays a read: the page may load it without a write token.
+			const plain = await read("");
+			expect(plain.status).toBe(404);
+			await plain.body?.cancel();
+		} finally {
+			server.stop();
+		}
+		// Only the three authorized reads reached the daemon; the refused ones did not.
+		expect(requests).toEqual([
+			{ method: "GET", path: "/api/projects/p1", authorization: `Bearer ${DAEMON_TOKEN}` },
+			{ method: "GET", path: "/api/projects/p1", authorization: `Bearer ${DAEMON_TOKEN}` },
+			{ method: "GET", path: "/api/projects/p1", authorization: `Bearer ${DAEMON_TOKEN}` },
+		]);
+	});
+
 	/**
 	 * `/stats` and `/trace` start the dashboard from one process, so the second start finds the first handle by
 	 * `host:port`. If the operator changed `openDesign.daemonUrl` in between, returning that handle keeps the old
@@ -438,7 +495,9 @@ describe("Open Design scoped previews", () => {
 			const admitted = await fetch(`${base}/api/open-design/preview/${scope}/index.html`);
 			expect(admitted.status).toBe(200);
 			expect(await admitted.text()).toBe("<p>scoped</p>");
-			expect(admitted.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+			expect(admitted.headers.get("content-security-policy")).toBe(
+				"sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+			);
 			expect(admitted.headers.get("referrer-policy")).toBe("no-referrer");
 			expect(admitted.headers.get("cache-control")).toBe("no-store");
 
@@ -501,6 +560,40 @@ describe("Open Design scoped previews", () => {
 			await filePreview.body?.cancel();
 		} finally {
 			server.stop();
+			hangPreview = false;
+		}
+	});
+
+	it("keeps the minted preview scope out of request logs", async () => {
+		hangPreview = true;
+		resetRequests();
+		const debug = spyOn(logger, "debug").mockImplementation(() => {});
+		const warn = spyOn(logger, "warn").mockImplementation(() => {});
+		let server: StatsServerHandle | undefined;
+		try {
+			server = await startServer(0, undefined, {
+				openDesignDaemonUrl: daemonUrl(),
+				openDesignPreviewTimeoutMs: 80,
+			});
+			const base = `http://127.0.0.1:${server.port}`;
+			const token = await sessionToken(base);
+			const scope = await mintScope(base, token);
+			const response = await fetch(`${base}/api/open-design/preview/${scope}/index.html`);
+			expect(response.status).toBe(408);
+			await response.body?.cancel();
+
+			// The timeout is logged by the router's onError hook, which must name the route shape only.
+			const contexts = [...debug.mock.calls, ...warn.mock.calls]
+				.map(call => call[1])
+				.filter((context): context is Record<string, unknown> => typeof context === "object" && context !== null);
+			const loggedPaths = contexts.flatMap(context => (typeof context.path === "string" ? [context.path] : []));
+			expect(loggedPaths).toContain("/api/open-design/preview/:scope/*");
+			for (const loggedPath of loggedPaths) expect(loggedPath).toBe("/api/open-design/preview/:scope/*");
+			for (const context of contexts) expect(JSON.stringify(context)).not.toContain(scope);
+		} finally {
+			debug.mockRestore();
+			warn.mockRestore();
+			server?.stop();
 			hangPreview = false;
 		}
 	});

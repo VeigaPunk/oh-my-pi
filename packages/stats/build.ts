@@ -25,6 +25,9 @@ const indexHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <!-- The dashboard frames same-origin scoped previews; nothing else may be framed,
+         and a preview page may not navigate its own frame to another origin. -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'self'">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>omp stats</title>
     <script>

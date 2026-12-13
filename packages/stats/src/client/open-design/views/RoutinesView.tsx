@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { formatRelativeTime } from "../../data/formatters";
 import { useQuery } from "../../data/query";
 import { Badge, Card, type Column, EmptyState, LabelCell, QueryView, Table, TableSkeleton } from "../../ui";
@@ -13,21 +12,37 @@ const NO_ROUTINES = (
 	<EmptyState title="No routines" hint="Create routines in Open Design; they show up here to run on demand." />
 );
 
+/** One row's run action: its pending state and notice belong to that routine alone. */
+function RoutineRunButton({ routine }: { routine: OdRoutine }) {
+	const action = useAction();
+	return (
+		<div className="od-routine-actions">
+			<button
+				type="button"
+				className="btn"
+				data-size="sm"
+				data-variant="ghost"
+				disabled={action.pending}
+				onClick={event => {
+					event.stopPropagation();
+					void action.run(async () => {
+						await runOdRoutine(routine.id);
+						return "Routine run started.";
+					});
+				}}
+			>
+				{action.pending ? "Starting…" : "Run now"}
+			</button>
+			<ActionStatus action={action} />
+		</div>
+	);
+}
+
 export function RoutinesView({ active }: OdViewProps) {
 	const generation = useOdGeneration();
 	const routines = useQuery(["od", "routines", generation], ({ signal }) => getOdRoutines(signal), {
 		enabled: active,
 	});
-	const action = useAction();
-	const [statusId, setStatusId] = useState<string | null>(null);
-
-	const startRun = (id: string) => {
-		setStatusId(id);
-		void action.run(async () => {
-			await runOdRoutine(id);
-			return "Routine run started.";
-		});
-	};
 
 	const columns: Column<OdRoutine>[] = [
 		{
@@ -74,24 +89,7 @@ export function RoutinesView({ active }: OdViewProps) {
 			key: "run",
 			header: "Actions",
 			align: "right",
-			render: routine => (
-				<div className="od-routine-actions">
-					<button
-						type="button"
-						className="btn"
-						data-size="sm"
-						data-variant="ghost"
-						disabled={action.pending}
-						onClick={event => {
-							event.stopPropagation();
-							startRun(routine.id);
-						}}
-					>
-						{action.pending && statusId === routine.id ? "Starting…" : "Run now"}
-					</button>
-					{statusId === routine.id && <ActionStatus action={action} />}
-				</div>
-			),
+			render: routine => <RoutineRunButton routine={routine} />,
 		},
 	];
 

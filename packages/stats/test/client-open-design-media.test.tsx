@@ -71,6 +71,20 @@ describe("media task long-poll", () => {
 		]);
 	});
 
+	it("starts from an explicit initialSince cursor", async () => {
+		const bodies: WaitMediaTaskRequest[] = [];
+		await runMediaWatch({
+			taskId: "task-1",
+			signal: new AbortController().signal,
+			initialSince: 7,
+			wait: async (_taskId, body) => {
+				bodies.push(body);
+				return snapshot({ status: "done", nextSince: 9 });
+			},
+		});
+		expect(bodies).toEqual([{ since: 7, timeoutMs: 25_000 }]);
+	});
+
 	it("propagates a failed poll without retrying it", async () => {
 		let calls = 0;
 		await expect(
@@ -365,6 +379,129 @@ describe("media generation form", () => {
 
 			const generateCall = calls.find(call => call.url.endsWith("/media/generate"));
 			expect(generateCall?.body).toMatchObject({ confirm: true, surface: "image", model: "image/test-model" });
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+	});
+
+	it("resumes the media watch from its cursor after the page is hidden and shown again", async () => {
+		const domWindow = parseHTML('<html><body><div id="root"></div></body></html>').window;
+		Object.defineProperty(domWindow.HTMLElement.prototype, "options", {
+			configurable: true,
+			get(this: Element) {
+				return this.querySelectorAll("option");
+			},
+		});
+		installGlobal("window", domWindow);
+		installGlobal("document", domWindow.document);
+		installGlobal("navigator", domWindow.navigator);
+		installGlobal("Node", domWindow.Node);
+		installGlobal("Element", domWindow.Element);
+		installGlobal("HTMLElement", domWindow.HTMLElement);
+		installGlobal("SVGElement", domWindow.SVGElement);
+		installGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+		const waitBodies: Record<string, unknown>[] = [];
+		// Every poll after a `since:0` reply stays pending until the test settles
+		// it, so the loop is still in flight across the hide/show transition.
+		const pendingWaits: { resolve: (response: Response) => void; reject: (reason: unknown) => void }[] = [];
+		const abortError = () => Object.assign(new Error("The operation was aborted."), { name: "AbortError" });
+		const originalFetch = globalThis.fetch;
+		globalThis.fetch = (async (input: FetchInput, init?: FetchInit) => {
+			const url = input instanceof Request ? input.url : String(input);
+			const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
+			if (url === "/api/open-design/session") return Response.json({ token: "test-token" });
+			if (url === "/api/open-design/projects/proj-1/media/generate")
+				return Response.json({ taskId: "task-1", status: "running", startedAt: 1 });
+			if (url === "/api/open-design/media/tasks/task-1/wait") {
+				waitBodies.push(body ?? {});
+				if (body?.since === 0) return Response.json(snapshot({ progress: ["queued"], nextSince: 7 }));
+				const { promise, resolve, reject } = Promise.withResolvers<Response>();
+				pendingWaits.push({ resolve, reject });
+				const signal = init?.signal;
+				if (signal?.aborted) reject(abortError());
+				else signal?.addEventListener("abort", () => reject(abortError()), { once: true });
+				return await promise;
+			}
+			return Response.json({});
+		}) as typeof fetch;
+
+		try {
+			const container = domWindow.document.getElementById("root");
+			if (!container) throw new Error("Expected test root");
+			root = createRoot(container as unknown as Element);
+			const renderForm = async (formActive: boolean) => {
+				await act(async () => {
+					root?.render(
+						<MediaGenerationForm
+							active={formActive}
+							projectId="proj-1"
+							projectName="Demo project"
+							staticCatalog={staticCatalog}
+							cloudCatalog={null}
+						/>,
+					);
+				});
+			};
+			const flush = async () => {
+				await act(async () => {
+					const { promise, resolve } = Promise.withResolvers<void>();
+					setTimeout(resolve, 0);
+					await promise;
+				});
+			};
+			const flushUntil = async (condition: () => boolean, label: string) => {
+				for (let i = 0; i < 50 && !condition(); i++) await flush();
+				if (!condition()) throw new Error(`Expected ${label}`);
+			};
+			const findButton = (text: string) => {
+				const button = Array.from(domWindow.document.querySelectorAll("button")).find(candidate =>
+					candidate.textContent?.includes(text),
+				);
+				if (!button) throw new Error(`Expected a “${text}” button`);
+				return button;
+			};
+			const isDisabled = (element: Element) => {
+				const control = element as unknown as HTMLButtonElement;
+				return control.disabled === true || element.hasAttribute("disabled");
+			};
+
+			await renderForm(false);
+			await renderForm(true);
+
+			const confirm = domWindow.document.querySelector('input[type="checkbox"]');
+			if (!confirm) throw new Error("Expected the confirmation checkbox");
+			await act(async () => {
+				(confirm as unknown as HTMLInputElement).checked = true;
+				confirm.dispatchEvent(new domWindow.Event("click", { bubbles: true, cancelable: true }));
+			});
+			const generate = findButton("Generate");
+			expect(isDisabled(generate)).toBe(false);
+			await act(async () => {
+				(generate as unknown as HTMLButtonElement).click();
+			});
+
+			await flushUntil(() => waitBodies.length >= 2, "the first since:0/since:7 long-poll pair");
+			expect(waitBodies.slice(0, 2)).toEqual([
+				{ since: 0, timeoutMs: 25_000 },
+				{ since: 7, timeoutMs: 25_000 },
+			]);
+
+			const observed = waitBodies.length;
+			await renderForm(false);
+			await flush();
+			expect(domWindow.document.body.textContent ?? "").toContain("Watching paused while this page is hidden.");
+
+			await renderForm(true);
+			await flushUntil(() => waitBodies.length > observed, "the resumed long-poll");
+			// The resumed loop continues from the cursor it had reached; restarting would send since:0 again.
+			expect(waitBodies[observed]).toEqual({ since: 7, timeoutMs: 25_000 });
+
+			pendingWaits[pendingWaits.length - 1]?.resolve(
+				Response.json(snapshot({ status: "done", endedAt: 2, nextSince: 14 })),
+			);
+			await flush();
+			await flush();
 		} finally {
 			globalThis.fetch = originalFetch;
 		}
