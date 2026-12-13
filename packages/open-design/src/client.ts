@@ -28,13 +28,16 @@
 import { isRawResponse } from "./browser";
 import { handleClip } from "./clip";
 import {
+	isPromptTemplateSurface,
 	OPEN_DESIGN_PREFIX,
 	OPEN_DESIGN_ROUTES,
 	type OpenDesignAction,
 	type OpenDesignCallArgs,
 	type OpenDesignErrorCode,
 	type OpenDesignResponses,
+	type PromptTemplateSurface,
 } from "./contract";
+import { OpenDesignError } from "./errors";
 import { handleExport } from "./exports";
 import { generationBody, mediaResponse, waitBody } from "./media";
 import { isProjectRelativePath, isRecord, isSafeProjectId, JSON_BODY_LIMIT, redactPaths } from "./validation";
@@ -110,6 +113,7 @@ const DAEMON_PATHS: Partial<Record<OpenDesignAction, string>> = {
 	templates: "/api/templates",
 	designTemplates: "/api/design-templates",
 	promptTemplates: "/api/prompt-templates",
+	promptTemplate: "/api/prompt-templates/:surface/:id",
 	brands: "/api/brands",
 	brand: "/api/brands/:id",
 	liveArtifacts: "/api/live-artifacts",
@@ -198,6 +202,8 @@ export interface OpenDesignRequest {
 	id?: string;
 	/** `:name` route parameter (project-relative file path for previews). */
 	name?: string;
+	/** `:surface` route parameter (prompt templates); only `image` and `video` are accepted. */
+	surface?: PromptTemplateSurface;
 	/** Query parameters forwarded to the daemon. */
 	query?: Record<string, string>;
 	/** JSON body, or a ZIP `Blob`/`File` for `importClaudeDesign`. */
@@ -223,22 +229,7 @@ export interface OpenDesignClientOptions {
 	fetch?: (input: string, init?: RequestInit) => Promise<Response>;
 }
 
-/** Typed daemon failure: transport (`UNREACHABLE`/`TIMEOUT`), request rejection, or a bad response. */
-export class OpenDesignError extends Error {
-	readonly code: OpenDesignErrorCode;
-	/** HTTP status from the daemon or proxy; `0` when the request never got a response. */
-	readonly status: number;
-	/** A non-idempotent write may have committed before its response was lost; do not blindly retry it. */
-	readonly outcomeUnknown?: boolean;
-
-	constructor(code: OpenDesignErrorCode, message: string, status: number, options: { outcomeUnknown?: boolean } = {}) {
-		super(message);
-		this.name = "OpenDesignError";
-		this.code = code;
-		this.status = status;
-		if (options.outcomeUnknown === true) this.outcomeUnknown = true;
-	}
-}
+export { OpenDesignError } from "./errors";
 
 export class OpenDesignClient {
 	readonly #configuredUrl: string;
@@ -818,7 +809,9 @@ function fillPath(template: string, action: OpenDesignAction, options: OpenDesig
 	if (template.includes(":name")) {
 		throw new OpenDesignError("BAD_REQUEST", `Open Design action ${action} needs its file route`, 400);
 	}
-	const path = template.replace(":id", encodeURIComponent(requireId(options.id)));
+	let path = template;
+	if (path.includes(":surface")) path = path.replace(":surface", requireSurface(options.surface));
+	path = path.replace(":id", encodeURIComponent(requireId(options.id)));
 	if (path.includes(":")) {
 		throw new OpenDesignError("BAD_REQUEST", `Open Design action ${action} has an unresolved route`, 400);
 	}
@@ -1049,6 +1042,13 @@ function requestHeaders(source: ConstructorParameters<typeof Headers>[0] | undef
  * `encodeURIComponent`, which escapes it as `%3A` and keeps it inside one path segment. Path separators,
  * backslashes, control characters, whitespace, dot-only ids and anything over 128 characters stay refused.
  */
+function requireSurface(surface: unknown): PromptTemplateSurface {
+	if (!isPromptTemplateSurface(surface)) {
+		throw new OpenDesignError("BAD_REQUEST", "Open Design prompt-template surface must be image or video", 400);
+	}
+	return surface;
+}
+
 function requireId(id: string | undefined): string {
 	if (
 		typeof id !== "string" ||

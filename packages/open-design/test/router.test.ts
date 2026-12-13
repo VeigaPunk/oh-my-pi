@@ -468,6 +468,36 @@ describe("createOpenDesignRouter", () => {
 		}
 	});
 
+	it("forwards a prompt-template detail's surface and id", async () => {
+		const daemon = startDaemon(request => {
+			if (request.path === "/api/prompt-templates/video/clip-1") {
+				return Response.json({ promptTemplate: { id: "clip-1", surface: "video", prompt: "Slow dolly" } });
+			}
+			return new Response(`unexpected ${request.path}`, { status: 500 });
+		});
+		const router = routerFor(daemon.url);
+
+		const response = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/prompt-templates/video/clip-1`)));
+		expect(response.status).toBe(200);
+		const body = (await response.json()) as { promptTemplate: { prompt: string } };
+		expect(body.promptTemplate.prompt).toBe("Slow dolly");
+		expect(daemon.requests[0]?.path).toBe("/api/prompt-templates/video/clip-1");
+
+		const before = daemon.requests.length;
+		await proxyError(
+			await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}/prompt-templates/audio/clip-1`))),
+			400,
+			"BAD_REQUEST",
+		);
+		expect(daemon.requests).toHaveLength(before);
+
+		for (const path of ["/prompt-templates/video", "/prompt-templates/image/a/b"]) {
+			const missing = await mustRespond(router(proxyRequest(`${OPEN_DESIGN_PREFIX}${path}`)));
+			expect(missing.status).toBe(404);
+			await missing.body?.cancel();
+		}
+	});
+
 	it("forwards the run filters the pinned daemon reads and keeps `after` for the event stream", async () => {
 		const daemon = startDaemon(request => {
 			if (request.path === "/api/runs") return Response.json({ runs: [] });

@@ -14,6 +14,7 @@ import type {
 	GenerateMediaRequest,
 	GenerateMediaResponse,
 	Plugin,
+	PromptTemplateSurface,
 	Skill,
 	WaitMediaTaskRequest,
 	WaitMediaTaskResponse,
@@ -80,7 +81,7 @@ export interface OpenDesignRoute {
 
 /**
  * Proxy routes in CONTRACT.md order. Paths are relative to {@link OPEN_DESIGN_PREFIX}
- * and use `:id` / `:name` for path parameters; the router refuses any other path.
+ * and use `:id` / `:name` / `:surface` for path parameters; the router refuses any other path.
  */
 export const OPEN_DESIGN_ROUTES = {
 	status: { method: "GET", path: "/status" },
@@ -120,6 +121,7 @@ export const OPEN_DESIGN_ROUTES = {
 	templates: { method: "GET", path: "/templates" },
 	designTemplates: { method: "GET", path: "/design-templates" },
 	promptTemplates: { method: "GET", path: "/prompt-templates" },
+	promptTemplate: { method: "GET", path: "/prompt-templates/:surface/:id" },
 	brands: { method: "GET", path: "/brands" },
 	brand: { method: "GET", path: "/brands/:id" },
 	extractBrand: { method: "POST", path: "/brands/extract" },
@@ -141,6 +143,29 @@ export const OPEN_DESIGN_ROUTES = {
 
 export type OpenDesignAction = keyof typeof OPEN_DESIGN_ROUTES;
 
+/** Actions that answer with a server-sent event stream instead of JSON. */
+const STREAM_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
+	runEvents: true,
+	installPlugin: true,
+};
+
+/** Whether `action` answers with a server-sent event stream rather than a JSON body. */
+export function isStreamAction(action: OpenDesignAction): boolean {
+	return STREAM_ACTIONS[action] === true;
+}
+
+/** Actions the daemon scopes to one project through a required `query.projectId`. */
+const PROJECT_SCOPED_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
+	liveArtifacts: true,
+	liveArtifactPreview: true,
+	refreshLiveArtifact: true,
+};
+
+/** Whether `action` requires `query.projectId` before the daemon will answer it. */
+export function requiresProjectId(action: OpenDesignAction): boolean {
+	return PROJECT_SCOPED_ACTIONS[action] === true;
+}
+
 /** Every media route requires an id; only generation requires a body. */
 export type OpenDesignCallArgs<K extends OpenDesignAction, Options> = {
 	[A in OpenDesignAction]: A extends "generateMedia"
@@ -149,7 +174,9 @@ export type OpenDesignCallArgs<K extends OpenDesignAction, Options> = {
 			? [options: Options & { id: string; body?: WaitMediaTaskRequest }]
 			: A extends "mediaTasks"
 				? [options: Options & { id: string }]
-				: [options?: Options];
+				: A extends "promptTemplate"
+					? [options: Options & { id: string; surface: PromptTemplateSurface }]
+					: [options?: Options];
 }[K];
 
 export const MEDIA_CONFIRMATION_REQUIRED =
@@ -233,10 +260,6 @@ export interface OpenDesignProjectListDetails extends OpenDesignToolDetailsBase 
 export interface OpenDesignRunDetails extends OpenDesignToolDetailsBase {
 	kind: "run";
 	run: Run;
-	/** Completion progress in the range 0..1 when the daemon reports it. */
-	progress?: number;
-	/** Recent run event lines when available. */
-	events?: string[];
 }
 
 /** A submission receipt or a single wait snapshot. A receipt does not imply a file exists. */

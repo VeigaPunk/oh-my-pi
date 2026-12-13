@@ -1,7 +1,9 @@
 # Open Design integration — shared contract
 
 Upstream pinned: `nexu-io/open-design@5898d2fe` (v0.27.4, 2026-12-10; daemon routes in
-`apps/daemon/src/server.ts` and DTOs in `packages/contracts/src/api/`).
+`apps/daemon/src/routes/**` plus the single-file `brand-routes.ts`, `import-export-routes.ts` and
+`connectors/routes.ts`, and DTOs in `packages/contracts/src/api/`). `apps/daemon/src/server.ts` itself
+registers only a handful of top-level routes (`/api/health`, `/api/ready`, `/api/version`, …).
 
 ## Why a proxy
 
@@ -18,7 +20,10 @@ server-side. (Known upstream limitation: the pinned daemon answers `Access-Contr
 | --- | --- | --- |
 | `src/workspace.ts` | anywhere, types + pure helpers only | Workspace DTOs (projects, files, conversations, runs, export, deploy, critique, clip) and OD source citations |
 | `src/catalog.ts` | anywhere, types + pure helpers only | Catalog and media DTOs (design systems, skills, plugins, templates, brands, live artifacts, media models/tasks/generation) and OD source citations |
-| `src/contract.ts` | anywhere, types + pure helpers only | Re-exports `./workspace` and `./catalog`, plus proxy-only types (`OPEN_DESIGN_ROUTES`, `OPEN_DESIGN_PREFIX`, `OpenDesignToolDetails`, `OpenDesignPreviewScope`, error codes) |
+| `src/contract.ts` | anywhere, types + pure helpers only | Re-exports `./workspace` and `./catalog`, plus proxy-only types (`OPEN_DESIGN_ROUTES`, `OPEN_DESIGN_PREFIX`, `OpenDesignToolDetails`, `OpenDesignPreviewScope`, error codes) and the action classifiers `isStreamAction`/`requiresProjectId` |
+| `src/errors.ts` | anywhere, browser-safe | `OpenDesignError` (the typed failure the client, router, adapters and stream helpers throw) |
+| `src/export-policy.ts` | anywhere, browser-safe | `EXPORT_BYTE_LIMITS` (100 MiB documents, 1 GiB `mp4`/`zip`) and `exportByteLimit(format)` |
+| `src/stream.ts` | anywhere, browser-safe | `readBoundedBody(body, limit, signal?)`, `sinkBoundedBody(body, limit, write, signal?)` — cancel the reader past the limit or on abort and throw `OpenDesignError` |
 | `src/client.ts` | Bun server side | `OpenDesignClient` (explicit `daemonUrl`/`token`, typed calls to the daemon) |
 | `src/router.ts` | Bun server side | `createOpenDesignRouter({ client, authorizeWrite, previewScopes?, scopeOwner?, previewTimeoutMs?, bodyIdleTimeoutMs? }) => (req: Request) => Promise<Response \| null>` |
 | `src/browser.ts` | browser | `createOpenDesignBrowserClient({ baseUrl, fetch })`, typed calls to the proxy, `createPreviewScope`, SSE helper |
@@ -41,12 +46,18 @@ When `token` is set, the client sends `Authorization: Bearer <token>`, except fo
 Media task waits use HTTP Basic with username `open-design` and the same API token, server-side only.
 Never log or echo either credential.
 
+Six actions reach daemon routes that the pinned daemon admits only from its own loopback origin:
+`liveArtifactPreview`, `refreshLiveArtifact`, `mediaModels` with `cloud=true`, `generateMedia`,
+`waitMediaTask` and `mediaTasks` (the daemon's `requireLocalDaemonRequest`/`isLocalSameOrigin` guards).
+A token does not lift that gate: a daemon reached over a LAN address or a reverse proxy answers `403` for
+those six even when everything else works, so keep the daemon on loopback (an SSH tunnel counts).
+
 Never shell out to `od`: on Linux `/usr/bin/od` is coreutils octal dump.
 
 ## Proxy routes (all under `/api/open-design`)
 
 Reads are open to the local surface; writes require `POST` or `DELETE` plus the host server's own
-auth/CSRF rule (`PUT` is not in the route table and returns `405`). The router serves only the 54 routes
+auth/CSRF rule (`PUT` is not in the route table and returns `405`). The router serves only the 55 routes
 in `OPEN_DESIGN_ROUTES` plus the two preview-capability routes below (`POST /projects/:id/preview-scope`
 and `GET /preview/:scope/*path`); any other path under the prefix returns `404` (no generic passthrough).
 
@@ -61,7 +72,7 @@ and `GET /preview/:scope/*path`); any other path under the prefix returns `404` 
 | design systems | `GET /design-systems`, `GET /design-systems/:id`, `GET /design-systems/:id/preview`, `GET /design-systems/:id/showcase`, `POST /design-systems/import` body `{ source: "github" \| "local" \| "shadcn", … }` | `/api/design-systems*` |
 | skills | `GET /skills`, `GET /skills/:id`, `GET /skills/:id/example` | `/api/skills*` |
 | plugins | `GET /plugins`, `GET /plugins/:id`, `POST /plugins/install`, `POST /plugins/:id/apply`, `POST /plugins/:id/uninstall` | `/api/plugins*` |
-| templates | `GET /templates`, `GET /design-templates`, `GET /prompt-templates` | same names |
+| templates | `GET /templates`, `GET /design-templates`, `GET /prompt-templates`, `GET /prompt-templates/:surface/:id` (detail, carries `prompt`) | `/api/templates`, `/api/design-templates`, `/api/prompt-templates`, `/api/prompt-templates/:surface/:id` |
 | brands | `GET /brands`, `GET /brands/:id`, `POST /brands/extract` body `{ url? , html? , name }` | `/api/brands*` |
 | live artifacts | `GET /live-artifacts`, `GET /live-artifacts/:id/preview`, `POST /live-artifacts/:id/refresh` | `/api/live-artifacts*` |
 | media | `GET /media/models` (optional `cloud=true&projectId=…`), `GET /projects/:id/media/tasks` (optional `includeDone=true`) | `/api/media/models`, `/api/projects/:id/media/tasks` |
@@ -144,10 +155,10 @@ union by `kind`: `status`, `project`, `projectList`, `run`, `mediaTask`, `artifa
 `designSystemList`, `skillList`, `pluginList`, `deploy`, `error`. Previews are referenced by
 `previewUrl` relative to the proxy prefix (when present) plus an optional inline `thumbnailDataUrl` whose
 complete data URL is ≤ 64 KiB, so the collab transcript and the exported HTML viewer render without daemon
-access. `OpenDesignRunDetails` retains optional `progress`/`events` fields for older stored details, but the
-current tool does not populate them; live run progress and event lines come from the stats Runs view or the
-CLI `run-events` stream. Local `exportProject` files are bounded at 100 MiB for `html`/`pdf`/`pptx`/`image`
-and 1 GiB for `mp4`/`zip`.
+access. `OpenDesignRunDetails` carries only the daemon's `Run` DTO, which has no progress or event fields;
+live run progress and event lines come from the stats Runs view or the CLI `run-events` stream. Local
+`exportProject` files are bounded at 100 MiB for `html`/`pdf`/`pptx`/`image` and 1 GiB for `mp4`/`zip`
+(`exportByteLimit` in `src/export-policy.ts` is the single source of truth for every consumer).
 
 The agent actions `generate_media` (exec; project `id`) and `wait_media_task` (read; task `id`)
 map to the `generateMedia` and `waitMediaTask` proxy actions. Results carry
