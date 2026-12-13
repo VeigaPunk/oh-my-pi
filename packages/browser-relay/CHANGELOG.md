@@ -21,7 +21,10 @@
 - Open Design previews and exports are read through the shared bounded reader: 100 MiB for documents and previews, 1 GiB for `mp4` and `zip`, enforced while the body streams (the relay strips `Content-Length`).
 - The panel's session button is named after the chat and its action ("Chat sessions — <title>") instead of "Open Design", which described neither.
 - A clip taken while omp is working in the tab copies the page's own tab icon instead of omp's working mark.
-- A screenshot taken while another tab came to the front is discarded instead of attached: a clip is sent without it and a panel capture fails, both asking to retry.
+- A screenshot taken while another tab came to the front is discarded instead of attached, including a switch away and back that ends before Chrome answers (tab activations in the window are watched for the whole capture): a clip is sent without it and a panel capture fails, both asking to retry.
+- A clip or panel capture Chrome refuses outright (browser pages, the Web Store, PDFs, local files without file access, a closed or navigated tab, a page that stops answering) fails with short panel copy instead of Chrome's raw error text, which can name the page URL; the raw text goes to the extension's log.
+- The Library's Plugins tab opens in tens of milliseconds with hundreds of projects instead of seconds: one **Apply to** project picker serves every plugin instead of a project list per plugin row.
+- Open Design panel: section tabs stay within the 680px column on wide panels, form fields match the view's 12px text instead of the chat's 14px controls, and the no-tab hint is no longer set in monospace.
 - A clip's failed screenshot is explained in short panel copy (restricted page, Chrome's two-per-second limit, policy, closed tab) instead of Chrome's raw error text, which can name the page URL; the raw text goes to the extension's log.
 - The element picker no longer selects the whole document or body when the pointer is over the page background.
 - A preview whose relay bearer is refreshed in place is minted again instead of staying on a revoked scope.

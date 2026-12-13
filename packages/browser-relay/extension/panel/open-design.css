@@ -188,15 +188,18 @@
 
 .od-tabs {
 	display: flex;
+	justify-content: center;
 	gap: 2px;
 	flex: none;
 	padding: 6px 8px 0;
 	border-bottom: 1px solid var(--border);
 }
 
+/* Three tabs share the sections' 680px column instead of spreading across a wide panel. */
 .od-tab {
 	flex: 1;
 	min-width: 0;
+	max-width: 226px;
 	height: 32px;
 	padding: 0 4px;
 	border: none;
@@ -786,10 +789,19 @@
 	pointer-events: none;
 }
 
-.od-search .pn-field {
-	height: 32px;
-	padding-left: 28px;
+/* Fields in this denser view match its 12px labels; the chat's forms keep their 36px, 14px controls. */
+.od-panel .pn-field {
 	font-size: 12.5px;
+}
+
+.od-panel input.pn-field,
+.od-panel select.pn-field {
+	height: 32px;
+	padding-block: 0;
+}
+
+.od-search .pn-field {
+	padding-left: 28px;
 }
 
 .od-cards {
@@ -869,18 +881,19 @@
 	display: flex;
 	align-items: center;
 	gap: 6px;
-	margin-top: 4px;
 	min-width: 0;
 }
+
+.od-plugin-form .pn-form-label {
+	flex: none;
+}
+
 .od-plugin-form select {
 	flex: 1;
 	min-width: 0;
-	height: 30px;
-	padding: 0 6px;
-	font-size: 11.5px;
 }
 
-.od-plugin-form .pn-btn {
+.od-item-head .pn-btn {
 	flex: none;
 }
 
