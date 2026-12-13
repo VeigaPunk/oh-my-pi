@@ -17,6 +17,7 @@ the authorization boundary on this path.
 - `id`: the opaque project, media task, run, design-system, skill, plugin, brand, live-artifact, or routine id, as
   returned by an earlier call.
 - `name`: the project-relative file name for `filePreview` only.
+- `surface`: `image` or `video` for `promptTemplate` only.
 - `query`: query-string parameters as a `Record<string, string>`.
 - `body`: the JSON request body for POST actions. Pass exactly the daemon-shaped object described below;
   do not wrap it in another envelope.
@@ -30,15 +31,15 @@ file upload is `importClaudeDesign` via `input`, and the only file download is `
 ## Approvals and local files
 
 - GET-backed actions and `wait_media_task` are **read** calls. The one exception is `project` with
-  `query.ensureDir` set to `1` or `true`: that is **write** because it creates the project directory on the
-  daemon host.
+  `query.ensureDir` present at all: **any** value is **write** because it creates the project directory on
+  the daemon host, and the daemon may treat any value as truthy.
 - State-changing POST/DELETE actions and the local export write are **write** calls. They change daemon
   project state or write one local file.
 - **Exec** calls are `startRun`, `generate_media`, `installPlugin`, `applyPlugin`, `runRoutine`, `deploy`,
-  `critique`, `refreshLiveArtifact`, `extractBrand`, `importFolder`, `importDesignSystem` with
-  `body.source: "local"`, and `clip` with `body.target.asBrand: true`. They start agents, install or apply
-  executable plugin content, publish externally, fetch arbitrary URLs, re-run data sources, or read a host
-  directory into the daemon.
+  `critique`, `refreshLiveArtifact`, `extractBrand`, `importFolder`, `importDesignSystem` (every source),
+  and `clip` with `body.target.asBrand: true`. They start agents, install or apply executable plugin
+  content, publish externally, fetch arbitrary URLs, re-run data sources, or read a host directory into the
+  daemon.
 - `generate_media` requires explicit approval for the submission and possible provider charges before
   setting `body.confirm` to `true`. Never infer consent from an earlier submission.
 - `exportProject` requires `output`, writes a new file, and refuses to overwrite an existing path. Relative
@@ -121,7 +122,10 @@ deliverable; read the run's deliverable fields before claiming the project is fi
 - `applyPlugin`: `id`; applies a plugin snapshot. Pass `body.inputs` for plugin-declared inputs, optional
   `body.grantCaps` for extra capability grants, and optional `body.locale`.
 - `uninstallPlugin`: `id`; removes installed plugin content.
-- `templates`, `designTemplates`, `promptTemplates`: template catalogs.
+- `templates`, `designTemplates`, `promptTemplates`: template catalogs; `promptTemplates` omits each
+  template's prompt text.
+- `promptTemplate`: `surface` plus `id`; returns the template record and its full prompt (bounded to 4000
+  characters). Use it when the user wants the actual prompt text, not just the catalog row.
 
 ### Brands, live artifacts, media
 

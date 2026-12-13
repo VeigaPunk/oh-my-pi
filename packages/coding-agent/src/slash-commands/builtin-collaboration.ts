@@ -242,6 +242,7 @@ export const BUILTIN_COLLABORATION_SLASH_COMMANDS: ReadonlyArray<SlashCommandSpe
 				const { hostname, port } = await startServer(undefined, undefined, {
 					openDesignDaemonUrl: openDesign.daemonUrl,
 					openDesignToken: openDesign.token,
+					openDesignPreviewTimeoutMs: openDesign.previewTimeoutMs,
 				});
 				await runtime.output(
 					`${formatStatsDashboardUrl(hostname, port)}/#/traces?s=${encodeURIComponent(sessionFile)}`,

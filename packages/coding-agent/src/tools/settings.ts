@@ -1252,6 +1252,27 @@ export const cfgOpenDesignDaemonUrl = register({
 	},
 });
 
+export const cfgOpenDesignPreviewTimeoutMs = register({
+	id: "openDesign.previewTimeoutMs",
+	type: "number",
+	default: undefined,
+	validate: raw => {
+		if (raw === undefined || raw === null) return;
+		if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0 || raw > 600_000) {
+			throw new Error(
+				`Invalid openDesign.previewTimeoutMs: expected 1 to 600000 milliseconds, got ${Bun.inspect(raw)}.`,
+			);
+		}
+	},
+	ui: {
+		tab: "tools",
+		group: "Available Tools",
+		label: "Preview Timeout",
+		description:
+			"Upper bound in milliseconds for Open Design preview fetches the stats dashboard proxies; unset keeps the dashboard's 30-second default. Operator layers only, like the daemon URL",
+	},
+});
+
 export const cfgGithubCacheEnabled = register({
 	id: "github.cache.enabled",
 	type: "boolean",

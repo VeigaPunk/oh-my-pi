@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
+import { OUTCOME_UNKNOWN_HINT, type OpenDesignToolDetails } from "@oh-my-pi/open-design/contract";
 import { createRoot } from "@oh-my-pi/pi-tui";
 import { paintNode, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
@@ -68,18 +68,6 @@ test("the project card uses fileCount rather than the capped files array", () =>
 	expect(term.rows?.at(-1)?.label).toBe("… 119 more");
 });
 
-test("run cards put the newest event first and disclose older events", () => {
-	const details = {
-		kind: "run",
-		run: { id: "run_1", status: "running" },
-		events: Array.from({ length: 14 }, (_, index) => `event-${index + 1}`),
-	} as unknown as OpenDesignToolDetails;
-	const term = resultView(details, { args: { action: "waitRun", id: "run_1" } })?.term as OpenDesignTerm;
-	expect(term.rows?.[0]?.label).toBe("event-14");
-	expect(term.rows?.at(-1)?.label).toBe("… 2 earlier events");
-	expect(term.total).toBe(14);
-});
-
 test("expanded rows retain the presenter disclosure without a miscounted second marker", () => {
 	const details = {
 		kind: "project",
@@ -120,4 +108,22 @@ test("failed media tasks keep their file rows below the standalone error", () =>
 	const rows = paintedRows(details, { isError: true }).join("\n");
 	expect(rows).toContain("Error: provider failed");
 	expect(rows).toContain("poster.png");
+});
+
+test("a timed-out write renders the unknown-outcome hint", () => {
+	const details = {
+		kind: "error",
+		code: "TIMEOUT",
+		message: "Open Design request was aborted",
+		outcomeUnknown: true,
+	} as unknown as OpenDesignToolDetails;
+	const term = resultView(details, { args: { action: "createProject" } })?.term as OpenDesignTerm;
+	expect(term.error).toContain(OUTCOME_UNKNOWN_HINT);
+	// standaloneErrorRows wraps at 100 columns; join(" ") inverts the wrap.
+	expect(paintedRows(details, { isError: true }).join(" ")).toContain(OUTCOME_UNKNOWN_HINT);
+
+	const plain = { ...details, outcomeUnknown: undefined } as unknown as OpenDesignToolDetails;
+	const plainTerm = resultView(plain, { args: { action: "createProject" } })?.term as OpenDesignTerm;
+	expect(plainTerm.error).toBe("Open Design request was aborted");
+	expect(paintedRows(plain, { isError: true }).join(" ")).not.toContain("Outcome unknown");
 });

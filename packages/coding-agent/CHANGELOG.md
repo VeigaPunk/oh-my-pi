@@ -4,10 +4,16 @@
 
 ### Added
 
+- `openDesign.previewTimeoutMs` sets the stats dashboard's outer preview deadline (operator layers only; unset keeps the 30-second default), and `/stats`, `omp stats` and both `/trace` hosts forward it.
+- `open_design` and `omp open-design` read one prompt template's full prompt with the `promptTemplate` action (`surface` parameter, `--surface` flag).
 - `models.yml` `providers.<id>.apiKey` accepts a list of keys in priority order: the first is used while it works, and later ones only while an earlier key is rejected (401/403) or out of quota ([#18247](https://github.com/can1357/oh-my-pi/pull/18247) by [@VeigaPunk](https://github.com/VeigaPunk))
 ### Fixed
 
 - `omp auth import` keeps every API key an export file holds for a provider instead of only the last, and reports how many credentials it wrote.
+- `OD_DAEMON_URL` and `OD_API_TOKEN` in the agent directory or `~/.env` are no longer discarded when the checkout's own `.env` defines the same names, so the documented fallback order holds even inside an Open Design checkout.
+- `open_design` no longer serves a stale preview thumbnail: the cache is keyed on the preview body's content hash, so a changed preview of the same length shows the changed image instead of the previous one for up to a minute.
+- `omp open-design` never overwrites an existing file, refuses an export larger than the same 100 MiB (1 GiB for mp4/zip) bound the tool applies, keeps no file when an export is interrupted, rejects `--json` for actions that return a file or an event stream, and names the valid actions when the action is unknown.
+- The `open_design` run card no longer shows progress and event lines the daemon never sends.
 
 ## [19.6.0] - 2026-12-12
 

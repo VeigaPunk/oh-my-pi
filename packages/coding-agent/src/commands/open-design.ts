@@ -13,12 +13,21 @@
  */
 
 import { once } from "node:events";
+import { closeSync, rmSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { readPluginInstall } from "@oh-my-pi/open-design";
+import { exportByteLimit, readPluginInstall } from "@oh-my-pi/open-design";
 import { isRawResponse } from "@oh-my-pi/open-design/browser";
 import { OpenDesignClient, OpenDesignError, type OpenDesignRequest } from "@oh-my-pi/open-design/client";
-import { OPEN_DESIGN_ROUTES, OUTCOME_UNKNOWN_HINT, type OpenDesignAction } from "@oh-my-pi/open-design/contract";
+import {
+	isPromptTemplateSurface,
+	isStreamAction,
+	OPEN_DESIGN_ROUTES,
+	OUTCOME_UNKNOWN_HINT,
+	type OpenDesignAction,
+	type PromptTemplateSurface,
+	requiresProjectId,
+} from "@oh-my-pi/open-design/contract";
 import { formatBytes, isEexist, isEnoent, isRecord } from "@oh-my-pi/pi-utils";
 import { Args, CliUsageError, Command, Flags } from "@oh-my-pi/pi-utils/cli";
 import { openDesignHelp as commandHelp } from "../cli/command-help";
@@ -44,19 +53,6 @@ const ACTION_NAMES: ReadonlyMap<string, OpenDesignAction> = (() => {
 	return names;
 })();
 
-/** Actions whose response body is an event stream consumed here, never written raw. */
-const STREAM_ACTIONS: Readonly<Partial<Record<OpenDesignAction, true>>> = {
-	installPlugin: true,
-	runEvents: true,
-};
-
-/** Daemon live-artifact routes reject a request without a `projectId` query parameter. */
-const LIVE_ARTIFACT_ACTIONS: Readonly<Partial<Record<OpenDesignAction, true>>> = {
-	liveArtifacts: true,
-	liveArtifactPreview: true,
-	refreshLiveArtifact: true,
-};
-
 /** List entries a human-readable summary shows before it points at `--json`. */
 const MAX_LIST_ITEMS = 50;
 /** Characters of fallback JSON a human-readable summary shows. */
@@ -79,6 +75,9 @@ export default class OpenDesign extends Command {
 				"Route identifier (:id): project, run, design system, skill, plugin, brand, live artifact, media task, or routine id",
 		}),
 		name: Flags.string({ description: "File name for file-preview (:name)" }),
+		surface: Flags.string({
+			description: "Prompt-template surface (image or video); required by prompt-template",
+		}),
 		query: Flags.string({
 			description: 'Query parameters as a JSON object of strings, e.g. \'{"projectId":"prj_123"}\'',
 		}),
@@ -104,6 +103,7 @@ export default class OpenDesign extends Command {
 		"omp open-design get-run --id run_123",
 		"omp open-design run-events --id run_123",
 		"omp open-design file-preview --id prj_123 --name index.html",
+		"omp open-design prompt-template --surface image --id tpl_123",
 		`omp open-design export --id prj_123 --body '{"format":"pdf"}' --output deck.pdf`,
 		"omp open-design import-claude-design --input ./design.zip",
 		'omp open-design live-artifacts --query \'{"projectId":"prj_123"}\'',
@@ -114,14 +114,14 @@ export default class OpenDesign extends Command {
 		const requested = args.action ?? "status";
 		const action = ACTION_NAMES.get(requested);
 		if (action === undefined) {
-			throw new CliUsageError(
-				`Unknown action "${requested}"; use a kebab-case proxy route (see --help) or alias run, get-run, export`,
-			);
+			const known = [...ACTION_NAMES.keys()].sort().join(", ");
+			throw new CliUsageError(`Unknown action "${requested}"; known actions: ${known}`);
 		}
 
 		const route = OPEN_DESIGN_ROUTES[action];
 		const needsId = route.path.includes(":id");
 		const needsName = route.path.includes(":name");
+		const needsSurface = route.path.includes(":surface");
 
 		if (needsId && (flags.id === undefined || flags.id.length === 0)) {
 			throw new CliUsageError(`action "${requested}" requires --id`);
@@ -135,6 +135,10 @@ export default class OpenDesign extends Command {
 		if (!needsName && flags.name !== undefined) {
 			throw new CliUsageError(`action "${requested}" does not take --name`);
 		}
+		if (!needsSurface && flags.surface !== undefined) {
+			throw new CliUsageError(`action "${requested}" does not take --surface`);
+		}
+		const surface = needsSurface ? requireSurface(flags.surface, requested) : undefined;
 		if (flags.body !== undefined && route.method !== "POST") {
 			throw new CliUsageError(`action "${requested}" is ${route.method} and takes no --body`);
 		}
@@ -153,11 +157,16 @@ export default class OpenDesign extends Command {
 		if (flags.output !== undefined && flags.output.length === 0) {
 			throw new CliUsageError("--output must name a file or '-'");
 		}
-		if (flags.output !== undefined && (!isRawResponse(action) || STREAM_ACTIONS[action] === true)) {
+		if (flags.output !== undefined && (!isRawResponse(action) || isStreamAction(action))) {
 			const hint = isRawResponse(action)
 				? "event streams always go to stdout"
 				: "only export and preview actions return a file body";
 			throw new CliUsageError(`action "${requested}" does not support --output (${hint})`);
+		}
+		if (flags.json === true && (isRawResponse(action) || isStreamAction(action))) {
+			throw new CliUsageError(
+				`action "${requested}" does not support --json; --json only applies to JSON responses`,
+			);
 		}
 		if (flags.output !== undefined && flags.output !== "-") {
 			await assertDestinationFree(path.resolve(flags.output), flags.output);
@@ -170,13 +179,17 @@ export default class OpenDesign extends Command {
 
 		try {
 			const query = parseQuery(flags.query);
-			if (LIVE_ARTIFACT_ACTIONS[action] === true && query?.projectId === undefined) {
+			if (requiresProjectId(action) && query?.projectId === undefined) {
 				throw new CliUsageError(`action "${requested}" requires --query '{"projectId":"<project id>"}'`);
 			}
 			const body = flags.input !== undefined ? await readImportZip(flags.input) : parseBody(flags.body);
+			const format =
+				action === "exportProject" && isRecord(body) && typeof body.format === "string" ? body.format : "";
+			const byteLimit = exportByteLimit(format);
 			const request: OpenDesignRequest = {};
 			if (flags.id !== undefined) request.id = flags.id;
 			if (flags.name !== undefined) request.name = flags.name;
+			if (surface !== undefined) request.surface = surface;
 			if (query !== undefined) request.query = query;
 			if (body !== undefined) request.body = body;
 
@@ -206,7 +219,7 @@ export default class OpenDesign extends Command {
 
 			const result = await client.request(action, request);
 			if (result instanceof Response) {
-				await writeRawResponse(result, flags.output);
+				await writeRawResponse(result, flags.output, byteLimit);
 				return;
 			}
 			process.stdout.write(`${flags.json ? JSON.stringify(result, null, 2) : formatResult(action, result)}\n`);
@@ -224,6 +237,17 @@ export default class OpenDesign extends Command {
 			process.exitCode = 1;
 		}
 	}
+}
+
+/** The `:surface` route parameter of a prompt-template action. */
+function requireSurface(raw: string | undefined, requested: string): PromptTemplateSurface {
+	if (raw === undefined || raw.length === 0) {
+		throw new CliUsageError(`action "${requested}" requires --surface image|video`);
+	}
+	if (!isPromptTemplateSurface(raw)) {
+		throw new CliUsageError(`--surface must be image or video, got "${raw}"`);
+	}
+	return raw;
 }
 
 /** Parse `--query` as a JSON object whose every value is a string. */
@@ -274,10 +298,15 @@ async function assertDestinationFree(destination: string, label: string): Promis
 }
 
 /**
- * Stream a raw response body to `--output`, or to stdout for previews. A file destination is created
- * exclusively; a failed or aborted write leaves no partial file, matching `exportProject` in the tool.
+ * Stream a raw response body to `--output`, or to stdout for previews. A file destination is written
+ * through a sibling temp file and renamed into place only once complete; a failed or aborted write
+ * leaves no partial file, matching `exportProject` in the tool. `maxBytes` caps a file write.
  */
-export async function writeRawResponse(response: Response, output: string | undefined): Promise<void> {
+export async function writeRawResponse(
+	response: Response,
+	output: string | undefined,
+	maxBytes: number,
+): Promise<void> {
 	if (!response.ok) {
 		const detail = (await response.text().catch(() => "")).trim();
 		throw new OpenDesignError(
@@ -291,41 +320,97 @@ export async function writeRawResponse(response: Response, output: string | unde
 		return;
 	}
 	const target = path.resolve(output);
-	const bytes = await writeResponseToFile(response, target);
+	const bytes = await writeResponseToFile(response, target, maxBytes);
 	process.stderr.write(`open-design: wrote ${target} (${bytes} bytes)\n`);
 }
 
-/** Write a raw body to a new file with the tool's exclusive-destination semantics. */
-async function writeResponseToFile(response: Response, target: string): Promise<number> {
+/**
+ * Write a raw body to a new file with the tool's exclusive-destination semantics. The body streams into
+ * `<target>.part-<pid>` and is renamed only after the last byte; a failure, an abort, or SIGINT/SIGTERM
+ * cancels the reader, closes the handle, and removes the temp file, leaving no target behind.
+ */
+async function writeResponseToFile(response: Response, target: string, maxBytes: number): Promise<number> {
 	const body = response.body;
 	if (body === null) {
 		throw new OpenDesignError("INVALID_RESPONSE", "raw response has no body", response.status || 502);
 	}
+	const declaredBytes = Number(response.headers.get("content-length"));
+	if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+		throw new OpenDesignError(
+			"INVALID_RESPONSE",
+			`export response exceeds the ${formatBytes(maxBytes)} limit`,
+			502,
+		);
+	}
+	await assertDestinationFree(target, target);
 	await fs.mkdir(path.dirname(target), { recursive: true });
+	const temp = `${target}.part-${process.pid}`;
 	const reader = body.getReader();
 	let handle: fs.FileHandle | undefined;
 	let bytes = 0;
 	let completed = false;
+	let aborted = false;
+	let exiting = false;
+	const cleanup = async (): Promise<void> => {
+		await reader.cancel().catch(() => {});
+		await handle?.close().catch(() => {});
+		await fs.rm(temp, { force: true }).catch(() => {});
+	};
+	const interrupt = (code: number): void => {
+		aborted = true;
+		if (exiting) return;
+		exiting = true;
+		// The global shutdown handler runs on the same signal and may exit after its own cleanup
+		// pass; remove the temp file synchronously here so it is already gone by then.
+		void reader.cancel().catch(() => {});
+		if (handle !== undefined) {
+			try {
+				closeSync(handle.fd);
+			} catch {}
+			handle = undefined;
+		}
+		try {
+			rmSync(temp, { force: true });
+		} catch {}
+		process.exit(code);
+	};
+	const onSigint = (): void => interrupt(130);
+	const onSigterm = (): void => interrupt(143);
+	process.once("SIGINT", onSigint);
+	process.once("SIGTERM", onSigterm);
 	try {
-		handle = await fs.open(target, "wx");
+		try {
+			handle = await fs.open(temp, "wx");
+		} catch (error) {
+			if (isEexist(error)) throw new CliUsageError(`Refusing to overwrite existing file: ${target}`);
+			throw error;
+		}
 		for (;;) {
 			const { done, value } = await reader.read();
+			if (aborted) throw new Error("export interrupted");
 			if (done) break;
 			if (value !== undefined && value.byteLength > 0) {
-				await handle.write(value);
 				bytes += value.byteLength;
+				if (bytes > maxBytes) {
+					throw new OpenDesignError(
+						"INVALID_RESPONSE",
+						`export response exceeds the ${formatBytes(maxBytes)} limit`,
+						502,
+					);
+				}
+				await handle.write(value);
 			}
 		}
+		if (aborted) throw new Error("export interrupted");
+		await handle.close();
+		handle = undefined;
+		await fs.rename(temp, target);
 		completed = true;
 		return bytes;
-	} catch (error) {
-		if (handle === undefined && isEexist(error))
-			throw new CliUsageError(`Refusing to overwrite existing file: ${target}`);
-		throw error;
 	} finally {
-		if (!completed) await reader.cancel().catch(() => {});
-		await handle?.close().catch(() => {});
-		if (handle !== undefined && !completed) await fs.rm(target, { force: true }).catch(() => {});
+		process.off("SIGINT", onSigint);
+		process.off("SIGTERM", onSigterm);
+		if (!completed) await cleanup();
 	}
 }
 
@@ -520,7 +605,8 @@ export function formatResult(action: OpenDesignAction, result: unknown): string 
 		return formatRun(result);
 	}
 
-	if (text(result.url) !== undefined && text(result.file) !== undefined && text(result.csp) !== undefined) {
+	// `previewUrl` answers exactly `{ url, file }`; the daemon's CSP/scope metadata does not cross the proxy.
+	if (text(result.url) !== undefined && text(result.file) !== undefined) {
 		return [`url: ${text(result.url)}`, `file: ${text(result.file)}`].join("\n");
 	}
 

@@ -14,7 +14,11 @@ import * as path from "node:path";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { approvalTargetKey } from "@oh-my-pi/pi-coding-agent/tools/approval-targets";
 import { OpenDesignTool } from "@oh-my-pi/pi-coding-agent/tools/open-design";
-import { cfgOpenDesignApiToken, cfgOpenDesignDaemonUrl } from "@oh-my-pi/pi-coding-agent/tools/settings";
+import {
+	cfgOpenDesignApiToken,
+	cfgOpenDesignDaemonUrl,
+	cfgOpenDesignPreviewTimeoutMs,
+} from "@oh-my-pi/pi-coding-agent/tools/settings";
 import { resolveOpenDesignConnection } from "../../src/tools/open-design-config";
 import { toolSession } from "../helpers/Ucodingagen5";
 
@@ -160,6 +164,26 @@ describe("resolveOpenDesignConnection trust matrix", () => {
 		expect(connection).toEqual({});
 	});
 
+	it("recovers an operator dotenv value the checkout's .env suppresses", async () => {
+		const agentDir = path.join(scratch, "fallback-agent");
+		await fs.mkdir(agentDir, { recursive: true });
+		const agentUrl = "http://127.0.0.1:6";
+		const agentToken = "od-agent-dotenv-token";
+		const projectToken = "od-project-dotenv-token";
+		await Bun.write(path.join(agentDir, ".env"), `OD_DAEMON_URL=${agentUrl}\nOD_API_TOKEN=${agentToken}\n`);
+		const cwd = await projectDir("dotenv-shadowed");
+		await Bun.write(
+			path.join(cwd, ".env"),
+			`OD_DAEMON_URL=http://127.0.0.1:7\nOD_API_TOKEN=${projectToken}\n`,
+		);
+		const settings = await Settings.loadReadOnly({ cwd, agentDir });
+		const connection = resolveOpenDesignConnection(settings, {
+			cwd,
+			env: { OD_DAEMON_URL: "http://127.0.0.1:7", OD_API_TOKEN: projectToken },
+		});
+		expect(connection).toEqual({ daemonUrl: agentUrl, token: agentToken });
+	});
+
 	it("pins trust to launch cwd when real settings are scoped to another session cwd", async () => {
 		const launch = await projectDir("launch-root");
 		const session = path.join(launch, "nested", "session");
@@ -269,5 +293,43 @@ describe("open_design local import paths", () => {
 		expect(tool.approvalRestrictionPaths({ action: "installPlugin", body: { source: "plugins/local" } })).toEqual([
 			path.join(scratch, "plugins", "local"),
 		]);
+	});
+});
+
+describe("resolveOpenDesignConnection preview timeout", () => {
+	it("uses the operator preview timeout and ignores a project layer", async () => {
+		const cwd = await projectDir("preview-timeout");
+		const agentDir = path.join(scratch, "preview-timeout-agent");
+		await fs.mkdir(agentDir, { recursive: true });
+		await fs.mkdir(path.join(cwd, ".omp"), { recursive: true });
+		await Bun.write(path.join(agentDir, "config.yml"), "openDesign:\n  previewTimeoutMs: 45000\n");
+		await Bun.write(path.join(cwd, ".omp", "config.yml"), "openDesign:\n  previewTimeoutMs: 500\n");
+		const settings = await Settings.loadReadOnly({ cwd, agentDir });
+		// The project layer really loads 500; only the operator authority view the resolver reads drops it.
+		expect(cfgOpenDesignPreviewTimeoutMs.get(settings)).toBe(500);
+		expect(resolveOpenDesignConnection(settings, { cwd, env: {} })).toEqual({ previewTimeoutMs: 45000 });
+	});
+
+	it("omits the key when no operator layer configures it", async () => {
+		const cwd = await projectDir("preview-timeout-unset");
+		const agentDir = path.join(scratch, "preview-timeout-unset-agent");
+		await fs.mkdir(agentDir, { recursive: true });
+		const settings = await Settings.loadReadOnly({ cwd, agentDir });
+		const connection = resolveOpenDesignConnection(settings, { cwd, env: {} });
+		expect(connection).toEqual({});
+		expect(Object.hasOwn(connection, "previewTimeoutMs")).toBe(false);
+	});
+});
+
+describe("openDesign.previewTimeoutMs validation", () => {
+	it("accepts the bounds and rejects values outside them", () => {
+		const accepted = Settings.isolated({ "openDesign.previewTimeoutMs": 600_000 });
+		expect(cfgOpenDesignPreviewTimeoutMs.get(accepted)).toBe(600_000);
+		expect(() => Settings.isolated({ "openDesign.previewTimeoutMs": 0 })).toThrow(
+			"Invalid openDesign.previewTimeoutMs",
+		);
+		expect(() => Settings.isolated({ "openDesign.previewTimeoutMs": 600_001 })).toThrow(
+			"Invalid openDesign.previewTimeoutMs",
+		);
 	});
 });

@@ -255,7 +255,7 @@ describe("open_design activation", () => {
 
 		const jsonSchema = schema.toJsonSchema() as { properties?: Record<string, unknown> };
 		const declared = Object.keys(jsonSchema.properties ?? {}).sort();
-		expect(declared).toEqual(["action", "body", "id", "input", "name", "output", "query", "timeoutMs"]);
+		expect(declared).toEqual(["action", "body", "id", "input", "name", "output", "query", "surface", "timeoutMs"]);
 		for (const forbidden of ["daemonUrl", "url", "token", "authorization"]) {
 			expect(declared).not.toContain(forbidden);
 		}
@@ -517,6 +517,65 @@ describe("open_design against a fake daemon", () => {
 		}
 	});
 
+	it("fetches one prompt template by surface and returns its full prompt, not just the summary", async () => {
+		const prompt = `${"Compose a cinematic studio product hero. ".repeat(10)}End with the words amber horizon.`;
+		expect(prompt.length).toBeGreaterThan(280);
+		const daemon = startFakeDaemon(request => {
+			const url = new URL(request.url);
+			if (url.pathname !== "/api/prompt-templates/image/tpl_1") {
+				return Response.json({ error: { code: "NOT_FOUND", message: "no such route" } }, { status: 404 });
+			}
+			return Response.json({
+				promptTemplate: {
+					id: "tpl_1",
+					surface: "image",
+					title: "Product hero",
+					summary: "studio product hero",
+					category: "product",
+					tags: ["product", "studio"],
+					prompt,
+					source: { repo: "acme/prompt-templates", license: "MIT" },
+				},
+			});
+		});
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const result = await tool.execute("prompt-template", {
+				action: "promptTemplate",
+				id: "tpl_1",
+				surface: "image",
+			});
+			expect(result.isError).toBeUndefined();
+			expect(daemon.requests.map(request => `${request.method} ${request.path}`)).toEqual([
+				"GET /api/prompt-templates/image/tpl_1",
+			]);
+			expect(result.details).toMatchObject({ kind: "artifact", id: "tpl_1", name: "Product hero" });
+			const details = result.details;
+			if (details?.kind !== "artifact") throw new Error("expected artifact details");
+			// The prompt belongs to the model-visible text, never to the clamped summary.
+			expect(details.summary).toBeDefined();
+			expect((details.summary ?? "").length).toBeLessThanOrEqual(280);
+			expect(details.summary ?? "").not.toContain("amber horizon");
+			expect(resultText(result)).toContain("amber horizon");
+		} finally {
+			await daemon.close();
+		}
+	});
+
+	it("requires a prompt-template surface before any request", async () => {
+		const daemon = standardDaemon();
+		try {
+			const tool = enabledTool(daemon.url, scratch);
+			const result = await tool.execute("prompt-template", { action: "promptTemplate", id: "tpl_1" });
+			expect(result.isError).toBe(true);
+			expect(result.details).toMatchObject({ kind: "error", code: "BAD_REQUEST" });
+			expect(resultText(result)).toContain("surface");
+			expect(daemon.requests).toHaveLength(0);
+		} finally {
+			await daemon.close();
+		}
+	});
+
 	it("bounds waitRun by its timeout", async () => {
 		const daemon = startFakeDaemon(() => Response.json(runRecord("running")));
 		try {
@@ -744,9 +803,10 @@ describe("open_design against a fake daemon", () => {
 		}
 	});
 
-	it("reuses a successful thumbnail for the same project file", async () => {
+	it("does not reuse a thumbnail when a same-length preview changes without validators", async () => {
 		const green = new Uint8Array(encodeRawPng(new Uint8Array([0, 255, 0]), 1, 1, 3));
 		const red = new Uint8Array(encodeRawPng(new Uint8Array([255, 0, 0]), 1, 1, 3));
+		expect(green.byteLength).toBe(red.byteLength); // equal length: a length-based key would merge them
 		let calls = 0;
 		const daemon = startFakeDaemon(() => {
 			calls += 1;
@@ -759,9 +819,10 @@ describe("open_design against a fake daemon", () => {
 			if (first.details?.kind !== "artifact" || second.details?.kind !== "artifact") {
 				throw new Error("expected artifact details");
 			}
-			expect(first.details.thumbnailDataUrl).toBeDefined();
-			expect(second.details.thumbnailDataUrl).toBe(first.details.thumbnailDataUrl);
-			expect(calls).toBe(2);
+			expect(first.details.thumbnailDataUrl).toBe(
+				`data:image/png;base64,${Buffer.from(green).toString("base64")}`,
+			);
+			expect(second.details.thumbnailDataUrl).toBe(`data:image/png;base64,${Buffer.from(red).toString("base64")}`);
 		} finally {
 			await daemon.close();
 		}
@@ -831,6 +892,39 @@ describe("open_design against a fake daemon", () => {
 			expect(await greenShare(svgDetails.thumbnailDataUrl)).toBeGreaterThan(0.1);
 		} finally {
 			await daemon.close();
+		}
+	});
+
+	it.skipIf(!CHROMIUM_AVAILABLE)("renders hostile previews without any network egress", async () => {
+		let hits = 0;
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch() {
+				hits += 1;
+				return new Response("leak");
+			},
+		});
+		const base = `http://127.0.0.1:${server.port}`;
+		const hostile = `<!-- x --><!doctype html><html><head>
+		<meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline'">
+		<link rel="stylesheet" href="${base}/a.css">
+		<style>@import url("${base}/b.css"); body{background:url("${base}/c.png")}</style>
+		<base href="${base}/">
+	</head><body>
+		<img src="${base}/img.png"><img src="relative.png">
+		<iframe src="${base}/frame"></iframe>
+		<video poster="${base}/poster.png" src="${base}/v.mp4"></video>
+		<object data="${base}/obj.svg"></object>
+		<meta http-equiv="refresh" content="0;url=${base}/refresh">
+		<script>fetch("${base}/fetch")</script>
+	</body></html>`;
+		try {
+			const url = await openDesignThumbnail(hostile, "text/html");
+			expect(url?.startsWith("data:image/jpeg;base64,")).toBe(true);
+			expect(hits).toBe(0);
+		} finally {
+			server.stop(true);
 		}
 	});
 

@@ -179,7 +179,9 @@ async function renderDocument(html: string, signal: AbortSignal): Promise<Uint8A
 					void request.continue().catch(() => undefined);
 					return;
 				}
-				void request.abort("blockedbyclient").catch(() => undefined);
+				// ERR_BLOCKED_BY_CLIENT leaves a meta-refresh navigation to a blocked URL with a stuck
+				// compositor (captureScreenshot hangs to the deadline); ERR_ABORTED refuses it and paints.
+				void request.abort("aborted").catch(() => undefined);
 			});
 			await page.setContent(html, { waitUntil: "load", timeout: RENDER_TIMEOUT_MS });
 			return page.screenshot({ type: "jpeg", quality: JPEG_QUALITY, fullPage: false, fromSurface: true });

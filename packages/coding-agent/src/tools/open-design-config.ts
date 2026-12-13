@@ -1,5 +1,5 @@
 /**
- * Resolve the Open Design daemon URL and token from operator-trusted sources only.
+ * Resolve the Open Design daemon URL, token, and preview budget from operator-trusted sources only.
  *
  * The daemon URL and token are capabilities: a wrong URL receives the bearer, and a wrong token drives
  * someone else's daemon. A repository's `.env` is writable by that repository, and `pi-utils/env` merges
@@ -12,26 +12,67 @@
  * 2. the environment, but only a value the launch shell owns: `filterChildShellEnv` removes every name
  *    that any of the project's dotenv files define, so what survives came from the shell, `~/.env`, or
  *    the agent directory — not from the checkout. A name absent from the filtered env is treated as
- *    untrusted, which fails closed.
+ *    untrusted, which fails closed. When a name was injected and then suppressed as project-owned, its
+ *    operator value is recovered from the agent directory, the config root, or `~/.env` directly.
+ *
+ * The preview timeout is an operator budget as well: only the settings layers above supply it, never the
+ * environment, so a checkout cannot stretch the stats dashboard's fetch budget.
  *
  * `@oh-my-pi/open-design` itself has no environment fallback at all; hosts pass the resolved values in.
  */
 
-import { filterChildShellEnv } from "@oh-my-pi/pi-utils";
-import { getDotenvProjectDir } from "@oh-my-pi/pi-utils/dotenv-pin";
+import * as path from "node:path";
+import { filterChildShellEnv, getConfigRootDir, parseEnvFile } from "@oh-my-pi/pi-utils";
+import { getDotenvProjectDir, homeDir } from "@oh-my-pi/pi-utils/dotenv-pin";
 import type { Settings } from "../config/settings";
-import { cfgOpenDesignApiToken, cfgOpenDesignDaemonUrl } from "./settings";
+import { cfgOpenDesignApiToken, cfgOpenDesignDaemonUrl, cfgOpenDesignPreviewTimeoutMs } from "./settings";
 
 export interface OpenDesignConnection {
 	/** Daemon base URL; undefined means the client's loopback default. */
 	daemonUrl?: string;
 	/** Bearer token; undefined means no `Authorization` header. */
 	token?: string;
+	/** Upper bound for proxied preview fetches, in milliseconds; undefined keeps the dashboard's default. */
+	previewTimeoutMs?: number;
 }
 
 /** Environment names a launch shell may own; project dotenv values for them are ignored. */
 const DAEMON_URL_ENV = "OD_DAEMON_URL";
 const API_TOKEN_ENV = "OD_API_TOKEN";
+
+/**
+ * Recover a name from OMP's own dotenv layers — the agent directory, the config root, then home.
+ *
+ * A missing or unreadable layer parses as empty, so a bad layer fails closed and the next one still
+ * gets its chance; this never throws and never looks at a checkout's dotenv files.
+ */
+function operatorDotenvValue(name: string, agentDir: string): string | undefined {
+	for (const layer of [
+		path.join(agentDir, ".env"),
+		path.join(getConfigRootDir(), ".env"),
+		path.join(homeDir, ".env"),
+	]) {
+		const value = parseEnvFile(layer)[name]?.trim();
+		if (value) return value;
+	}
+	return undefined;
+}
+
+/**
+ * Trust-check one launch-environment name. A name the filtered launch env keeps came from the shell or
+ * an operator dotenv layer; a name it dropped after the value reached the environment was injected and
+ * then treated as project-owned, so only the operator's own dotenv layers may supply it.
+ */
+function launchEnvironmentValue(
+	name: string,
+	env: Record<string, string | undefined>,
+	launchEnv: Record<string, string>,
+	agentDir: string,
+): string | undefined {
+	if (Object.hasOwn(launchEnv, name)) return env[name]?.trim() || undefined;
+	if (!env[name]) return undefined;
+	return operatorDotenvValue(name, agentDir);
+}
 
 /** Resolve the connection settings and trust-checked environment for one session/host. */
 export function resolveOpenDesignConnection(
@@ -45,6 +86,7 @@ export function resolveOpenDesignConnection(
 	const authority = settings.grantAuthority();
 	const configuredUrl = cfgOpenDesignDaemonUrl.get(authority)?.trim();
 	const configuredToken = cfgOpenDesignApiToken.get(authority)?.trim();
+	const configuredPreviewTimeoutMs = cfgOpenDesignPreviewTimeoutMs.get(authority);
 	const needsUrl = !configuredUrl;
 	const needsToken = !configuredToken;
 	let launchEnv: Record<string, string> = {};
@@ -56,13 +98,15 @@ export function resolveOpenDesignConnection(
 			launchEnv = {};
 		}
 	}
-	const environmentUrl = Object.hasOwn(launchEnv, DAEMON_URL_ENV) ? env[DAEMON_URL_ENV]?.trim() : undefined;
-	const environmentToken = Object.hasOwn(launchEnv, API_TOKEN_ENV) ? env[API_TOKEN_ENV]?.trim() : undefined;
-	const daemonUrl = configuredUrl || (needsUrl ? environmentUrl : undefined);
-	const token = configuredToken || (needsToken ? environmentToken : undefined);
+	const agentDir = settings.getAgentDir();
+	const environmentUrl = needsUrl ? launchEnvironmentValue(DAEMON_URL_ENV, env, launchEnv, agentDir) : undefined;
+	const environmentToken = needsToken ? launchEnvironmentValue(API_TOKEN_ENV, env, launchEnv, agentDir) : undefined;
+	const daemonUrl = configuredUrl || environmentUrl;
+	const token = configuredToken || environmentToken;
 
 	return {
 		...(daemonUrl ? { daemonUrl } : {}),
 		...(token ? { token } : {}),
+		...(configuredPreviewTimeoutMs !== undefined ? { previewTimeoutMs: configuredPreviewTimeoutMs } : {}),
 	};
 }

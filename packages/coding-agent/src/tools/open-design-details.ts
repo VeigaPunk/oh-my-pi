@@ -293,7 +293,7 @@ export async function openDesignDetails(
 				previewUrl,
 				signal,
 				thumbnailCacheFor(client),
-				projectId && fileName ? `${projectId}\0${fileName}\0${previewVersion(result)}` : undefined,
+				projectId && fileName ? `${projectId}\0${fileName}` : undefined,
 			);
 		}
 
@@ -642,6 +642,17 @@ export async function openDesignDetails(
 			return fallbackArtifact("prompt-templates", "Prompt templates", `${raw.length} templates${surfaceLabel}`);
 		}
 
+		case "promptTemplate": {
+			const template = asRecord(asRecord(result)?.promptTemplate);
+			const id = text(template?.id) ?? text(options.id) ?? "prompt-template";
+			const title = text(template?.title) ?? "Prompt template";
+			const surface = text(template?.surface) ?? text(options.surface);
+			const category = text(template?.category);
+			const qualifiers = [surface, category].filter((value): value is string => value !== undefined);
+			const label = qualifiers.length > 0 ? ` (${qualifiers.join(", ")})` : "";
+			return fallbackArtifact(id, title, clampSummary(`prompt template ${title}${label}`));
+		}
+
 		case "brands": {
 			const raw = asArray(asRecord(result)?.brands);
 			const names: string[] = [];
@@ -884,6 +895,19 @@ export async function openDesignDetails(
 	}
 }
 
+/**
+ * The full prompt behind a `promptTemplate` result, when the daemon sent one.
+ *
+ * The details stay an artifact-shaped summary so the prompt never lands in `details.summary`; the tool
+ * re-reads it here and truncates to its transcript bound.
+ */
+export function promptTemplateText(result: unknown): string | undefined {
+	const prompt = text(asRecord(asRecord(result)?.promptTemplate)?.prompt);
+	if (prompt === undefined) return undefined;
+	const bounded = clampText(prompt, MAX_PROMPT_LENGTH);
+	return bounded.length > 0 ? bounded : undefined;
+}
+
 // ── Preview handling ────────────────────────────────────────────────────────
 
 /**
@@ -1035,6 +1059,15 @@ async function previewHint(
 	}
 }
 
+/**
+ * Content identity of one preview, folded into its cache key. Length and validator headers are not
+ * identity: two different bodies of equal length (or without any validator) would collide, and the
+ * MIME stays in the key because identical bytes render differently as HTML versus SVG.
+ */
+function thumbnailFingerprint(content: string | Uint8Array, mimeType: string): string {
+	return `${mimeType}\0${new Bun.CryptoHasher("sha256").update(content).digest("hex")}`;
+}
+
 /** Render a thumbnail from real preview bytes; unknown or failing previews yield `undefined`. */
 async function previewThumbnail(
 	preview: PreviewSnapshot,
@@ -1044,11 +1077,12 @@ async function previewThumbnail(
 ): Promise<string | undefined> {
 	const { thumbnailContent, thumbnailMime } = preview;
 	if (thumbnailContent === undefined || thumbnailMime === undefined) return undefined;
-	const cached = cache && cacheKey ? cache.get(cacheKey) : undefined;
+	const key = cache && cacheKey ? `${cacheKey}\0${thumbnailFingerprint(thumbnailContent, thumbnailMime)}` : undefined;
+	const cached = key ? cache?.get(key) : undefined;
 	if (cached) return cached;
 	try {
 		const thumbnail = await openDesignThumbnail(thumbnailContent, thumbnailMime, signal);
-		if (thumbnail && cache && cacheKey) cache.set(cacheKey, thumbnail);
+		if (thumbnail && key) cache?.set(key, thumbnail);
 		return thumbnail;
 	} catch (error) {
 		rethrowAbort(signal, error);
@@ -1137,7 +1171,7 @@ async function projectPreviewHint(
 			snapshot,
 			signal,
 			thumbnailCacheFor(client),
-			`${projectId}\0${fileName}\0${previewVersion(response)}`,
+			`${projectId}\0${fileName}`,
 		);
 		return thumbnailDataUrl ? { thumbnailDataUrl } : {};
 	} finally {
@@ -1519,7 +1553,19 @@ function requestOptions(id: string | undefined, signal: AbortSignal | undefined)
 }
 
 /** One optional daemon read; failures mean the details omit this information. */
-async function optionalRequest<K extends Exclude<OpenDesignAction, "generateMedia" | "waitMediaTask" | "mediaTasks">>(
+async function optionalRequest<
+	K extends Exclude<
+		OpenDesignAction,
+		// `promptTemplate` and the live-artifact routes require call arguments this helper never builds.
+		| "generateMedia"
+		| "waitMediaTask"
+		| "mediaTasks"
+		| "promptTemplate"
+		| "liveArtifacts"
+		| "liveArtifactPreview"
+		| "refreshLiveArtifact"
+	>,
+>(
 	client: OpenDesignClient,
 	action: K,
 	options: OpenDesignRequest,
@@ -1583,16 +1629,6 @@ function sanitizeDaemonUrl(value: string): string {
 
 function responseMime(response: PreviewResponse): string {
 	return normalizeMime(response.headers.get("content-type"));
-}
-
-/** Cache-busting response metadata, when the daemon provides any. */
-function previewVersion(response: PreviewResponse): string {
-	return (
-		response.headers.get("etag") ??
-		response.headers.get("last-modified") ??
-		response.headers.get("content-length") ??
-		""
-	);
 }
 
 function normalizeMime(value: string | null): string {
