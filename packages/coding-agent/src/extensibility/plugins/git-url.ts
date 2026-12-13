@@ -8,7 +8,7 @@ export type GitSource = {
 	repo: string;
 	/** Git host domain (e.g., "github.com") */
 	host: string;
-	/** Repository path (e.g., "user/repo") */
+	/** Repository path (e.g., "user/repo", or "repo" for a protocol URL like `git://host/repo.git`) */
 	path: string;
 	/** Git ref (branch, tag, commit) if specified */
 	ref?: string;
@@ -190,6 +190,10 @@ function parseGenericGitUrl(url: string): GitSource | null {
 	let repo = repoWithoutRef;
 	let host = "";
 	let repoPath = "";
+	// Shorthand needs `user/repo` to stand apart from npm names and local paths.
+	// An explicit protocol is unambiguous, so a self-hosted `git://host/repo.git`
+	// is accepted; known hosts always nest repositories under an owner.
+	let minSegments = 2;
 
 	const scpLikeMatch = repoWithoutRef.match(/^git@([^:]+):(.+)$/);
 	if (scpLikeMatch) {
@@ -208,6 +212,7 @@ function parseGenericGitUrl(url: string): GitSource | null {
 			host = parsed.hostname;
 			repoPath = parsed.pathname.replace(/^\/+/, "");
 			repo = stripUrlCredentials(repoWithoutRef);
+			if (!KNOWN_HOSTS[host.replace(/^www\./, "")]) minSegments = 1;
 		} catch {
 			return null;
 		}
@@ -227,7 +232,7 @@ function parseGenericGitUrl(url: string): GitSource | null {
 	}
 
 	const normalizedPath = repoPath.replace(/\.git$/, "").replace(/^\/+/, "");
-	if (!host || !normalizedPath || normalizedPath.split("/").length < 2) return null;
+	if (!host || !normalizedPath || normalizedPath.split("/").length < minSegments) return null;
 
 	return { type: "git", repo, host, path: normalizedPath, ref, pinned: Boolean(ref) };
 }

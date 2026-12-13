@@ -23,6 +23,7 @@
 - `/precise` now checks for changes to running sessions, services, user data or version history before acting on a predicted follow-up.
 - Viewing a `/tan` tangent no longer shows its own card at the end of its transcript
 - Extensions can open a selector that fetches options as the user types, with paging, via `ctx.ui.searchSelect` (through the `searchSelect` helper, which falls back to dialogs on RPC and ACP).
+- `omp plugin install` accepts git URLs for repositories served at the host root, such as `git://host/plugin.git` or `ssh://git@host/plugin.git`, instead of rejecting them as an invalid package name.
 
 ### Changed
 
