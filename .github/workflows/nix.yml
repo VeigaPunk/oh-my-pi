@@ -49,5 +49,11 @@ jobs:
             accept-flake-config = true
       - name: Evaluate every supported system
         run: nix flake check --all-systems --no-build --show-trace
+      - name: Assert bun.lock is lockfileVersion 1
+        run: |
+          # bun 1.4+ writes lockfileVersion 2 for a lockfile assembled from nothing, and the pinned
+          # bun2nix 2.1.2 rejects v2 outright ("Unsupported lockfile version: '2'"). Failing here
+          # names the cause instead of burying it inside a nix build log.
+          grep -q '"lockfileVersion": 1' bun.lock
       - name: Verify generated Bun dependencies
         run: nix build --no-link .#checks.x86_64-linux.bun-lock --show-trace
