@@ -318,9 +318,15 @@ export type TeachEvent = { omp: "teach-step"; step: Omit<TeachStep, "screenshot"
 
 // ---- worker modules ---------------------------------------------------------------------------
 
-/** Handler for one panel request op. */
+/** The window the requesting panel's port named in `hello`. */
+export interface PanelScope {
+	readonly windowId: number;
+}
+
+/** Handler for one panel request op. `panel` is the requesting panel's window; handlers that read page content must reject tabs outside it. */
 export type PanelHandler<Op extends PanelRequestOp> = (
 	request: Extract<PanelRequest, { op: Op }>,
+	panel: PanelScope,
 ) => Promise<PanelResult<Op>>;
 
 /** What `background.ts` gives feature modules (schedules, Teach, GIF export) so they never touch its internals. */

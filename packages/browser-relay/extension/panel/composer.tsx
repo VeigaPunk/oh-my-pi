@@ -323,7 +323,9 @@ export function Composer(props: ComposerProps): ReactNode {
 				if (event.key !== "Escape") return;
 				event.preventDefault();
 				event.stopPropagation();
-				void worker.request("cancelCapture", { tabId, pickId });
+				worker.request("cancelCapture", { tabId, pickId }).catch(() => {
+					// A worker restart drops the request; the pick dies with the picker, which is the same outcome.
+				});
 			};
 			if (mode !== "viewport") window.addEventListener("keydown", cancelOnEscape, true);
 			worker

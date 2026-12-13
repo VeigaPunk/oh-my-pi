@@ -8,6 +8,22 @@
 - Open Design previews use project-scoped capabilities for HTML with sibling assets, run logs show human-readable stages and merged assistant output with a Raw toggle, and terminal run status is shown once. Closing the panel stops its Open Design work; reconnecting revokes old preview scopes and mints fresh ones.
 - "Apply on next run" names the plugin on the selected project's next accepted design run, where Open Design resolves and stores the immutable snapshot; it does not rewrite project metadata or start a run by itself.
 - New-project clips carry a per-capture idempotency key, captures exclude omp's overlay element, and screenshots come from the clipped tab even if another tab was selected meanwhile.
+- Clips include what a page renders in open shadow roots, as declarative shadow DOM, instead of only its light DOM.
+- An Open Design agent that cannot run is listed with the reason (missing authorization, an unusable binary, an incompatible version) instead of being hidden, and cannot be selected for a run.
+- A scheduled run that fires while the panel is showing Open Design or another chat now raises a notice naming it instead of disappearing; open it from the session menu.
+- A plugin staged with "Apply on next run" survives a relay reconnect: the choice is kept while its project and plugin still exist, and the panel says so.
+
+### Fixed
+
+- A schedule that fires while the panel shows another surface no longer drops its run silently: the panel raises a toast naming the run and leaves it available in the session list. Plugin choices staged for a project are no longer cleared by a reconnect, since the daemon resolves the plugin when the run starts.
+- Panel captures and clips no longer hang on a stalled page: a pick can be cancelled locally even when the tab never answers, overlay commands answer within 4 s, a capture waits at most 300 ms for the overlay to hide, a tab capture is bounded at 20 s and a clip's page serialization at 30 s, and stopping a Teach recording no longer waits out a 510 ms-per-step screenshot backlog.
+- `capture` and `clipPage` refuse a tab outside the window the requesting panel named, so one window's panel cannot send another window's page to the design daemon.
+- Open Design previews and exports are read through the shared bounded reader: 100 MiB for documents and previews, 1 GiB for `mp4` and `zip`, enforced while the body streams (the relay strips `Content-Length`).
+- The panel's session button is named after the chat and its action ("Chat sessions — <title>") instead of "Open Design", which described neither.
+
+### Security
+
+- A clip's copied HTML clears the `value` attribute of password inputs, hidden inputs and credential `autocomplete` fields (`current-password`, `new-password`, `one-time-code`, `cc-*`), in the page copy and in a picked element's HTML, matching Teach's existing treatment of those fields. The live page is never modified; `textarea` text and screenshots are unchanged, so a clip of a confidential page still needs the user's review.
 
 ## [19.6.0] - 2026-12-12
 

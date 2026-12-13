@@ -34,6 +34,10 @@ export interface OpenDesignSkill {
 export interface OpenDesignAgent {
 	id: string;
 	name: string;
+	/** False when the daemon found the runtime but it cannot start a run (missing auth, broken install). */
+	available: boolean;
+	/** Why an unavailable agent cannot run; absent when the daemon gave no explanation. */
+	unavailableReason?: string;
 }
 
 export interface OpenDesignPlugin {

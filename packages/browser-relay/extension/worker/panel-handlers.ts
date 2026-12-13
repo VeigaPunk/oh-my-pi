@@ -11,6 +11,7 @@ import type { TabContext, WorkerContext } from "../messages";
 import { trustedOpenDesignBaseUrl } from "../open-design-connection";
 import { captureTab, clipTab } from "./capture";
 import { enqueueGroupOp, groupPanelTabs } from "./groups";
+import { cancelPick } from "./picks";
 import { callRelay, relayStatus } from "./relay";
 import type { RpcSessions } from "./rpc-sessions";
 import { contextOf, focusTab, tabContext } from "./tabs";
@@ -77,15 +78,26 @@ export function installPanelHandlers(ctx: WorkerContext, rpcSessions: RpcSession
 		if (!isPastSessions(sessions)) throw new Error("omp relay answered pastSessions with an unexpected shape");
 		return sessions;
 	});
-	ctx.handle("activeTab", ({ windowId }) => activeTabContext(windowId));
+	// The window comes from the port's `hello`, never from the request: `activeTab` answers for the window this panel
+	// lives in, and a request field is not a scope.
+	ctx.handle("activeTab", (_request, panel) => activeTabContext(panel.windowId));
 	ctx.handle("tabContext", ({ tabId }) => tabContext(tabId));
-	ctx.handle("capture", ({ tabId, mode, pickId }) => captureTab(tabId, mode, pickId));
-	ctx.handle("clipPage", ({ tabId, selection, screenshot, pickId }) =>
-		clipTab(tabId, { selection, screenshot }, pickId),
+	// `capture` and `clipPage` read a page and hand it to the Open Design daemon, so the tab must belong to this
+	// panel's window. `cancelCapture`, `setActivity`, `focusTab`, `groupTabs` and `rpcOpen` stay unrestricted on
+	// purpose: a session's tabs are stored by id and the user may drag one to another window, so narrowing them would
+	// break the session following its tab — and none of them reads page content (`cancelCapture` only ends a pick).
+	ctx.handle("capture", ({ tabId, mode, pickId }, panel) =>
+		captureTab(panel.windowId, tabId, mode, pickId),
+	);
+	ctx.handle("clipPage", ({ tabId, selection, screenshot, pickId }, panel) =>
+		clipTab(panel.windowId, tabId, { selection, screenshot }, pickId),
 	);
 	ctx.handle("cancelCapture", async ({ tabId, pickId }) => {
-		// No overlay listening means this pick is already gone; an id prevents cross-feature cancellation.
-		await chrome.tabs.sendMessage(tabId, { omp: "overlay", op: "cancelPick", pickId }, { frameId: 0 }).catch(() => {});
+		// End the pick locally first: a renderer frozen mid-pick answers the tab message never, and the panel's cancel
+		// must not queue behind it. The message still goes out, unawaited, so a live overlay clears its picker; the id
+		// prevents cross-feature cancellation.
+		cancelPick(pickId);
+		void chrome.tabs.sendMessage(tabId, { omp: "overlay", op: "cancelPick", pickId }, { frameId: 0 }).catch(() => {});
 	});
 	ctx.handle("setActivity", ({ tabId, activity }) => ctx.setActivity(tabId, activity));
 	ctx.handle("focusTab", ({ tabId }) => focusTab(tabId));

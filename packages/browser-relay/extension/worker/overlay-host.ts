@@ -4,6 +4,7 @@
  */
 import type { OverlayAction, OverlayInput } from "../../../coding-agent/src/tools/browser/relay/protocol";
 import type { OverlayCommand, OverlayEvent, PanelEvent, TabActivity } from "../messages";
+import { withDeadline } from "./deadline";
 import { setBusy } from "./relay";
 import { SessionValue } from "./session-store";
 
@@ -34,13 +35,28 @@ function reportWorking(stored: Record<string, StoredActivity>): void {
 	setBusy("activity", working);
 }
 
+/**
+ * Every overlay command answers at once except a pick, which waits for the user. Silence therefore means a frozen or
+ * gone renderer: bound it below the relay's own 5 s overlay deadline so the relay hears this worker's failure first,
+ * and so activity pushes cannot pile up one pending promise per tab.
+ */
+const OVERLAY_COMMAND_TIMEOUT_MS = 4_000;
+
 /** Chrome's error for a message to a tab with no overlay listening (never injected, or gone with a navigation). */
 function isNoReceiver(error: unknown): boolean {
 	return /Receiving end does not exist/.test(String(error));
 }
 
 function send<T>(tabId: number, command: OverlayCommand): Promise<T> {
-	return chrome.tabs.sendMessage<OverlayCommand, T>(tabId, command, { frameId: 0 });
+	const work = chrome.tabs.sendMessage<OverlayCommand, T>(tabId, command, { frameId: 0 });
+	// A pick is user-paced and has its own local cancel; everything else must answer.
+	return command.op === "pick"
+		? work
+		: withDeadline(
+				work,
+				OVERLAY_COMMAND_TIMEOUT_MS,
+				`The page overlay in tab ${tabId} did not answer "${command.op}" within ${OVERLAY_COMMAND_TIMEOUT_MS / 1000}s`,
+			);
 }
 
 /** Ensure the overlay runs in `tabId`'s top frame and send it `command`; resolves with the overlay's answer. */

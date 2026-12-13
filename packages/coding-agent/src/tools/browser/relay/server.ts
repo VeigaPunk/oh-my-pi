@@ -138,13 +138,22 @@ function withOpenDesignCors(response: Response, origin: string | null): Response
 	return new Response(response.body, { status: response.status, headers });
 }
 
-function isOpenDesignStreamPath(pathname: string): boolean {
+/**
+ * Whether a request's answer can take far longer than a JSON round trip, so the request keeps no idle timeout: an SSE
+ * stream runs for the length of a design run, an install blocks on the daemon, and an export renders the project
+ * before its first byte. The proxy streams those bodies; the ones left with the deadline are reads and writes of JSON.
+ */
+export function isOpenDesignStreamPath(pathname: string): boolean {
 	if (pathname === `${OPEN_DESIGN_PREFIX}/plugins/install`) return true;
-	const runs = `${OPEN_DESIGN_PREFIX}/runs/`;
-	if (!pathname.startsWith(runs)) return false;
-	const rest = pathname.slice(runs.length);
-	const slash = rest.indexOf("/");
-	return slash > 0 && rest.slice(slash) === "/events";
+	if (!pathname.startsWith(OPEN_DESIGN_PREFIX)) return false;
+	const rest = pathname.slice(OPEN_DESIGN_PREFIX.length);
+	const runs = "/runs/";
+	if (rest.startsWith(runs)) {
+		const tail = rest.slice(runs.length);
+		const slash = tail.indexOf("/");
+		return slash > 0 && tail.slice(slash) === "/events";
+	}
+	return /^\/projects\/[^/]+\/export$/.test(rest);
 }
 
 /** Log request context without persisting a scoped-preview capability or arbitrary error text. */

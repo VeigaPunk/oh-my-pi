@@ -4,7 +4,7 @@ import {
 	OPEN_DESIGN_RELAY_AUTH_VALUE,
 } from "../../coding-agent/src/tools/browser/relay/protocol";
 import { createOpenDesignGateway } from "../extension/panel/open-design-gateway";
-import type { OpenDesignRunInput } from "../extension/panel/open-design-model";
+import type { OpenDesignGateway, OpenDesignRunInput } from "../extension/panel/open-design-model";
 import type { WorkerClient } from "../extension/panel/worker-client";
 
 const originalFetch = globalThis.fetch;
@@ -29,6 +29,164 @@ function runInput(): OpenDesignRunInput {
 		agentId: "agent-one",
 		prompt: "Make a page",
 	};
+}
+
+/** One gateway method and the smallest daemon answer its response normalization accepts. */
+interface GatewayCall {
+	readonly name: string;
+	/** Path below the relay mount; the method's first request must address it. */
+	readonly expectedPath: string;
+	readonly respond: () => Response;
+	readonly run: (gateway: OpenDesignGateway) => Promise<unknown>;
+}
+
+function gatewayCalls(): readonly GatewayCall[] {
+	let previewStep = 0;
+	const previewRespond = (): Response => {
+		previewStep++;
+		if (previewStep === 1)
+			return Response.json({
+				url: "daemon://ignored",
+				file: "index.html",
+				csp: "",
+				iframeSandbox: "",
+				opaqueOrigin: true,
+				expiresAt: 0,
+			});
+		return Response.json({
+			scope: SCOPE,
+			url: `/api/open-design/preview/${SCOPE}/index.html`,
+			expiresAt: 1_800_000_000_000,
+		});
+	};
+
+	return [
+		{
+			name: "status",
+			expectedPath: "/status",
+			respond: () =>
+				Response.json({
+					reachable: true,
+					daemonUrl: "http://127.0.0.1:7456",
+					version: "0.27.4",
+					auth: false,
+				}),
+			run: gateway => gateway.status(),
+		},
+		{
+			name: "projects",
+			expectedPath: "/projects",
+			respond: () => Response.json({ projects: [{ id: "p1", name: "Valid" }] }),
+			run: gateway => gateway.projects(),
+		},
+		{
+			name: "designSystems",
+			expectedPath: "/design-systems",
+			respond: () => Response.json({ designSystems: [{ id: "d1", title: "Valid", swatches: ["#fff"] }] }),
+			run: gateway => gateway.designSystems(),
+		},
+		{
+			name: "skills",
+			expectedPath: "/skills",
+			respond: () => Response.json({ skills: [{ id: "s1", name: "Valid" }] }),
+			run: gateway => gateway.skills(),
+		},
+		{
+			name: "agents",
+			expectedPath: "/agents",
+			respond: () => Response.json({ agents: [{ id: "a1", name: "Valid", available: true }] }),
+			run: gateway => gateway.agents(),
+		},
+		{
+			name: "plugins",
+			expectedPath: "/plugins",
+			respond: () => Response.json({ plugins: [{ id: "x1", title: "Valid" }] }),
+			run: gateway => gateway.plugins(),
+		},
+		{
+			name: "clip",
+			expectedPath: "/clip",
+			respond: () => Response.json({ project: { id: "project-one", name: "Example" } }),
+			run: gateway =>
+				gateway.clip({
+					url: "https://example.com",
+					title: "Example",
+					html: "<html></html>",
+					target: { kind: "new", name: "Example" },
+					clientRequestId: "clip-key",
+				}),
+		},
+		{
+			name: "startRun",
+			expectedPath: "/runs",
+			respond: () => Response.json({ runId: "run-one", appliedPluginSnapshotId: "snapshot-one" }, { status: 202 }),
+			run: gateway => gateway.startRun(runInput()),
+		},
+		{
+			name: "run",
+			expectedPath: "/runs/run-one",
+			respond: () => Response.json({ id: "run-one", projectId: "project-one", status: "running" }),
+			run: gateway => gateway.run("run-one"),
+		},
+		{
+			name: "cancelRun",
+			expectedPath: "/runs/run-one/cancel",
+			respond: () => Response.json({ run: { id: "run-one", projectId: "project-one", status: "canceled" } }),
+			run: gateway => gateway.cancelRun("run-one"),
+		},
+		{
+			name: "runEvents",
+			expectedPath: "/runs/run-one/events",
+			respond: () =>
+				new Response('id: 2\nevent: end\ndata: {"status":"succeeded"}\n\n', {
+					headers: { "content-type": "text/event-stream" },
+				}),
+			run: async gateway => {
+				const controller = new AbortController();
+				for await (const event of gateway.runEvents("run-one", controller.signal)) {
+					controller.abort();
+					return event;
+				}
+				throw new Error("runEvents yielded no events");
+			},
+		},
+		{
+			name: "preview",
+			expectedPath: "/projects/project-one/preview-url",
+			respond: previewRespond,
+			run: gateway => gateway.preview("project-one"),
+		},
+		{
+			name: "exportProject",
+			expectedPath: "/projects/project-one/export",
+			respond: () =>
+				new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
+					headers: {
+						"content-type": "application/zip",
+						"content-disposition": 'attachment; filename="project-one.zip"',
+					},
+				}),
+			run: gateway => gateway.exportProject("project-one", "zip"),
+		},
+		{
+			name: "applyPlugin",
+			expectedPath: "/plugins/plugin-one/apply",
+			respond: () => Response.json({ appliedPlugin: { snapshotId: "" } }),
+			run: gateway => gateway.applyPlugin("project-one", "plugin-one"),
+		},
+		{
+			name: "duplicateProject",
+			expectedPath: "/projects/project-one/duplicate",
+			respond: () => Response.json({ project: { id: "project-one-copy", name: "Copy" } }),
+			run: gateway => gateway.duplicateProject("project-one"),
+		},
+		{
+			name: "deleteProject",
+			expectedPath: "/projects/project-one",
+			respond: () => Response.json({ shareResiduals: [] }),
+			run: gateway => gateway.deleteProject("project-one"),
+		},
+	];
 }
 
 afterEach(() => {
@@ -56,6 +214,29 @@ describe("createOpenDesignGateway", () => {
 		expect(target).not.toContain(credential);
 		expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${credential}`);
 		expect(init?.credentials).toBe("omit");
+	});
+
+	it("sends the relay credential outside the URL for every gateway method", async () => {
+		for (const { name, expectedPath, respond, run } of gatewayCalls()) {
+			const captured: { input: string; init: RequestInit | undefined }[] = [];
+			Reflect.set(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
+				captured.push({ input: String(input), init });
+				return respond();
+			});
+
+			const gateway = await createOpenDesignGateway(credentialWorker());
+			await run(gateway);
+
+			const paths = captured.map(request => new URL(request.input).pathname);
+			expect(paths[0], name).toBe(`/api/open-design${expectedPath}`);
+			for (const request of captured) {
+				expect(request.input, name).toStartWith("http://127.0.0.1:43123/api/open-design/");
+				expect(new Headers(request.init?.headers).get("authorization"), name).toBe(`Bearer ${credential}`);
+				expect(request.init?.credentials, name).toBe("omit");
+				expect(request.input, name).not.toContain(credential);
+				expect(request.input, name).not.toContain("token=");
+			}
+		}
 	});
 
 	it("refreshes the relay bearer once when a request answers 401", async () => {
@@ -301,8 +482,46 @@ describe("createOpenDesignGateway", () => {
 		expect(await gateway.projects()).toEqual([{ id: "p1", name: "Valid" }]);
 		expect(await gateway.designSystems()).toEqual([{ id: "d1", name: "Valid", swatches: [] }]);
 		expect(await gateway.skills()).toEqual([{ id: "s1", name: "Valid" }]);
-		expect(await gateway.agents()).toEqual([{ id: "a1", name: "Valid" }]);
+		expect(await gateway.agents()).toEqual([{ id: "a1", name: "Valid", available: true }]);
 		expect(await gateway.plugins()).toEqual([{ id: "x1", name: "Valid" }]);
+	});
+
+	it("keeps unavailable agents visible with the first error diagnostic as the reason", async () => {
+		Reflect.set(globalThis, "fetch", async (input: string | URL | Request) => {
+			const target = String(input);
+			if (!target.endsWith("/agents")) throw new Error(`Unexpected request: ${target}`);
+			return Response.json({
+				agents: [
+					{ id: "a1", name: "Ready", available: true, diagnostics: [{ severity: "warning", message: "slow" }] },
+					{
+						id: "a2",
+						name: "Needs token",
+						available: false,
+						authMessage: "Run `login` first",
+						diagnostics: [
+							{ severity: "warning", message: "checked credentials" },
+							{ severity: "error", message: " No token " },
+						],
+					},
+					{ id: "a3", name: "Auth only", available: false, authMessage: " Sign in first " },
+					{
+						id: "a4",
+						name: "Diagnosed",
+						available: false,
+						diagnostics: [{ severity: "info", message: "binary missing" }],
+					},
+					{ id: "a5", name: "Unexplained", available: false },
+				],
+			});
+		});
+		const gateway = await createOpenDesignGateway(credentialWorker());
+		expect(await gateway.agents()).toEqual([
+			{ id: "a1", name: "Ready", available: true },
+			{ id: "a2", name: "Needs token", available: false, unavailableReason: "No token" },
+			{ id: "a3", name: "Auth only", available: false, unavailableReason: "Sign in first" },
+			{ id: "a4", name: "Diagnosed", available: false, unavailableReason: "binary missing" },
+			{ id: "a5", name: "Unexplained", available: false },
+		]);
 	});
 
 	it("requests ZIP as the contract format and names the downloaded archive", async () => {

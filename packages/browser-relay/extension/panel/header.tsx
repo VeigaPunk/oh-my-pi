@@ -273,12 +273,16 @@ export function Header(props: HeaderProps): ReactNode {
 				<button
 					type="button"
 					className="pn-session-btn"
+					// The button opens the chat session list; the design surface has its own "Open Design" heading, so
+					// naming this button after it said nothing about what it does. The accessible name keeps the visible
+					// title (label in name) and adds the action.
+					aria-label={`Chat sessions — ${props.title}`}
 					aria-haspopup="listbox"
 					aria-expanded={props.switcherOpen}
 					onClick={() => props.onSwitcher(!props.switcherOpen)}
 				>
 					{props.working && <span className="pn-busy-dot" title="working" />}
-					<span className="pn-session-name">{props.openDesign ? "Open Design" : props.title}</span>
+					<span className="pn-session-name">{props.title}</span>
 					<ChevronDown size={10} strokeWidth={2.5} className="pn-session-caret" />
 				</button>
 				{props.switcherOpen && (

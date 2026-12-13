@@ -24,6 +24,12 @@ describe("parseExportFilename", () => {
 		expect(parseExportFilename(`attachment; filename*=UTF-8''..%2F..%2Fsecret.html`, "html")).toBe("secret.html");
 	});
 
+	it("strips bidi overrides and format controls from export names", () => {
+		expect(parseExportFilename(`attachment; filename="report\u202Efdp.exe"`, "pdf")).toBe("reportfdp.exe");
+		expect(parseExportFilename("attachment; filename*=UTF-8''report%E2%80%AEfdp.exe", "pdf")).toBe("reportfdp.exe");
+		expect(parseExportFilename(`attachment; filename="\u202E\u200F"`, "zip")).toBe("open-design.zip");
+	});
+
 	it("falls back to the extension of every allowed format when no usable name remains", () => {
 		const fallbacks = [
 			["html", "open-design.html"],
@@ -98,5 +104,16 @@ describe("documentPreviewHtml", () => {
 
 		expect(html).toContain("<p>No preview sections.</p>");
 		expect(html).not.toContain("<ul>");
+	});
+
+	it("puts its CSP meta inside the head, ahead of any style", () => {
+		const html = documentPreviewHtml({ kind: "document", title: "t", sections: [] });
+		const head = html.slice(html.indexOf("<head>"), html.indexOf("</head>"));
+		expect(head).toContain(
+			`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">`,
+		);
+		expect(head.indexOf("Content-Security-Policy")).toBeLessThan(head.indexOf("<style>"));
+		// The preview must stay closed under `default-src 'none'`: no external resource references.
+		expect(html).not.toMatch(/\b(?:src|href)=/);
 	});
 });

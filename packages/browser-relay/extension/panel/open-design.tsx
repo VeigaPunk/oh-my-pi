@@ -229,6 +229,8 @@ export function OpenDesignPanel(props: {
 	const runRef = useRef<OpenDesignRun | null>(null);
 	const runPhaseRef = useRef<RunPhase>(runPhase);
 	runPhaseRef.current = runPhase;
+	const runAgentIdRef = useRef(runAgentId);
+	runAgentIdRef.current = runAgentId;
 	const runLastEventRef = useRef<string | undefined>(undefined);
 	const runRequestRef = useRef<{ key: string; id: string } | null>(null);
 	const pendingRunEventsRef = useRef<LogEntry[]>([]);
@@ -249,8 +251,11 @@ export function OpenDesignPanel(props: {
 	const selectedProjectRef = useRef<string | null>(null);
 	/** The idempotency key of the clip in flight, reused while a retry clips the same capture into the same new project. */
 	const clipRequestRef = useRef<{ key: string; id: string } | null>(null);
-	/** Plugin chosen for a project (project id → plugin id), sent with that project's next accepted run. */
-	const stagedPluginsRef = useRef(new Map<string, string>());
+	/**
+	 * Plugin chosen for a project (project id → plugin), sent with that project's next accepted run. The name is
+	 * kept beside the id so a reconnect can explain a stage it had to drop.
+	 */
+	const stagedPluginsRef = useRef(new Map<string, { id: string; name: string }>());
 	const createGatewayRef = useRef(props.createGateway);
 	const objectUrlsRef = useRef(new Map<number, string>());
 	const downloadListenersRef = useRef(new Map<number, (delta: chrome.downloads.DownloadDelta) => void>());
@@ -328,9 +333,9 @@ export function OpenDesignPanel(props: {
 		setPluginBusy(null);
 		setPluginError(null);
 		setPluginNotice(null);
-		// A plugin staged for a project is a promise about the next run on this connection; a rebuilt gateway is
-		// a new one, and the project list on screen is about to be reloaded anyway.
-		stagedPluginsRef.current.clear();
+		// A staged plugin is a client-side intention for the project's next run: the daemon resolves the plugin
+		// into a snapshot when the run starts, so a rebuilt connection does not invalidate it. The reload below
+		// prunes only the entries the fresh catalogs can no longer resolve.
 		clipRequestRef.current = null;
 
 		if (!props.worker.connected || !relayConnected) {
@@ -366,10 +371,35 @@ export function OpenDesignPanel(props: {
 				else failures.push(`design systems — ${errorText(systemsResult.reason)}`);
 				if (skillsResult.status === "fulfilled") setSkills(skillsResult.value);
 				else failures.push(`skills — ${errorText(skillsResult.reason)}`);
-				if (agentsResult.status === "fulfilled") setAgents(agentsResult.value);
-				else failures.push(`agents — ${errorText(agentsResult.reason)}`);
+				if (agentsResult.status === "fulfilled") {
+					setAgents(agentsResult.value);
+					// Availability only arrives with the catalog. A selection the rebuilt gateway reports as
+					// unavailable must fall back to the default rather than ride into a run it cannot start.
+					const chosen = runAgentIdRef.current;
+					if (chosen !== "" && !agentsResult.value.some(agent => agent.id === chosen && agent.available))
+						setRunAgentId("");
+				} else failures.push(`agents — ${errorText(agentsResult.reason)}`);
 				if (pluginsResult.status === "fulfilled") setPlugins(pluginsResult.value);
 				else failures.push(`plugins — ${errorText(pluginsResult.reason)}`);
+				// Only a fresh both-lists pair can judge a stage: a failed list says nothing about what exists, so
+				// the stage is left alone until a later reload can decide.
+				if (projectsResult.status === "fulfilled" && pluginsResult.status === "fulfilled") {
+					const staged = stagedPluginsRef.current;
+					const notices: string[] = [];
+					for (const [projectId, plugin] of staged) {
+						const project = projectsResult.value.find(entry => entry.id === projectId);
+						if (project === undefined) {
+							staged.delete(projectId);
+							notices.push(`${plugin.name} will not apply: its project is no longer available.`);
+						} else if (!pluginsResult.value.some(entry => entry.id === plugin.id)) {
+							staged.delete(projectId);
+							notices.push(`${plugin.name} will not apply: it is no longer installed.`);
+						} else {
+							notices.push(`${plugin.name} will still apply to the next run in ${project.name}.`);
+						}
+					}
+					if (notices.length > 0) setPluginNotice(notices.join(" "));
+				}
 				setCatalogError(failures.length === 0 ? null : failures.join("; "));
 				setCatalogLoading(false);
 			} catch (error) {
@@ -872,14 +902,14 @@ export function OpenDesignPanel(props: {
 		const client = gateway;
 		if (client === null || runPhase !== "idle" || runProjectId === "" || prompt.trim() === "") return;
 		const generation = generationRef.current;
-		const stagedPluginId = stagedPluginsRef.current.get(runProjectId);
+		const stagedPlugin = stagedPluginsRef.current.get(runProjectId);
 		const requestKey = JSON.stringify([
 			runProjectId,
 			runSkillId,
 			runSystemId,
 			runAgentId,
 			prompt.trim(),
-			stagedPluginId ?? "",
+			stagedPlugin?.id ?? "",
 		]);
 		const previousRequest = runRequestRef.current;
 		const clientRequestId =
@@ -892,7 +922,7 @@ export function OpenDesignPanel(props: {
 			agentId: runAgentId,
 			prompt: prompt.trim(),
 			clientRequestId,
-			...(stagedPluginId === undefined ? {} : { pluginId: stagedPluginId }),
+			...(stagedPlugin === undefined ? {} : { pluginId: stagedPlugin.id }),
 		};
 		setRunPhase("starting");
 		setCurrentRun(null);
@@ -992,7 +1022,7 @@ export function OpenDesignPanel(props: {
 		try {
 			await client.applyPlugin(projectId, plugin.id);
 			if (generation !== generationRef.current) return;
-			stagedPluginsRef.current.set(projectId, plugin.id);
+			stagedPluginsRef.current.set(projectId, { id: plugin.id, name: plugin.name });
 			const project = projects.find(entry => entry.id === projectId);
 			setPluginNotice(
 				`${plugin.name} will be applied to the next run${project === undefined ? "" : ` in ${project.name}`}.`,
@@ -1112,12 +1142,16 @@ export function OpenDesignPanel(props: {
 	const runProjectValid = projectList.some(project => project.id === runProjectId);
 	const selectedSkill = skills.find(skill => skill.id === runSkillId);
 	const designSystemMissing = selectedSkill?.designSystemRequired === true && runSystemId === "";
+	// An unavailable agent cannot run; the catalog is empty while it reloads, which correctly blocks a stale
+	// selection in the window between a rebuilt gateway and its agent list.
+	const runAgentValid = runAgentId === "" || agents.some(agent => agent.id === runAgentId && agent.available);
 	const canStart =
 		gateway !== null &&
 		!runBusy &&
 		!runCancelling &&
 		runProjectValid &&
 		runProjectId !== "" &&
+		runAgentValid &&
 		prompt.trim() !== "" &&
 		!designSystemMissing;
 	const actionsBusy = projectAction !== null || exportingFormat !== null;
@@ -1357,8 +1391,10 @@ export function OpenDesignPanel(props: {
 							>
 								<option value="">Default agent</option>
 								{agents.map(agent => (
-									<option key={agent.id} value={agent.id}>
-										{agent.name}
+									<option key={agent.id} value={agent.id} disabled={!agent.available}>
+										{agent.available
+											? agent.name
+											: `${agent.name} — unavailable${agent.unavailableReason === undefined ? "" : `: ${agent.unavailableReason}`}`}
 									</option>
 								))}
 							</select>
