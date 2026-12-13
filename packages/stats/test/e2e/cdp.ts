@@ -27,6 +27,8 @@ export interface CdpPage {
 	screenshot(filePath: string): Promise<number>;
 	requests(): readonly CdpRequest[];
 	clearRequests(): void;
+	/** Raw CDP command on this page's session (focus emulation, …). */
+	send(method: string, params?: Record<string, unknown>): Promise<unknown>;
 	close(): Promise<void>;
 }
 
@@ -34,6 +36,8 @@ export interface CdpBrowser {
 	page(url: string): Promise<CdpPage>;
 	/** Every top-level target the browser reports, as objects with `type` and `url`. */
 	targets(): Promise<Array<{ type: string; url: string; title: string }>>;
+	/** Raw browser-level CDP command (`Browser.grantPermissions`, …). */
+	send(method: string, params?: Record<string, unknown>): Promise<unknown>;
 	close(): Promise<void>;
 }
 
@@ -212,6 +216,7 @@ export async function launchBrowser(options: {
 			clearRequests: () => {
 				requests.length = 0;
 			},
+			send: (method: string, params: Record<string, unknown> = {}) => send(method, params, sessionId),
 			close: async () => {
 				await send("Target.closeTarget", { targetId: created.targetId }).catch(() => {});
 			},
@@ -220,6 +225,7 @@ export async function launchBrowser(options: {
 
 	return {
 		page: openPage,
+		send: (method: string, params: Record<string, unknown> = {}) => send(method, params),
 		async targets() {
 			const result = (await send("Target.getTargets", {})) as {
 				targetInfos?: Array<{ type?: string; url?: string; title?: string }>;

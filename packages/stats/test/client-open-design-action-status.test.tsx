@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { OpenDesignBrowserError } from "@oh-my-pi/open-design/browser";
-import { OUTCOME_UNKNOWN_HINT } from "@oh-my-pi/open-design/contract";
+import { OUTCOME_UNKNOWN_HINT, PAYMENT_REQUIRED_HINT } from "@oh-my-pi/open-design/contract";
 import { parseHTML } from "@oh-my-pi/pi-utils/dom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -73,5 +73,22 @@ describe("Open Design action status", () => {
 		const message = `Duplicate failed: timed out ${OUTCOME_UNKNOWN_HINT}`;
 		const [status] = await renderStatuses([timedOut(message)]);
 		expect(status).toBe(message);
+	});
+
+	it("reads a payment-required refusal as a billing problem", async () => {
+		const [payment, refused] = await renderStatuses([
+			new OpenDesignBrowserError("Start run failed: provider refused", {
+				code: "PAYMENT_REQUIRED",
+				status: 402,
+				action: "startRun",
+			}),
+			new OpenDesignBrowserError("Start run failed: bad request", {
+				code: "BAD_REQUEST",
+				status: 400,
+				action: "startRun",
+			}),
+		]);
+		expect(payment).toBe(`Start run failed: provider refused ${PAYMENT_REQUIRED_HINT}`);
+		expect(refused).toBe("Start run failed: bad request");
 	});
 });

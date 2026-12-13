@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type DashboardSection, SECTIONS } from "../app/nav";
 import type { TimeRange } from "../types";
 import { TIME_RANGES } from "./range";
@@ -34,6 +34,12 @@ export function buildHash({ section, range, session, od }: HashRoute): string {
  */
 export function useHashRoute() {
 	const [route, setRoute] = useState(() => parseHash(window.location.hash));
+	// The Open Design page stays mounted (hidden) while another page is shown. Its
+	// sub-location leaves the URL with it, but the hidden page keeps rendering the
+	// last one — so its views (and a running media watch) are paused, not torn
+	// down — and coming back restores it.
+	const heldOd = useRef(route.od);
+	if (route.section === "open-design") heldOd.current = route.od;
 
 	useEffect(() => {
 		const onHashChange = () => setRoute(parseHash(window.location.hash));
@@ -63,7 +69,7 @@ export function useHashRoute() {
 				...route,
 				section,
 				session: section === "traces" ? route.session : null,
-				od: section === "open-design" ? route.od : null,
+				od: section === "open-design" ? heldOd.current : null,
 			}),
 		[route, navigate],
 	);
@@ -74,5 +80,6 @@ export function useHashRoute() {
 	const setRange = useCallback((range: TimeRange) => navigate({ ...route, range }), [route, navigate]);
 	const setSession = useCallback((session: string | null) => navigate({ ...route, session }), [route, navigate]);
 
-	return { ...route, setSection, setRange, setSession, setOd };
+	/** `od` is the Open Design sub-location to render: the URL's, or the held one while another page is shown. */
+	return { ...route, od: heldOd.current, setSection, setRange, setSession, setOd };
 }

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { PAYMENT_REQUIRED_HINT, PROVIDER_PAYMENT_REQUIRED } from "@oh-my-pi/open-design/contract";
 import { parseHTML } from "@oh-my-pi/pi-utils/dom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -81,9 +82,11 @@ interface RunFetchOptions {
 	runId: string;
 	status: () => OdRunStatus;
 	streams: RunStream[];
+	/** Extra run DTO fields (`error`, `errorCode`, …). */
+	extra?: Record<string, unknown>;
 }
 
-function runFetch({ runId, status, streams }: RunFetchOptions): FetchImpl {
+function runFetch({ runId, status, streams, extra }: RunFetchOptions): FetchImpl {
 	const runUrl = `/api/open-design/runs/${runId}`;
 	const eventsUrl = `${runUrl}/events`;
 	return async (input, init) => {
@@ -107,6 +110,7 @@ function runFetch({ runId, status, streams }: RunFetchOptions): FetchImpl {
 					status: status(),
 					createdAt: 1,
 					updatedAt: 1,
+					...extra,
 				},
 			});
 		}
@@ -168,7 +172,11 @@ interface RunView {
 	pollRun: () => Promise<void>;
 }
 
-async function mountRunLive(runId: string, status: () => OdRunStatus): Promise<RunView> {
+async function mountRunLive(
+	runId: string,
+	status: () => OdRunStatus,
+	extra?: Record<string, unknown>,
+): Promise<RunView> {
 	const domWindow = parseHTML('<html><body><div id="root"></div></body></html>').window;
 	// The lightweight DOM has no timers of its own; JsonBlock's copy-reset cleanup uses window.clearTimeout.
 	Object.defineProperty(domWindow, "setTimeout", { configurable: true, value: setTimeout, writable: true });
@@ -183,7 +191,7 @@ async function mountRunLive(runId: string, status: () => OdRunStatus): Promise<R
 	installGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 	const streams: RunStream[] = [];
-	installGlobal("fetch", runFetch({ runId, status, streams }));
+	installGlobal("fetch", runFetch({ runId, status, streams, extra }));
 
 	// Capture the component's 3 s status poll so the test decides when it fires.
 	let poll: (() => void) | null = null;
@@ -317,5 +325,34 @@ describe("RunLive streamed log", () => {
 		expect(errorBanner()).toBeNull();
 		expect(errorMessage()).toBeNull();
 		expect(logText()).toContain("Replayed output. ");
+	});
+});
+
+describe("RunLive failure code", () => {
+	function errorCodeValue(): Element | null {
+		const item = Array.from(document.querySelectorAll(".kv-item")).find(
+			candidate => candidate.querySelector(".kv-key")?.textContent === "Error code",
+		);
+		return item?.querySelector(".kv-value") ?? null;
+	}
+
+	it("reads a provider payment-required run as a billing problem", async () => {
+		const runId = `run-payment-${++runSeq}`;
+		await mountRunLive(runId, () => "failed", {
+			error: "The model provider requires payment.",
+			errorCode: PROVIDER_PAYMENT_REQUIRED,
+		});
+		await until("the run detail", () => errorCodeValue() !== null);
+		expect(errorCodeValue()?.textContent).toBe(PROVIDER_PAYMENT_REQUIRED);
+		const alerts = Array.from(document.querySelectorAll('[role="alert"]')).map(node => node.textContent);
+		expect(alerts).toContain(PAYMENT_REQUIRED_HINT);
+	});
+
+	it("keeps other failure codes as a bare code", async () => {
+		const runId = `run-exit-${++runSeq}`;
+		await mountRunLive(runId, () => "failed", { error: "agent exited", errorCode: "AGENT_EXIT_1" });
+		await until("the run detail", () => errorCodeValue() !== null);
+		expect(errorCodeValue()?.textContent).toBe("AGENT_EXIT_1");
+		expect(document.body.textContent).not.toContain(PAYMENT_REQUIRED_HINT);
 	});
 });

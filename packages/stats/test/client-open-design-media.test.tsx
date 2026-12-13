@@ -3,8 +3,10 @@ import { parseHTML } from "@oh-my-pi/pi-utils/dom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { nextMediaWaitBody, runMediaWatch } from "../src/client/open-design/media-watch";
+import { mediaTaskRows } from "../src/client/open-design/model";
 import type { OdMediaModels, WaitMediaTaskRequest, WaitMediaTaskResponse } from "../src/client/open-design/types";
 import { MediaGenerationForm, mediaCatalogueState } from "../src/client/open-design/views/MediaView";
+import { OD_MEDIA_TASK_COLUMNS } from "../src/client/open-design/views/media-tasks";
 
 type FetchInput = string | URL | Request;
 type FetchInit = RequestInit | BunFetchRequestInit;
@@ -505,5 +507,158 @@ describe("media generation form", () => {
 		} finally {
 			globalThis.fetch = originalFetch;
 		}
+	});
+});
+
+describe("media billing failure", () => {
+	const staticCatalog: OdMediaModels = {
+		providers: [],
+		image: [{ id: "image/test-model", label: "Test image", provider: "vela", hint: "", caps: [] }],
+		video: [],
+		audio: { music: [], speech: [], sfx: [] },
+		aspects: ["16:9"],
+		videoLengthsSec: [],
+		audioDurationsSec: [],
+	};
+	const RECHARGE = "https://open-design.ai/cloud/dashboard?billing=recharge&workspaceId=ws-1";
+
+	function installDom() {
+		const domWindow = parseHTML('<html><body><div id="root"></div></body></html>').window;
+		Object.defineProperty(domWindow.HTMLElement.prototype, "options", {
+			configurable: true,
+			get(this: Element) {
+				return this.querySelectorAll("option");
+			},
+		});
+		installGlobal("window", domWindow);
+		installGlobal("document", domWindow.document);
+		installGlobal("navigator", domWindow.navigator);
+		installGlobal("Node", domWindow.Node);
+		installGlobal("Element", domWindow.Element);
+		installGlobal("HTMLElement", domWindow.HTMLElement);
+		installGlobal("SVGElement", domWindow.SVGElement);
+		installGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+		const container = domWindow.document.getElementById("root");
+		if (!container) throw new Error("Expected test root");
+		root = createRoot(container as unknown as Element);
+		return domWindow;
+	}
+
+	/** Submit one confirmed generation whose wait reports `error`, and return the failed card. */
+	async function failedCard(error: Record<string, unknown>): Promise<Element> {
+		const domWindow = installDom();
+		const originalFetch = globalThis.fetch;
+		globalThis.fetch = (async (input: FetchInput) => {
+			const url = input instanceof Request ? input.url : String(input);
+			if (url === "/api/open-design/session") return Response.json({ token: "test-token" });
+			if (url === "/api/open-design/projects/proj-1/media/generate")
+				return Response.json({ taskId: "task-1", status: "running", startedAt: 1 });
+			if (url === "/api/open-design/media/tasks/task-1/wait")
+				return Response.json(snapshot({ status: "failed", endedAt: 2, nextSince: 3, error }));
+			return Response.json({});
+		}) as typeof fetch;
+		try {
+			await act(async () => {
+				root?.render(
+					<MediaGenerationForm
+						projectId="proj-1"
+						projectName="Demo project"
+						staticCatalog={staticCatalog}
+						cloudCatalog={null}
+					/>,
+				);
+			});
+			const confirm = domWindow.document.querySelector('input[type="checkbox"]');
+			if (!confirm) throw new Error("Expected the confirmation checkbox");
+			await act(async () => {
+				(confirm as unknown as HTMLInputElement).checked = true;
+				confirm.dispatchEvent(new domWindow.Event("click", { bubbles: true, cancelable: true }));
+			});
+			const generate = Array.from(domWindow.document.querySelectorAll("button")).find(button =>
+				button.textContent?.includes("Generate"),
+			);
+			await act(async () => {
+				(generate as unknown as HTMLButtonElement).click();
+			});
+			for (let i = 0; i < 50; i++) {
+				const card = domWindow.document.querySelector(".od-media-watch .od-error");
+				if (card) return card;
+				await act(async () => {
+					const { promise, resolve } = Promise.withResolvers<void>();
+					setTimeout(resolve, 0);
+					await promise;
+				});
+			}
+			throw new Error("Expected the failed media card");
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+	}
+
+	it("shows the billing reason and a new-tab Recharge link on a failed generation", async () => {
+		const card = await failedCard({
+			message: "Insufficient balance",
+			nextStep: "add-credit",
+			billingReason: "insufficient_balance",
+			rechargeUrl: RECHARGE,
+		});
+		expect(card.textContent).toContain("Generation failed.");
+		expect(card.textContent).toContain("Billing: insufficient balance");
+		const link = card.querySelector("a");
+		expect(link?.textContent).toContain("Recharge");
+		expect(link?.getAttribute("href")).toBe(RECHARGE);
+		expect(link?.getAttribute("target")).toBe("_blank");
+		expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
+	});
+
+	it("never turns a hostile recharge URL from the wire into a link", async () => {
+		const card = await failedCard({ message: "Payment required", rechargeUrl: "javascript:alert(1)" });
+		expect(card.querySelector("a")).toBeNull();
+		expect(card.textContent).toContain("Recharge: javascript:alert(1)");
+	});
+
+	it("links only https or loopback http recharge URLs in the task table", async () => {
+		const domWindow = installDom();
+		const errorColumn = OD_MEDIA_TASK_COLUMNS.find(column => column.key === "error");
+		if (!errorColumn) throw new Error("Expected the media task error column");
+		const urls = [
+			RECHARGE,
+			"http://127.0.0.1:7456/billing",
+			"javascript:alert(1)",
+			"https://user:secret@open-design.ai/cloud/dashboard",
+			"http://open-design.ai/cloud/dashboard",
+			"data:text/html,<script>alert(1)</script>",
+		];
+		const rows = mediaTaskRows(
+			urls.map((rechargeUrl, index) => ({
+				taskId: `task-${index}`,
+				status: "failed",
+				startedAt: 1,
+				progressCount: 0,
+				error: { message: "Payment required", billingReason: "first_recharge_required", rechargeUrl },
+			})),
+		);
+		await act(async () => {
+			root?.render(
+				<>
+					{rows.map(row => (
+						<div key={row.key} data-task={row.taskId}>
+							{errorColumn.render(row)}
+						</div>
+					))}
+				</>,
+			);
+		});
+		const cells = Array.from(domWindow.document.querySelectorAll("[data-task]"));
+		expect(cells.map(cell => cell.querySelector("a")?.getAttribute("href") ?? null)).toEqual([
+			RECHARGE,
+			"http://127.0.0.1:7456/billing",
+			null,
+			null,
+			null,
+			null,
+		]);
+		for (const cell of cells) expect(cell.textContent).toContain("Billing: first recharge required");
+		expect(cells[3]?.textContent).toContain("Recharge: https://user:secret@open-design.ai/cloud/dashboard");
 	});
 });

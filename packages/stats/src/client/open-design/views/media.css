@@ -125,3 +125,24 @@
 	gap: 4px;
 	align-items: flex-start;
 }
+
+.od-media-billing {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 4px 10px;
+	align-items: baseline;
+	min-width: 0;
+}
+
+.od-media-recharge {
+	color: var(--accent);
+	font-weight: 600;
+}
+
+.od-media-recharge:hover {
+	text-decoration: underline;
+}
+
+.od-media-recharge-text {
+	overflow-wrap: anywhere;
+}

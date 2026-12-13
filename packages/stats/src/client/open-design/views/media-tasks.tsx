@@ -1,6 +1,41 @@
+import { externalLinkUrl } from "@oh-my-pi/open-design/validation";
 import { formatBytes, formatInteger } from "../../data/formatters";
 import { Badge, type Column } from "../../ui";
 import { MEDIA_NEXT_STEP_HINTS, type MediaTaskRow, statusTone } from "../model";
+
+/**
+ * Billing reason and recharge link of a failed media task. The proxy already
+ * validated `rechargeUrl`; the page re-checks it with the same rule (https, or
+ * http on loopback, no credentials) and shows anything else as inert text.
+ */
+export function MediaBilling({
+	billingReason,
+	rechargeUrl,
+}: {
+	billingReason: string | null | undefined;
+	rechargeUrl: string | null | undefined;
+}) {
+	if (!billingReason && !rechargeUrl) return null;
+	const href = externalLinkUrl(rechargeUrl);
+	return (
+		<span className="od-media-billing micro">
+			{billingReason && (
+				<span>
+					<strong>Billing:</strong> <span title={billingReason}>{billingReason.replaceAll("_", " ")}</span>
+				</span>
+			)}
+			{href ? (
+				<a className="od-media-recharge" href={href} target="_blank" rel="noopener noreferrer">
+					Recharge ↗
+				</a>
+			) : rechargeUrl ? (
+				<span className="od-media-recharge-text dim" title="Not a safe link; copy it only if you trust it.">
+					Recharge: <span className="mono">{rechargeUrl}</span>
+				</span>
+			) : null}
+		</span>
+	);
+}
 
 /**
  * Columns for the daemon's `ProjectMediaTask` rows, shared by the project
@@ -61,7 +96,10 @@ export const OD_MEDIA_TASK_COLUMNS: readonly Column<MediaTaskRow>[] = [
 		header: "Error",
 		wrap: true,
 		render: row =>
-			row.errorMessage === null && row.nextStep === null ? (
+			row.errorMessage === null &&
+			row.nextStep === null &&
+			row.billingReason === null &&
+			row.rechargeUrl === null ? (
 				<span className="dim">—</span>
 			) : (
 				<span className="od-media-task-error">
@@ -72,6 +110,7 @@ export const OD_MEDIA_TASK_COLUMNS: readonly Column<MediaTaskRow>[] = [
 							{row.errorMessage}
 						</span>
 					)}
+					<MediaBilling billingReason={row.billingReason} rechargeUrl={row.rechargeUrl} />
 				</span>
 			),
 	},
