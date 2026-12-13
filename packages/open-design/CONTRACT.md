@@ -91,8 +91,10 @@ and `GET /preview/:scope/*path`); any other path under the prefix returns `404` 
 Preview bodies (`…/preview`, export downloads) stream through unchanged with their content type, carrying
 `Content-Security-Policy: sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'`
 and `X-Content-Type-Options: nosniff`; the surfaces render HTML previews only in
-`<iframe sandbox="allow-scripts">` without `allow-same-origin`, and each embedding host page adds
-`frame-src 'none'` so a preview script cannot navigate its own frame to a remote URL.
+`<iframe sandbox="allow-scripts">` without `allow-same-origin`, and each embedding host page adds a
+`frame-src` policy so a preview script cannot navigate its own frame to another origin. A `srcDoc`
+preview needs `frame-src 'none'` (the collab page and exported template use it); a host that frames
+same-origin proxy URLs needs `frame-src 'self'`, which still blocks the cross-origin navigation.
 
 ### Bounds and deadlines
 
