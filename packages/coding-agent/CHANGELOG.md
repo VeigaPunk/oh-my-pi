@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `omp auth import` keeps every API key an export file holds for a provider instead of only the last, and reports how many credentials it wrote.
+
 ## [19.6.0] - 2026-12-12
 
 ### Added
