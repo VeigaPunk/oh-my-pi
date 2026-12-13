@@ -72,7 +72,8 @@ async function writeOperatorSettings(): Promise<void> {
 describe("operator settings fixture isolation", () => {
 	it("refuses to write once the agent dir is no longer the test's own", async () => {
 		const original = getAgentDir();
-		const drifted = path.join(path.dirname(original), "drifted-agent-fixture");
+		// Outside the isolated per-test dir: a write here would reach a directory this test never owned.
+		const drifted = path.join(os.tmpdir(), "drifted-agent-fixture");
 		setAgentDir(drifted);
 		try {
 			await expect(writeOperatorSettings()).rejects.toThrow("refusing to write the operator's agent config");
