@@ -13,7 +13,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { TempDir } from "@oh-my-pi/pi-utils";
-import { exportFromFile } from "../../../coding-agent/src/export/html";
+import { $ } from "bun";
 import { buildExportViewer } from "../../scripts/build-export-viewer";
 import { inlineOfflineDependencies, replaceExportViewer } from "../../scripts/export-fixture";
 import { fixtureEntries, fixtureHeader } from "../../scripts/fixture";
@@ -58,10 +58,15 @@ async function buildOfflineExport(): Promise<OfflineExport | Error> {
 			sessionFile,
 			`${[{ ...fixtureHeader, version: 3 }, ...fixtureEntries].map(entry => JSON.stringify(entry)).join("\n")}\n`,
 		);
-		const exported = await exportFromFile(sessionFile, {
-			outputPath: path.join(dir.path(), "export.html"),
-			includeSubSessions: false,
-		});
+		// The exporter runs as a subprocess through this checkout's CLI, the same way `scripts/export-fixture.ts`
+		// does: importing it would pull the whole coding-agent graph into this package's typecheck.
+		const exportPath = path.join(dir.path(), "export.html");
+		const cli = path.join(import.meta.dir, "../../../coding-agent/src/cli.ts");
+		const result = await $`${process.execPath} ${cli} --export ${sessionFile} ${exportPath}`.quiet().nothrow();
+		if (result.exitCode !== 0) {
+			throw new Error(`Exporter failed (exit ${result.exitCode}): ${result.stderr.toString().trim().slice(0, 400)}`);
+		}
+		const exported = exportPath;
 		const viewer = await buildExportViewer({ outDir: path.join(dir.path(), "viewer") });
 		const viewerSource = (await Bun.file(path.join(dir.path(), "viewer", viewer.file)).text()).replace(
 			/<\/script/gi,
