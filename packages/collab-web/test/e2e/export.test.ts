@@ -177,6 +177,26 @@ async function waitForUrl(
 	throw new Error(`Timed out waiting for ${label}; saw ${JSON.stringify(entries())}`);
 }
 
+/**
+ * Wait until the preview frame's self-navigation is refused. An embedding document with a `frame-src` policy
+ * refuses it before a request exists (a document-level CSP log entry); a host without that policy only yields
+ * a blocked outbound request. Accept either, so the case stays honest as the host documents harden.
+ */
+async function waitForRefusal(page: CdpPage, pattern: RegExp, origin: string, timeoutMs = 30_000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (page.blocked().some(url => pattern.test(url))) return;
+		// Chromium reports a refused frame navigation as "Framing '<url>' violates ... frame-src", and the url it
+		// names is the target origin rather than the requested path, so match the probe's origin here.
+		if (page.violations().some(text => /frame-src/.test(text) && text.includes(origin))) return;
+		await Bun.sleep(100);
+	}
+	throw new Error(
+		`Timed out waiting for the preview frame's self-navigation to be refused; ` +
+			`blocked=${JSON.stringify(page.blocked())} violations=${JSON.stringify(page.violations())}`,
+	);
+}
+
 /** `OMP_E2E=1` is the explicit opt-in: a default `bun test` in this package must stay hermetic. */
 const enabled = process.env.OMP_E2E === "1";
 const chromiumPresent = await Bun.file(chromiumPath).exists();
@@ -335,20 +355,18 @@ describe.skipIf(skipReason !== null)("collab Open Design export e2e", () => {
 			expect(await hostile.evaluate<boolean>(clickContaining("button", "inline preview"))).toBe(true);
 
 			// The sandboxed preview is an out-of-process frame. The page session alone sees none of its traffic, so
-			// this URL can only appear once the child session is attached, instrumented and asked to refuse.
-			const navigation = await waitForUrl(
-				hostile.blocked,
-				/\/frame-nav$/,
-				"the preview frame's self-navigation to be refused",
-			);
-			expect(navigation).toBe(`http://127.0.0.1:${port}/frame-nav`);
+			// a refusal is only visible once the child session is attached and instrumented.
+			await waitForRefusal(hostile, /\/frame-nav$/, `127.0.0.1:${port}`);
 			expect(hostile.frames().some(frame => frame.type === "iframe")).toBe(true);
-			// The subresource attempts never reach the interceptor: the preview document's own policy refuses them.
-			expect(hostile.violations().join("\n")).toMatch(/default-src|img-src/);
-			// The measurement that matters: the frame navigated, and no request left the browser.
+			// The subresource attempts never reach the interceptor: the preview document's own policy refuses them,
+			// and the embedding document's `frame-src` refuses the frame's own navigation before a request exists.
+			expect(hostile.violations().join("\n")).toMatch(/frame-src|default-src|img-src/);
+			// Whatever the layer, nothing the frame tried was allowed out: no navigation request, no listener hit.
+			expect(hostile.blocked().filter(url => /\/frame-nav$/.test(url))).toEqual([]);
+			// The measurement that matters: the frame tried to navigate, and nothing left the browser.
 			expect(hits).toEqual([]);
 			console.log(
-				`collab export e2e: hostile preview refused (${hostile.violations().length} CSP refusals, ${hits.length} listener hits)`,
+				`collab export e2e: hostile preview refused (${hostile.violations().length} CSP refusals, ${hostile.blocked().length} blocked requests, ${hits.length} listener hits)`,
 			);
 		} finally {
 			await hostile?.close();
