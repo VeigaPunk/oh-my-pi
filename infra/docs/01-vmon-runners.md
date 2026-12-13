@@ -43,6 +43,8 @@ Options:
 
 Workflows detect a vmon runner by **`VMON_CI=1`** (set in the runner's `.env` by the `ci` template). `.github/actions/bun-install` and `.github/actions/bazel-cache` key their cache choices off it.
 
+A `vmon-large/from=omp-ci` job only finds a runner where the vmon GitHub App is installed on the repository and that installation is linked to the CI team (§3). Without that setup the label matches no runner: the job stays queued indefinitely, while the GitHub-hosted jobs in the table above still run and report. `workflow_dispatch` resolves the same label, so it is not a workaround; a same-repository pull request is, because every job above falls back to `ubuntu-22.04` for `pull_request` events.
+
 ## 3. One-time vmon setup for this repo
 
 Done by a vmon cluster admin (dashboard `/ci` pages, or `vmon admin ci …`):
