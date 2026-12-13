@@ -12,6 +12,7 @@ import {
 	isPreviewScopePath,
 	OPEN_DESIGN_PREFIX,
 	OpenDesignClient,
+	OpenDesignError,
 	type OpenDesignRouter,
 	PreviewScopeStore,
 } from "@oh-my-pi/open-design";
@@ -76,7 +77,11 @@ const OPEN_DESIGN_MOUNT_RETRY_MS = 5_000;
  * Build the Open Design proxy on its first request: the operator's daemon URL and the daemon client are only
  * needed once something asks for Open Design, never at relay startup.
  */
-async function mountOpenDesign(bridge: RelayBridge, scopes: PreviewScopeStore): Promise<OpenDesignRouter> {
+async function mountOpenDesign(
+	bridge: RelayBridge,
+	scopes: PreviewScopeStore,
+	log: (message: string, data?: Record<string, unknown>) => void,
+): Promise<OpenDesignRouter> {
 	const connection = resolveOpenDesignConnection(await Settings.loadReadOnly({ cwd: process.cwd() }), {
 		cwd: process.cwd(),
 	});
@@ -86,6 +91,12 @@ async function mountOpenDesign(bridge: RelayBridge, scopes: PreviewScopeStore): 
 		previewScopes: scopes,
 		// A scope belongs to the bearer that minted it: revoking the bearer (socket closed, replaced) drops it.
 		scopeOwner: req => bearerOf(req),
+		// The router turns its own failures into typed responses, so they never reach the mount's `catch`.
+		onError: (error, request) =>
+			log("open design route failed", {
+				...openDesignLogContext(request, new URL(request.url).pathname, error),
+				typed: error instanceof OpenDesignError,
+			}),
 	});
 }
 
@@ -275,7 +286,7 @@ export function startRelayServer(opts: RelayServerOptions): RelayServer {
 	const routeOpenDesign = (): Promise<OpenDesignRouter> => {
 		if (openDesign === null && Date.now() - openDesignFailedAt < OPEN_DESIGN_MOUNT_RETRY_MS)
 			return Promise.reject(new Error("Open Design mount is cooling down"));
-		openDesign ??= mountOpenDesign(bridge, openDesignScopes).catch(error => {
+		openDesign ??= mountOpenDesign(bridge, openDesignScopes, log).catch(error => {
 			openDesign = null;
 			openDesignFailedAt = Date.now();
 			throw error;
