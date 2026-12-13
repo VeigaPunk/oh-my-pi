@@ -10,7 +10,8 @@ name: Fork tests
 
 on:
    push:
-      branches: [main, feat/open-design, "ci/**"]
+      # `feat/open-design` is always pushed at the same commit as `main`; listing it would run everything twice.
+      branches: [main, "ci/**"]
    workflow_dispatch:
 
 concurrency:
