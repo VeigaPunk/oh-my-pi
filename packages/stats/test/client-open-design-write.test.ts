@@ -1,4 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import {
+	OPEN_DESIGN_SESSION_PATH,
+	OPEN_DESIGN_TOKEN_HEADER,
+	STATS_ACTION_HEADER,
+} from "../src/open-design-protocol";
 import { createOdSessionStore, createOdTokenFetch } from "../src/client/open-design/client";
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -118,7 +123,21 @@ describe("Open Design write token", () => {
 		expect((await page(fetchImpl)("/api/open-design/projects")).status).toBe(200);
 		expect(seen.length).toBe(1);
 		expect(seen[0].get("X-Omp-OpenDesign-Token")).toBeNull();
-		expect(seen[0].get("X-Omp-Stats-Action")).toBeNull();
+		expect(seen[0].get(STATS_ACTION_HEADER)).toBeNull();
+	});
+
+	it("marks every write with the action header the dashboard requires", async () => {
+		const seen: Headers[] = [];
+		const fetchImpl: Fetch = async (input, init) => {
+			if (input === OPEN_DESIGN_SESSION_PATH) return Response.json({ token: "t" });
+			seen.push(new Headers(init?.headers));
+			return Response.json({ ok: true });
+		};
+
+		expect((await page(fetchImpl)("/api/open-design/projects", { method: "POST" })).status).toBe(200);
+		expect((await page(fetchImpl)("/api/open-design/projects/p1", { method: "DELETE" })).status).toBe(200);
+		expect(seen.map(headers => headers.get(STATS_ACTION_HEADER))).toEqual(["1", "1"]);
+		expect(seen.map(headers => headers.get(OPEN_DESIGN_TOKEN_HEADER))).toEqual(["t", "t"]);
 	});
 
 	it("surfaces the refusal when a fresh token cannot be fetched", async () => {

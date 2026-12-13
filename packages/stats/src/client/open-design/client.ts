@@ -1,15 +1,12 @@
 import { createOpenDesignBrowserClient } from "@oh-my-pi/open-design/browser";
+import {
+	OPEN_DESIGN_SESSION_PATH,
+	OPEN_DESIGN_TOKEN_HEADER,
+	OPEN_DESIGN_TOKEN_STALE_HEADER,
+	STATS_ACTION_HEADER,
+} from "../../open-design-protocol";
 
 export type { OpenDesignRequestOptions as OdRequestOptions } from "@oh-my-pi/open-design/browser";
-
-const SESSION_ENDPOINT = "/api/open-design/session";
-const TOKEN_HEADER = "X-Omp-OpenDesign-Token";
-/**
- * Set by the dashboard on the 403 it answers when the page's write token is
- * the only thing wrong (the stats server restarted while the page stayed
- * open). A 403 without it is the daemon's own refusal and is never replayed.
- */
-const TOKEN_STALE_HEADER = "X-Omp-OpenDesign-Token-Stale";
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -22,7 +19,7 @@ export interface OdSessionStore {
 
 /** Write-token cache. The token is minted per stats-server process, so a
  * restart invalidates it; {@link OdSessionStore.clear} makes it re-fetchable. */
-export function createOdSessionStore(fetchImpl: Fetch, sessionUrl = SESSION_ENDPOINT): OdSessionStore {
+export function createOdSessionStore(fetchImpl: Fetch, sessionUrl = OPEN_DESIGN_SESSION_PATH): OdSessionStore {
 	let cached: Promise<string> | null = null;
 	let cachedValue: string | null = null;
 	return {
@@ -84,7 +81,7 @@ export function createOdTokenFetch(
 		const method = (init?.method ?? "GET").toUpperCase();
 		if (method === "GET" || method === "HEAD") return fetchImpl(input, init);
 		const headers = new Headers(init?.headers);
-		headers.set("X-Omp-Stats-Action", "1");
+		headers.set(STATS_ACTION_HEADER, "1");
 		const waitForToken = async (known?: string) => {
 			if (known !== undefined) return known;
 			const pending = session.token();
@@ -117,11 +114,12 @@ export function createOdTokenFetch(
 			} catch {
 				// Observers cannot prevent the write from reaching the transport.
 			}
-			headers.set(TOKEN_HEADER, token);
+			headers.set(OPEN_DESIGN_TOKEN_HEADER, token);
 			const response = await fetchImpl(input, { ...init, headers });
 			return { response, token };
 		};
-		const stale = (response: Response) => response.status === 403 && response.headers.get(TOKEN_STALE_HEADER) === "1";
+		const stale = (response: Response) =>
+			response.status === 403 && response.headers.get(OPEN_DESIGN_TOKEN_STALE_HEADER) === "1";
 		const firstAttempt = await attempt();
 		const first = firstAttempt.response;
 		if (!stale(first)) return first;
