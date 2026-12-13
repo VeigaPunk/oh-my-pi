@@ -16,9 +16,12 @@ import { createRoot, type Root } from "react-dom/client";
 import type { PageClip } from "../extension/messages";
 import { OpenDesignPanel } from "../extension/panel/open-design";
 import type {
+	OpenDesignAgent,
 	OpenDesignClipInput,
 	OpenDesignGateway,
+	OpenDesignPlugin,
 	OpenDesignPreview,
+	OpenDesignProject,
 	OpenDesignRun,
 	OpenDesignRunEvent,
 	OpenDesignRunInput,
@@ -142,11 +145,18 @@ interface Harness {
 	cancel: { calls: number; failNext: boolean; runs: OpenDesignRun[] };
 	previewCalls: { client: number; projectId: string }[];
 	previews: OpenDesignPreview[];
+	/** While set, every preview mint waits for the test to resolve it with the scope to show. */
+	holdPreviews: boolean;
+	heldPreviews: { projectId: string; resolve(preview: OpenDesignPreview): void }[];
 	previewFailures: number;
 	timers: FakeTimer[];
 	/** Clip captures the worker was asked for; resolve one to hand the panel a page (or null when cancelled). */
 	clipPages: { resolve(value: PageClip | null): void }[];
 	clipInputs: OpenDesignClipInput[];
+	/** Catalog rows each rebuilt gateway answers with; tests replace them to simulate daemon drift. */
+	projectRows: readonly OpenDesignProject[];
+	pluginRows: readonly OpenDesignPlugin[];
+	agentRows: readonly OpenDesignAgent[];
 	/** Number of upcoming clips whose answer is lost (the daemon took it, the response never came). */
 	lostClipAnswers: number;
 	/** One-shot errors the fake daemon refuses a duplicate, delete or clip with. */
@@ -255,6 +265,7 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 	const cancel: Harness["cancel"] = { calls: 0, failNext: false, runs: [] };
 	const previewCalls: Harness["previewCalls"] = [];
 	const previews: Harness["previews"] = [];
+	const heldPreviews: Harness["heldPreviews"] = [];
 	let previewFailures = 0;
 	const clipPages: Harness["clipPages"] = [];
 	const clipInputs: Harness["clipInputs"] = [];
@@ -267,12 +278,12 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 			status: async () => ({ reachable: true, daemonUrl: "http://127.0.0.1:7456", version: "0.27.4" }),
 			projects: async () => {
 				projectListCalls++;
-				return [{ id: "p1", name: "Project One" }];
+				return harness.projectRows;
 			},
 			designSystems: async () => [],
 			skills: async () => [],
-			agents: async () => [],
-			plugins: async () => [{ id: "pl1", name: "Plugin One" }],
+			agents: async () => harness.agentRows,
+			plugins: async () => harness.pluginRows,
 			clip: async input => {
 				calls.push("clip");
 				clipInputs.push(input);
@@ -318,6 +329,11 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 				if (harness.previewFailures > 0) {
 					harness.previewFailures--;
 					throw new Error("preview mint failed");
+				}
+				if (harness.holdPreviews) {
+					const gate = Promise.withResolvers<OpenDesignPreview>();
+					harness.heldPreviews.push({ projectId, resolve: gate.resolve });
+					return gate.promise;
 				}
 				return previews.shift() ?? { contentType: "text/html; charset=utf-8", html: "<p>preview</p>" };
 			},
@@ -440,6 +456,8 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 		cancel,
 		previewCalls,
 		previews,
+		holdPreviews: false,
+		heldPreviews,
 		get previewFailures() {
 			return previewFailures;
 		},
@@ -449,6 +467,9 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 		timers,
 		clipPages,
 		clipInputs,
+		projectRows: [{ id: "p1", name: "Project One" }],
+		pluginRows: [{ id: "pl1", name: "Plugin One" }],
+		agentRows: [],
 		lostClipAnswers: 0,
 		writeFailures: { duplicate: [], delete: [], clip: [] },
 		holdStart: false,
@@ -698,14 +719,29 @@ describe("Open Design panel preview", () => {
 		await harness.panel.click("Projects");
 		await harness.panel.clickSelector(".od-list-btn");
 		expect(harness.previewCalls).toEqual([{ client: 1, projectId: "p1" }]);
+		expect(harness.panel.container.querySelector("iframe")?.getAttribute("src")).toBe(SCOPED.url);
 
 		// The worker redials: a new gateway with a new bearer, which revoked the scope the first one minted.
+		// Hold the replacement mint so the revoked scope's iframe is observed gone before the new one lands.
+		harness.holdPreviews = true;
 		await act(async () => harness.connectWorker());
 		await settle();
 		expect(harness.previewCalls).toEqual([
 			{ client: 1, projectId: "p1" },
 			{ client: 2, projectId: "p1" },
 		]);
+		expect(harness.heldPreviews).toHaveLength(1);
+		expect(harness.panel.container.querySelector("iframe")).toBeNull();
+
+		const reissued = {
+			...SCOPED,
+			url: "http://127.0.0.1:43123/api/open-design/preview/scope-two/index.html",
+		};
+		harness.heldPreviews.shift()?.resolve(reissued);
+		await settle();
+		const iframe = harness.panel.container.querySelector("iframe");
+		expect(iframe?.getAttribute("src")).toBe(reissued.url);
+		expect(iframe?.getAttribute("src")).not.toBe(SCOPED.url);
 	});
 
 	it("keeps the still-valid preview on screen when a background renewal fails", async () => {
@@ -909,6 +945,46 @@ describe("Open Design panel write outcome", () => {
 	});
 });
 
+describe("Open Design panel agents", () => {
+	it("shows an unavailable agent's reason and refuses to start a run with it", async () => {
+		const harness = await mount();
+		harness.agentRows = [
+			{ id: "a1", name: "Ready Agent", available: true },
+			{ id: "a2", name: "Needs Token", available: false, unavailableReason: "No token" },
+		];
+		await act(async () => harness.connectWorker());
+		await settle();
+
+		const option = harness.panel.container.querySelector('option[value="a2"]');
+		expect(option?.getAttribute("disabled")).not.toBeNull();
+		expect(option?.textContent).toBe("Needs Token — unavailable: No token");
+
+		await prepareRun(harness);
+		await harness.panel.choose('select[id$="-run-agent"]', "a2");
+		expect(harness.panel.hasButton("Start run")).toBe(false);
+
+		await harness.panel.choose('select[id$="-run-agent"]', "a1");
+		expect(harness.panel.hasButton("Start run")).toBe(true);
+	});
+
+	it("falls back to the default agent when the rebuilt catalog reports the selection unavailable", async () => {
+		const harness = await mount();
+		harness.agentRows = [{ id: "a1", name: "Ready Agent", available: true }];
+		await act(async () => harness.connectWorker());
+		await settle();
+		await prepareRun(harness);
+		await harness.panel.choose('select[id$="-run-agent"]', "a1");
+		expect(harness.panel.hasButton("Start run")).toBe(true);
+
+		harness.agentRows = [{ id: "a1", name: "Ready Agent", available: false, unavailableReason: "No token" }];
+		await act(async () => harness.connectWorker());
+		await settle();
+		expect(harness.panel.container.querySelector('option[value="a1"]')?.getAttribute("disabled")).not.toBeNull();
+		// Only the default agent is left valid, so an enabled Start proves the selection fell back to "".
+		expect(harness.panel.hasButton("Start run")).toBe(true);
+	});
+});
+
 describe("Open Design panel plugins", () => {
 	it("names the staged plugin on that project's next run only", async () => {
 		const harness = await mount();
@@ -932,5 +1008,43 @@ describe("Open Design panel plugins", () => {
 		expect(harness.inputs).toHaveLength(2);
 		expect(harness.streams).toHaveLength(2);
 		expect(harness.inputs[1]?.pluginId).toBeUndefined();
+	});
+
+	it("keeps a staged plugin across a rebuilt gateway and says so", async () => {
+		const harness = await mount();
+		await harness.panel.click("Library");
+		await harness.panel.click("Plugins");
+		await harness.panel.choose(".od-plugin-form select", "p1");
+		await harness.panel.click("Apply on next run");
+		expect(harness.calls).toContain("applyPlugin:pl1");
+
+		// Staging is a client-side intention the daemon resolves at run start; a rebuilt connection keeps it.
+		await act(async () => harness.connectWorker());
+		await settle();
+		expect(harness.panel.text()).toContain("Plugin One will still apply to the next run in Project One.");
+		expect(harness.calls.filter(call => call === "applyPlugin:pl1")).toHaveLength(1);
+
+		await harness.panel.click("Create");
+		await prepareRun(harness);
+		await harness.panel.click("Start run");
+		expect(harness.inputs[0]?.pluginId).toBe("pl1");
+	});
+
+	it("drops a staged plugin the rebuilt catalog no longer offers and explains why", async () => {
+		const harness = await mount();
+		await harness.panel.click("Library");
+		await harness.panel.click("Plugins");
+		await harness.panel.choose(".od-plugin-form select", "p1");
+		await harness.panel.click("Apply on next run");
+
+		harness.pluginRows = [];
+		await act(async () => harness.connectWorker());
+		await settle();
+		expect(harness.panel.text()).toContain("Plugin One will not apply: it is no longer installed.");
+
+		await harness.panel.click("Create");
+		await prepareRun(harness);
+		await harness.panel.click("Start run");
+		expect(harness.inputs[0]?.pluginId).toBeUndefined();
 	});
 });

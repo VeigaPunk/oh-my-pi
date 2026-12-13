@@ -8,6 +8,7 @@ import {
 	type PanelHandler,
 	type PanelRequest,
 	type PanelRequestOp,
+	type PanelScope,
 	type PanelToWorker,
 	type WorkerToPanel,
 } from "../messages";
@@ -21,7 +22,7 @@ function isOp<Op extends PanelRequestOp>(request: PanelRequest, op: Op): request
 export class PanelHub {
 	/** Each connected panel's window; null until its `hello`. */
 	readonly #ports = new Map<chrome.runtime.Port, number | null>();
-	readonly #handlers = new Map<PanelRequestOp, (request: PanelRequest) => Promise<unknown>>();
+	readonly #handlers = new Map<PanelRequestOp, (request: PanelRequest, panel: PanelScope) => Promise<unknown>>();
 	readonly #onHello: (port: chrome.runtime.Port, windowId: number) => void;
 
 	/** `onHello` runs once per panel after it named its window, e.g. to send it the current state. */
@@ -32,8 +33,8 @@ export class PanelHub {
 	/** Serve a panel request op; one handler per op. */
 	handle<Op extends PanelRequestOp>(op: Op, handler: PanelHandler<Op>): void {
 		if (this.#handlers.has(op)) throw new Error(`panel request ${op} already has a handler`);
-		this.#handlers.set(op, request =>
-			isOp(request, op) ? handler(request) : Promise.reject(new Error(`misrouted panel request ${request.op}`)),
+		this.#handlers.set(op, (request, panel) =>
+			isOp(request, op) ? handler(request, panel) : Promise.reject(new Error(`misrouted panel request ${request.op}`)),
 		);
 	}
 
@@ -64,6 +65,8 @@ export class PanelHub {
 		this.#ports.set(port, null);
 		port.onMessage.addListener((frame: PanelToWorker) => {
 			if (frame.kind === "hello") {
+				// A hello without a real window id names no panel window; leave the port unannounced so #serve refuses it.
+				if (!Number.isInteger(frame.windowId)) return;
 				this.#ports.set(port, frame.windowId);
 				this.#onHello(port, frame.windowId);
 				return;
@@ -77,9 +80,11 @@ export class PanelHub {
 
 	async #serve(port: chrome.runtime.Port, id: number, request: PanelRequest): Promise<void> {
 		const handler = this.#handlers.get(request.op);
+		const windowId = this.#ports.get(port);
 		try {
 			if (!handler) throw new Error(`no handler for panel request ${request.op}`);
-			const result = await handler(request);
+			if (windowId === null || windowId === undefined) throw new Error("panel request before hello");
+			const result = await handler(request, { windowId });
 			send(port, { kind: "response", id, ok: true, result });
 		} catch (error) {
 			send(port, { kind: "response", id, ok: false, error: error instanceof Error ? error.message : String(error) });

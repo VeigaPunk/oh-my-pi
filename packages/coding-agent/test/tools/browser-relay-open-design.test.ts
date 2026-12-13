@@ -9,6 +9,7 @@
  * - preview scopes die with the bearer that minted them, and a router that cannot be built answers 502.
  */
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { OPEN_DESIGN_ROUTES } from "@oh-my-pi/open-design/contract";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { RelaySocket } from "@oh-my-pi/pi-coding-agent/tools/browser/relay/bridge";
@@ -17,7 +18,11 @@ import {
 	OPEN_DESIGN_RELAY_AUTH_VALUE,
 	type RelayToExtMessage,
 } from "@oh-my-pi/pi-coding-agent/tools/browser/relay/protocol";
-import { type RelayServer, startRelayServer } from "@oh-my-pi/pi-coding-agent/tools/browser/relay/server";
+import {
+	isOpenDesignStreamPath,
+	type RelayServer,
+	startRelayServer,
+} from "@oh-my-pi/pi-coding-agent/tools/browser/relay/server";
 
 /** A Chrome-shaped extension id (`[a-p]{32}`), as the websocket `Origin` carries it. */
 const EXTENSION_ID = "abcdefghijklmnopabcdefghijklmnop";
@@ -186,6 +191,11 @@ function authorization(token: string): { authorization: string } {
 	return { authorization: `Bearer ${token}` };
 }
 
+/** A contract path with its parameters filled in, so the same table drives every route. */
+function actionPath(route: { path: string }): string {
+	return route.path.replace(/:id\b/g, "project-1").replace(/:name\b/g, "index.html");
+}
+
 function expectRejected(response: Response): void {
 	expect([401, 403]).toContain(response.status);
 	expect(response.headers.get("access-control-allow-origin")).not.toBe("*");
@@ -228,6 +238,26 @@ describe("browser relay Open Design pairing", () => {
 		expect(body.error?.code).toBe("UNAUTHORIZED");
 	});
 
+	it("leaves no idle timeout on the answers that stream, and one on every JSON round trip", () => {
+		// Bun counts a handler that is waiting on the daemon as idle: a run's event stream, an install and an export
+		// must not be cut while the daemon is still producing them.
+		for (const path of [
+			"/api/open-design/runs/run-1/events",
+			"/api/open-design/plugins/install",
+			"/api/open-design/projects/project-1/export",
+		])
+			expect(isOpenDesignStreamPath(path), path).toBe(true);
+		for (const path of [
+			"/api/open-design/status",
+			"/api/open-design/runs",
+			"/api/open-design/projects/project-1",
+			"/api/open-design/projects/project-1/export/manifest",
+			"/api/open-design/preview/scope-one/index.html",
+			"/not-open-design/projects/project-1/export",
+		])
+			expect(isOpenDesignStreamPath(path), path).toBe(false);
+	});
+
 	it("refuses reads and writes that carry no pairing token", async () => {
 		const relay = startRelay();
 		const url = `${unpairedBase(relay)}${UNKNOWN_PATH}`;
@@ -268,6 +298,31 @@ describe("browser relay Open Design pairing", () => {
 				body: "{}",
 			});
 			expectRejected(write);
+		}
+	});
+
+	it("refuses all 55 contract routes without a pairing token and from a foreign Origin", async () => {
+		const relay = startRelay();
+		const { pairing } = await pairExtension(relay);
+		const routes = Object.entries(OPEN_DESIGN_ROUTES);
+		// The mount authorizes once, before router dispatch, so the contract itself is the surface to cover: a
+		// route added later is exercised without editing this loop, and the count keeps that surface reviewed.
+		expect(routes.length, "OPEN_DESIGN_ROUTES must be fully enumerated").toBe(55);
+
+		for (const [action, route] of routes) {
+			const url = `${pairing.baseUrl}${actionPath(route)}`;
+			// The access gate answers before any router or body read, so POST/DELETE need no body here.
+			const unpaired = await fetch(url, { method: route.method });
+			expect(unpaired.status, `${action} without the pairing token`).toBe(401);
+			expect(unpaired.headers.get(OPEN_DESIGN_RELAY_AUTH_HEADER), `${action} refusal marker`).toBe(
+				OPEN_DESIGN_RELAY_AUTH_VALUE,
+			);
+
+			const foreign = await fetch(url, {
+				method: route.method,
+				headers: { origin: FOREIGN_ORIGIN, ...authorization(pairing.token) },
+			});
+			expect(foreign.status, `${action} from a foreign Origin`).toBe(403);
 		}
 	});
 
@@ -424,7 +479,9 @@ describe("browser relay Open Design pairing", () => {
 		const live = await fetch(scopeUrl(first.pairing, firstScope));
 		expect(live.status).toBe(200);
 		expect(await live.text()).toContain("scope served");
-		expect(live.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+		expect(live.headers.get("content-security-policy")).toBe(
+			"sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+		);
 
 		first.socket.close();
 

@@ -1,7 +1,13 @@
 import type { Size, TeachCommand, TeachEvent, TeachStep, WorkerContext } from "../messages";
+import { assertPanelTab } from "./tabs";
 
 // Chrome allows two captureVisibleTab calls per second.
 const CAPTURE_INTERVAL_MS = 510;
+/**
+ * A stop waits this long for screenshots still queued behind that limit before answering with the steps that are
+ * ready. The panel's own budget is 60 s; a long recording would otherwise spend it all on the backlog.
+ */
+const STOP_FLUSH_MS = 5_000;
 
 interface Recording {
 	tabId: number;
@@ -60,8 +66,10 @@ export function installTeach(ctx: WorkerContext): void {
 		});
 	}
 
-	ctx.handle("teachStart", async ({ tabId }) => {
+	ctx.handle("teachStart", async ({ tabId }, panel) => {
 		if (recording) throw new Error("A Teach recording is already running");
+		// Recording keeps what the user types in the page, so a tab outside this panel's window never starts it.
+		await assertPanelTab(panel.windowId, tabId);
 		const state: Recording = {
 			tabId,
 			url: "",
@@ -99,7 +107,10 @@ export function installTeach(ctx: WorkerContext): void {
 			const command: TeachCommand = { omp: "teach", op: "stop" };
 			await chrome.tabs.sendMessage(state.tabId, command, { frameId: 0 }).catch(() => undefined);
 			try {
-				await state.captures;
+				const flushed = Promise.withResolvers<void>();
+				const timer = setTimeout(flushed.resolve, STOP_FLUSH_MS);
+				await Promise.race([state.captures, flushed.promise]);
+				clearTimeout(timer);
 				return state.steps;
 			} finally {
 				if (recording === state) {

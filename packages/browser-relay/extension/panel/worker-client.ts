@@ -16,6 +16,7 @@ import type { PanelWorker } from "./session";
 
 /** Requests that wait on the user (pickers) or a process start get no deadline or a long one. */
 const TIMEOUT_MS: Partial<Record<PanelRequestOp, number>> = {
+	// The pick is user-paced; the worker's local cancel, not a clock, is what ends it.
 	capture: 0,
 	clipPage: 0,
 	rpcOpen: 60_000,
@@ -24,6 +25,11 @@ const TIMEOUT_MS: Partial<Record<PanelRequestOp, number>> = {
 	teachStop: 60_000,
 };
 const DEFAULT_TIMEOUT_MS = 20_000;
+
+/** The deadline the panel gives `op` in ms; `0` waits for the user. Exported so the timeout table can be pinned. */
+export function requestTimeoutMs(op: PanelRequestOp): number {
+	return TIMEOUT_MS[op] ?? DEFAULT_TIMEOUT_MS;
+}
 const REDIAL_MIN_MS = 250;
 const REDIAL_MAX_MS = 5_000;
 
@@ -71,7 +77,7 @@ export class WorkerClient implements PanelWorker {
 		const port = this.#port;
 		if (port === null) return Promise.reject(new WorkerRequestError(op, "The omp extension worker is not running"));
 		const id = ++this.#seq;
-		const timeout = TIMEOUT_MS[op] ?? DEFAULT_TIMEOUT_MS;
+		const timeout = requestTimeoutMs(op);
 		const promise = new Promise<unknown>((resolve, reject) => {
 			const timer =
 				timeout > 0

@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { type Document as DOMDocument, parseHTML } from "@oh-my-pi/pi-utils/dom";
 import { captureTab, clipTab } from "../extension/worker/capture";
 import { OVERLAY_HOST_TAG, type PickResult } from "../extension/messages";
+import { cancelPick } from "../extension/worker/picks";
 import { preserveChrome } from "./helpers/Ubrowserrel1";
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -114,6 +115,19 @@ let switchToOnPick: number | null;
 let events: string[];
 let updates: Array<{ tabId: number; active?: boolean }>;
 let captures: Array<{ windowId: number; activeTabId: number }>;
+/** A picker whose `sendMessage` never answers, like a frozen renderer still showing the pick. */
+let pickHangs: boolean;
+/** The clip's preflight injection never answers; `releasePreflight` lets a test end it late. */
+let preflightHangs: boolean;
+let releasePreflight: (() => void) | null;
+/** The overlay's `hide` never answers. */
+let hideHangs: boolean;
+/** The compositor's `captureVisibleTab` never answers. */
+let captureHangs: boolean;
+/** The clip's page-serializing injection never answers. */
+let scriptHangs: boolean;
+let hideSends: number;
+let captureCalls: number;
 
 beforeEach(() => {
 	restoreChrome = preserveChrome();
@@ -138,6 +152,14 @@ beforeEach(() => {
 	events = [];
 	updates = [];
 	captures = [];
+	pickHangs = false;
+	preflightHangs = false;
+	releasePreflight = null;
+	hideHangs = false;
+	captureHangs = false;
+	scriptHangs = false;
+	hideSends = 0;
+	captureCalls = 0;
 	const activeIn = (windowId: number) => [...tabsById.values()].find(tab => tab.windowId === windowId && tab.active);
 	const setActive = (id: number) => {
 		for (const tab of tabsById.values()) tab.active = tab.id === id;
@@ -164,6 +186,7 @@ beforeEach(() => {
 				if (message?.omp === "overlay" && message.op === "pick") {
 					events.push("pick");
 					pickMessages.push({ includeHtml: message.includeHtml, pickId: message.pickId });
+					if (pickHangs) return new Promise<never>(() => {});
 					// Let the pick be in flight, then the user switches to another tab.
 					await Promise.resolve();
 					if (switchToOnPick !== null) {
@@ -178,11 +201,17 @@ beforeEach(() => {
 					}
 					return pickResult;
 				}
-				if (message?.omp === "overlay" && (message.op === "hide" || message.op === "show")) return true;
+				if (message?.omp === "overlay" && message.op === "hide") {
+					hideSends++;
+					return hideHangs ? new Promise<never>(() => {}) : true;
+				}
+				if (message?.omp === "overlay" && message.op === "show") return true;
 				return undefined;
 			},
 			captureVisibleTab: async (windowId: number) => {
+				captureCalls++;
 				if (screenshotFails) throw new Error("Failed to capture tab");
+				if (captureHangs) return new Promise<never>(() => {});
 				const active = activeIn(windowId);
 				captures.push({ windowId, activeTabId: active?.id ?? -1 });
 				events.push(`capture:${active?.id ?? -1}`);
@@ -193,6 +222,13 @@ beforeEach(() => {
 			executeScript: async (options: { func?: Function; args?: unknown[]; files?: string[] }) => {
 				if (!options.func) return [];
 				scriptRuns++;
+				const preflight = (options.args?.length ?? 0) === 0;
+				if (preflight && preflightHangs) {
+					const held = Promise.withResolvers<void>();
+					releasePreflight = held.resolve;
+					await held.promise;
+				}
+				if (!preflight && scriptHangs) return new Promise<never>(() => {});
 				// Only the HTML test parses a page; the screenshot tests take canned results mirroring both injections.
 				if (!pageDocument) {
 					const result =
@@ -244,12 +280,25 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.useRealTimers();
 	restoreChrome();
 	restoreImages();
 });
 
 function pngHeader(base64: string): number[] {
 	return [...Buffer.from(base64, "base64").subarray(0, 8)];
+}
+
+/**
+ * Let pending microtasks run without touching the clock, so a test can wait for a step to start. Bun's `vi` has sync
+ * timer advance only; a fired timer's reactions settle the same way.
+ */
+async function waitForMicrotasks(condition: () => boolean): Promise<void> {
+	for (let turn = 0; turn < 1_000; turn++) {
+		if (condition()) return;
+		await Promise.resolve();
+	}
+	if (!condition()) throw new Error("the expected asynchronous step never started");
 }
 
 it("leaves omp's overlay host out of a clip's HTML without touching the live page", async () => {
@@ -259,7 +308,7 @@ it("leaves omp's overlay host out of a clip's HTML without touching the live pag
 			<${OVERLAY_HOST_TAG} data-omp="overlay"><div>host</div></${OVERLAY_HOST_TAG}>
 		</body></html>`);
 	pageDocument = document;
-	const clip = await clipTab(1, { selection: false, screenshot: false });
+	const clip = await clipTab(1, 1, { selection: false, screenshot: false });
 	expect(clip?.html).toContain('<main id="page">');
 	expect(clip?.html).toContain("<h1>Hello</h1>");
 	expect(clip?.html).not.toContain(`<${OVERLAY_HOST_TAG}`);
@@ -271,13 +320,13 @@ it("leaves omp's overlay host out of a clip's HTML without touching the live pag
 it("serializes a page without an overlay host unchanged", async () => {
 	const { document } = parseHTML("<html><head><title>Plain</title></head><body><p>Hello</p></body></html>");
 	pageDocument = document;
-	const clip = await clipTab(1, { selection: false, screenshot: false });
+	const clip = await clipTab(1, 1, { selection: false, screenshot: false });
 	expect(clip?.html).toBe(document.documentElement?.outerHTML);
 });
 
 it("activates the clipped tab again before the screenshot when the user switched away during the pick", async () => {
 	switchToOnPick = 2;
-	const clip = await clipTab(1, { selection: true, screenshot: true });
+	const clip = await clipTab(1, 1, { selection: true, screenshot: true });
 	expect(clip?.html).toBe(servedHtml);
 	expect(clip?.selectionHtml).toBe("<div>x</div>");
 	expect(pngHeader(clip!.screenshotPng!)).toEqual(PNG_SIGNATURE);
@@ -289,7 +338,7 @@ it("activates the clipped tab again before the screenshot when the user switched
 });
 
 it("does not reactivate a tab that stayed active while the pick ran", async () => {
-	const clip = await clipTab(1, { selection: true, screenshot: true });
+	const clip = await clipTab(1, 1, { selection: true, screenshot: true });
 	expect(pngHeader(clip!.screenshotPng!)).toEqual(PNG_SIGNATURE);
 	expect(updates).toEqual([]);
 	expect(captures).toEqual([{ windowId: 1, activeTabId: 1 }]);
@@ -298,7 +347,7 @@ it("does not reactivate a tab that stayed active while the pick ran", async () =
 it("activates a non-active tab before a viewport capture", async () => {
 	tabsById.get(1)!.active = false;
 	tabsById.get(2)!.active = true;
-	const capture = await captureTab(1, "viewport");
+	const capture = await captureTab(1, 1, "viewport");
 	expect(capture?.tabId).toBe(1);
 	expect(pngHeader(capture!.image.data)).toEqual(PNG_SIGNATURE);
 	expect(updates).toEqual([{ tabId: 1, active: true }]);
@@ -309,14 +358,14 @@ it("activates a non-active tab before a viewport capture", async () => {
 it("activates a background tab before the clip picker", async () => {
 	tabsById.get(1)!.active = false;
 	tabsById.get(2)!.active = true;
-	await clipTab(1, { selection: true, screenshot: false });
+	await clipTab(1, 1, { selection: true, screenshot: false });
 	expect(updates[0]).toEqual({ tabId: 1, active: true });
 	expect(events.indexOf("update:1")).toBeLessThan(events.indexOf("pick"));
 });
 
 it("crops a picked element using the screenshot's device-pixel scale", async () => {
 	captureSize = { width: 200, height: 200 };
-	const clip = await clipTab(1, { selection: true, screenshot: true });
+	const clip = await clipTab(1, 1, { selection: true, screenshot: true });
 	expect(pngSize(Buffer.from(clip!.screenshotPng!, "base64"))).toEqual({ width: 20, height: 20 });
 	expect(drawCalls).toHaveLength(1);
 	expect(drawCalls[0]?.slice(1, 5)).toEqual([0, 0, 20, 20]);
@@ -326,14 +375,14 @@ it("crops a picked element using the screenshot's device-pixel scale", async () 
 
 it("falls back to a full viewport screenshot when the page size changed during the pick", async () => {
 	servedViewport = { width: 200, height: 200 };
-	const clip = await clipTab(1, { selection: true, screenshot: true });
+	const clip = await clipTab(1, 1, { selection: true, screenshot: true });
 	expect(pngSize(Buffer.from(clip!.screenshotPng!, "base64"))).toEqual({ width: 100, height: 100 });
 	expect(drawCalls).toEqual([]);
 });
 
 it("returns the HTML and reports a failed optional screenshot instead of losing the clip", async () => {
 	screenshotFails = true;
-	const clip = await clipTab(1, { selection: true, screenshot: true });
+	const clip = await clipTab(1, 1, { selection: true, screenshot: true });
 	expect(clip?.html).toBe(servedHtml);
 	expect(clip?.screenshotPng).toBeUndefined();
 	expect(clip?.screenshotError).toBe("Failed to capture tab");
@@ -341,14 +390,139 @@ it("returns the HTML and reports a failed optional screenshot instead of losing 
 
 it("rejects a clip whose document changed while the user was picking", async () => {
 	documentIdAfterPick = "document-two";
-	await expect(clipTab(1, { selection: true, screenshot: true })).rejects.toThrow("page changed");
+	await expect(clipTab(1, 1, { selection: true, screenshot: true })).rejects.toThrow("page changed");
 	expect(captures).toEqual([]);
 });
 
 it("does not read HTML or capture after the picker is cancelled", async () => {
 	pickResult = null;
-	const clip = await clipTab(1, { selection: true, screenshot: true });
+	const clip = await clipTab(1, 1, { selection: true, screenshot: true });
 	expect(clip).toBeNull();
 	expect(scriptRuns).toBe(1);
 	expect(captures).toEqual([]);
 });
+
+it("refuses a tab outside the panel's window before it scripts or captures anything", async () => {
+	tabsById.set(3, { id: 3, windowId: 2, active: true, url: "https://elsewhere.example/", title: "Else" });
+	await expect(clipTab(1, 3, { selection: false, screenshot: false })).rejects.toThrow("panel's window");
+	// The preflight injection is the clip path's first scripting call, and it never ran.
+	expect(scriptRuns).toBe(0);
+	await expect(captureTab(1, 3, "viewport")).rejects.toThrow("panel's window");
+	expect(captures).toEqual([]);
+}, 5_000);
+
+it("redacts secret input values from a clip's copy without changing the live page", async () => {
+	const { document } = parseHTML(`
+		<html><body><form>
+			<input type="password" name="password" value="hunter2">
+			<input type="hidden" name="csrf" value="token-123">
+			<input autocomplete="section-a current-password" name="user-password" value="stale-pass">
+			<input type="text" name="q" value="normal">
+			<textarea name="t">secret text</textarea>
+		</form></body></html>`);
+	pageDocument = document;
+	const clip = await clipTab(1, 1, { selection: false, screenshot: false });
+	const html = clip?.html ?? "";
+	expect(html).not.toContain("hunter2");
+	expect(html).not.toContain("token-123");
+	expect(html).not.toContain("stale-pass");
+	expect(html).toContain('value="normal"');
+	// A textarea's text is content, not an attribute secret: the clip keeps it on purpose.
+	expect(html).toContain("secret text");
+	// Only the inert copy is redacted; the page the user is on keeps its prefilled value.
+	expect(document.querySelector('input[name="password"]')?.getAttribute("value")).toBe("hunter2");
+}, 5_000);
+
+it("serializes open shadow roots as declarative shadow DOM without changing the live page", async () => {
+	const { document } = parseHTML('<html><body><section id="host"><span>light</span></section></body></html>');
+	const host = document.querySelector("#host")!;
+	// An explicit body keeps the markup under `document.body`; a bare fragment would parse as the document element.
+	const shadow = parseHTML('<body><div><p id="inner">shadow text</p><section id="nested"></section></div></body>')
+		.document.body;
+	Object.defineProperty(host, "shadowRoot", { value: shadow, configurable: true });
+	const nested = shadow.querySelector("#nested");
+	expect(nested).not.toBeNull();
+	Object.defineProperty(nested!, "shadowRoot", {
+		value: parseHTML("<body><em>nested shadow</em></body>").document.body,
+		configurable: true,
+	});
+	pageDocument = document;
+	const clip = await clipTab(1, 1, { selection: false, screenshot: false });
+	expect(clip?.html).toContain('<template shadowrootmode="open">');
+	expect(clip?.html).toContain("shadow text");
+	expect(clip?.html).toContain("nested shadow");
+	expect(host.querySelector("template")).toBeNull();
+}, 5_000);
+
+it("ends a pending pick locally when it is cancelled, with no timer and no late capture", async () => {
+	pickHangs = true;
+	const pending = clipTab(1, 1, { selection: true, screenshot: false }, "pick-cancel");
+	await waitForMicrotasks(() => pickMessages.length === 1);
+	expect(cancelPick("pick-cancel")).toBe(true);
+	// The cancel resolves the wait itself: neither the picker nor a clock ever answers.
+	expect(await pending).toBeNull();
+	expect(captures).toEqual([]);
+}, 5_000);
+
+it("sends no pick when the cancel arrives while the preflight is still pending", async () => {
+	preflightHangs = true;
+	const pending = clipTab(1, 1, { selection: true, screenshot: false }, "pick-early");
+	await waitForMicrotasks(() => releasePreflight !== null);
+	expect(cancelPick("pick-early")).toBe(true);
+	// The preflight is raced against the cancel: the clip ends now, and the injection's late answer is dropped.
+	expect(await pending).toBeNull();
+	expect(pickMessages).toEqual([]);
+	expect(captures).toEqual([]);
+	releasePreflight!();
+}, 5_000);
+
+it("captures after the overlay hide deadline instead of waiting on a silent overlay", async () => {
+	vi.useFakeTimers();
+	try {
+		hideHangs = true;
+		const pending = captureTab(1, 1, "viewport");
+		await waitForMicrotasks(() => hideSends === 1);
+		vi.advanceTimersByTime(300);
+		const capture = await pending;
+		expect(capture?.tabId).toBe(1);
+		expect(pngHeader(capture!.image.data)).toEqual(PNG_SIGNATURE);
+	} finally {
+		vi.clearAllTimers();
+		vi.useRealTimers();
+	}
+}, 5_000);
+
+it("fails a capture that never answers at the compositor's 20 s deadline", async () => {
+	vi.useFakeTimers();
+	try {
+		captureHangs = true;
+		// Bun's `expect(...).rejects` blocks under fake timers, so settle the promise by hand and inspect its message.
+		const settled = captureTab(1, 1, "viewport").then(
+			() => null,
+			(error: unknown) => (error instanceof Error ? error.message : String(error)),
+		);
+		await waitForMicrotasks(() => captureCalls === 1);
+		vi.advanceTimersByTime(20_000);
+		expect(await settled).toBe("Capturing window 1 took longer than 20s");
+	} finally {
+		vi.clearAllTimers();
+		vi.useRealTimers();
+	}
+}, 5_000);
+
+it("fails a clip whose page serialization never answers at the 30 s deadline", async () => {
+	vi.useFakeTimers();
+	try {
+		scriptHangs = true;
+		const settled = clipTab(1, 1, { selection: false, screenshot: false }).then(
+			() => null,
+			(error: unknown) => (error instanceof Error ? error.message : String(error)),
+		);
+		await waitForMicrotasks(() => scriptRuns === 2);
+		vi.advanceTimersByTime(30_000);
+		expect(await settled).toBe("Serializing the page in tab 1 timed out");
+	} finally {
+		vi.clearAllTimers();
+		vi.useRealTimers();
+	}
+}, 5_000);

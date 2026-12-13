@@ -12,6 +12,8 @@ import {
 	type OpenDesignBrowserClient,
 	type OpenDesignBrowserFetch,
 } from "@oh-my-pi/open-design/browser";
+import { EXPORT_BYTE_LIMITS, exportByteLimit } from "@oh-my-pi/open-design/export-policy";
+import { readBoundedBody } from "@oh-my-pi/open-design/stream";
 import type {
 	Agent,
 	ClipTarget,
@@ -50,6 +52,19 @@ import { documentPreviewHtml, parseExportFilename } from "./open-design-gateway-
 
 const HTML_FILE = /\.(?:xhtml|html?)$/i;
 const NON_STREAMING_DEADLINE_MS = 120_000;
+/**
+ * A preview is one rendered file, so it takes the document export budget. The relay strips `Content-Length` from
+ * proxied replies (the body is re-streamed), so the only possible check is counting bytes as they arrive.
+ */
+const PREVIEW_BYTE_LIMIT = EXPORT_BYTE_LIMITS.html;
+
+/**
+ * A downloaded body as a Blob. `readBoundedBody` allocates its result (offset 0, exact length), but TS types the
+ * return as `Uint8Array<ArrayBufferLike>`, which `BlobPart` refuses; the cast states what the reader guarantees.
+ */
+function blobOf(bytes: Uint8Array, type: string): Blob {
+	return new Blob([bytes as Uint8Array<ArrayBuffer>], { type });
+}
 
 const DOCUMENT_PREVIEW_KINDS: Readonly<Record<string, true>> = {
 	pdf: true,
@@ -86,7 +101,10 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 		const send = (target: string): Promise<Response> => {
 			const headers = new Headers(init.headers);
 			headers.set("Authorization", authorization);
-			const streaming = headers.get("accept")?.includes("text/event-stream") === true;
+			// An export renders the project before its first byte: a total deadline would cut a legitimate archive, so
+			// only the caller's signal (connection abort, panel close) bounds it, as it does an event stream.
+			const streaming =
+				headers.get("accept")?.includes("text/event-stream") === true || target.split("?", 1)[0]?.endsWith("/export") === true;
 			let signal = init.signal ?? undefined;
 			if (!streaming) {
 				const deadline = AbortSignal.timeout(NON_STREAMING_DEADLINE_MS);
@@ -166,7 +184,7 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 		async agents(signal?: AbortSignal): Promise<readonly OpenDesignAgent[]> {
 			const response = await client.agents({ signal });
 			return response.agents.flatMap(agent => {
-				const item = agent.available ? toAgent(agent) : null;
+				const item = toAgent(agent);
 				return item === null ? [] : [item];
 			});
 		},
@@ -272,11 +290,12 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 				return { contentType: "text/html; charset=utf-8", html: documentPreviewHtml(document) };
 			}
 
-			const blob = await response.blob();
+			const contentType = header?.trim() || "application/octet-stream";
+			const blob = blobOf(await readBoundedBody(response.body, PREVIEW_BYTE_LIMIT, signal), contentType);
 			if (blob.size === 0) {
 				throw new Error(`Open Design returned an empty preview for project ${projectId}`);
 			}
-			return { contentType: blob.type || header?.trim() || "application/octet-stream", blob };
+			return { contentType: blob.type || contentType, blob };
 		},
 
 		async exportProject(
@@ -289,11 +308,13 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 				throw new Error(`Open Design returned an empty ${format} export for project ${projectId}`);
 			}
 			const filename = parseExportFilename(response.headers.get("content-disposition"), format);
-			const blob = await response.blob();
-			if (blob.size === 0) {
+			// One shared policy decides the size: the same numbers the agent tool, the CLI and the stats dashboard use.
+			const consumed = await readBoundedBody(response.body, exportByteLimit(format), signal);
+			if (consumed.byteLength === 0) {
 				throw new Error(`Open Design returned an empty ${format} export for project ${projectId}`);
 			}
-			return { blob, filename };
+			const contentType = response.headers.get("content-type")?.trim() || "application/octet-stream";
+			return { blob: blobOf(consumed, contentType), filename };
 		},
 
 		async applyPlugin(projectId: string, pluginId: string, signal?: AbortSignal): Promise<void> {
@@ -363,9 +384,30 @@ function toSkill(skill: Skill): OpenDesignSkill | null {
 }
 
 function toAgent(agent: Agent): OpenDesignAgent | null {
-	return agent !== null && typeof agent === "object" && nonEmpty(agent.id) && nonEmpty(agent.name)
-		? { id: agent.id, name: agent.name }
-		: null;
+	if (agent === null || typeof agent !== "object" || !nonEmpty(agent.id) || !nonEmpty(agent.name)) return null;
+	const available = agent.available === true;
+	const reason = available ? undefined : agentUnavailableReason(agent);
+	return {
+		id: agent.id,
+		name: agent.name,
+		available,
+		...(reason === undefined ? {} : { unavailableReason: reason }),
+	};
+}
+
+/**
+ * Why the daemon reports an agent as unavailable: the first error diagnostic names the blocking fault, then the
+ * auth message, then any diagnostic. Trimmed and omitted when empty, so the panel never shows a bare label.
+ */
+function agentUnavailableReason(agent: Agent): string | undefined {
+	const diagnostics = Array.isArray(agent.diagnostics) ? agent.diagnostics : [];
+	const first = (severity: string): string | undefined => {
+		const match = diagnostics.find(entry => entry?.severity === severity && typeof entry.message === "string");
+		return match?.message;
+	};
+	const reason = first("error") ?? agent.authMessage ?? diagnostics.find(entry => nonEmpty(entry?.message))?.message;
+	const text = typeof reason === "string" ? reason.trim() : "";
+	return text === "" ? undefined : text;
 }
 
 function toPlugin(plugin: Plugin): OpenDesignPlugin | null {

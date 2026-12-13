@@ -2,6 +2,9 @@
 <html lang="en">
 	<head>
 		<meta charset="utf-8" />
+		<!-- A sandboxed `srcdoc` preview inherits this page's frame-src: without the directive a preview script could
+		     navigate its own frame to a remote URL. Inline scripts and styles stay on the extension's default policy. -->
+		<meta http-equiv="Content-Security-Policy" content="frame-src 'none'" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="color-scheme" content="dark light" />
 		<title>omp</title>

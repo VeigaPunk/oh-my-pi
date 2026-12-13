@@ -528,8 +528,10 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 					break;
 				}
 				case "scheduledRun":
-					// Only when the panel is showing nothing: a schedule must never pull the user out of another surface.
+					// Never pull the user out of another surface, and never drop the run either: a schedule that fired is still
+					// there to open from the session menu.
 					if (sessionRef.current === null && surfaceRef.current === "chat") openRpc(event.session);
+					else notify("info", `Scheduled run “${event.session.title}” started; open it from the session menu.`);
 					break;
 				default:
 					break;
@@ -544,7 +546,7 @@ export function App({ worker, windowId }: { worker: WorkerClient; windowId: numb
 			offEvent();
 			offConnection();
 		};
-	}, [worker, windowId, refresh, refreshHosts, openRpc, stop]);
+	}, [worker, windowId, refresh, refreshHosts, openRpc, stop, notify]);
 	// The switcher shows live state: poll the registry while it is open.
 	useEffect(() => {
 		if (!switcherOpen) return;

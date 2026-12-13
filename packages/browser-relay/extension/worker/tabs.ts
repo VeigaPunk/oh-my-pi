@@ -54,6 +54,13 @@ export async function tabContext(tabId: number): Promise<TabContext> {
 	return await contextOf({ ...tab, id: tabId });
 }
 
+/** The tab, or an error when it is outside the requesting panel's window: one window's panel must not read another's pages. */
+export async function assertPanelTab(windowId: number, tabId: number): Promise<chrome.tabs.Tab> {
+	const tab = await chrome.tabs.get(tabId);
+	if (tab.windowId !== windowId) throw new Error(`Tab ${tabId} is not in this panel's window`);
+	return tab;
+}
+
 /**
  * Close a relay tab, out of the relay's group first so Chrome keeps no saved group for it. Chrome can refuse a tab
  * close for a moment (a tab being dragged, an unload in progress); try again before failing.

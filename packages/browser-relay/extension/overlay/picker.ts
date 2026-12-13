@@ -3,6 +3,7 @@
  * {@link PickResult}. A pick resolves only after its visuals are off screen, so the capture that follows is clean.
  */
 import type { PickResult, Rect, Size } from "../messages";
+import { redactedOuterHtml } from "../redact";
 import { afterFrames, el } from "./dom";
 import type { Point } from "./motion";
 
@@ -194,7 +195,7 @@ export class Picker {
 					rect,
 					viewport: size,
 					descriptor: describeElement(target),
-					...(includeHtml ? { html: target.outerHTML } : {}),
+					...(includeHtml ? { html: redactedOuterHtml(target) } : {}),
 				});
 			},
 			{ signal },
