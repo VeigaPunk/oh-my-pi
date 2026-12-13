@@ -1448,7 +1448,12 @@ async function runUsageCheckCommand(
 		excludeProviders,
 		baseUrlResolver: id => modelRegistry.getProviderBaseUrl(id),
 		...(strict
-			? { completionProbe: createStrictCompletionProbe(), completionTimeoutMs: STRICT_PROBE_OVERALL_TIMEOUT_MS }
+			? {
+					completionProbe: createStrictCompletionProbe({
+						configuredModel: model => modelRegistry.find(model.provider, model.id),
+					}),
+					completionTimeoutMs: STRICT_PROBE_OVERALL_TIMEOUT_MS,
+				}
 			: {}),
 	});
 	if (cmd.json) {
