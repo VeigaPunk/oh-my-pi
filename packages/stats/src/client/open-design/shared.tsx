@@ -1,3 +1,5 @@
+import { OpenDesignBrowserError } from "@oh-my-pi/open-design/browser";
+import { OUTCOME_UNKNOWN_HINT } from "@oh-my-pi/open-design/contract";
 import { toError } from "@oh-my-pi/pi-utils/type-guards";
 import { LoaderCircle } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -108,6 +110,15 @@ export function useAction(): ActionState {
 	return { pending, error, notice, run, reset };
 }
 
+/**
+ * A write whose answer was lost may have committed; the hint keeps a human from
+ * retrying it as if the daemon had refused.
+ */
+function actionErrorText(error: Error): string {
+	if (!(error instanceof OpenDesignBrowserError) || error.outcomeUnknown !== true) return error.message;
+	return error.message.endsWith(OUTCOME_UNKNOWN_HINT) ? error.message : `${error.message} ${OUTCOME_UNKNOWN_HINT}`;
+}
+
 /** Inline result line under an action: spinner, error, or success notice. */
 export function ActionStatus({ action }: { action: Pick<ActionState, "pending" | "error" | "notice"> }) {
 	if (action.pending)
@@ -119,7 +130,7 @@ export function ActionStatus({ action }: { action: Pick<ActionState, "pending" |
 	if (action.error)
 		return (
 			<span className="od-action-status tone-bad" role="alert">
-				{action.error.message}
+				{actionErrorText(action.error)}
 			</span>
 		);
 	if (action.notice)

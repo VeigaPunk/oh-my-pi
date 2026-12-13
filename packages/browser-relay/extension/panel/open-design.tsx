@@ -1,5 +1,7 @@
 /** The Open Design view of the side panel: clip the page, run designs, browse projects and the library. */
 import "./open-design.css";
+import { OpenDesignBrowserError } from "@oh-my-pi/open-design/browser";
+import { OUTCOME_UNKNOWN_HINT } from "@oh-my-pi/open-design/contract";
 import { AlertTriangle, ArrowLeft, Copy, Download, Play, RefreshCw, Search, Square, Trash2, Wand2 } from "lucide-react";
 import {
 	type KeyboardEvent as ReactKeyboardEvent,
@@ -77,7 +79,10 @@ interface LogEntry {
 }
 
 function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+	const message = error instanceof Error ? error.message : String(error);
+	// A non-idempotent write whose answer was lost may have committed: never present it as a clean refusal.
+	if (!(error instanceof OpenDesignBrowserError) || error.outcomeUnknown !== true) return message;
+	return message.endsWith(OUTCOME_UNKNOWN_HINT) ? message : `${message} ${OUTCOME_UNKNOWN_HINT}`;
 }
 
 function colorSwatches(values: readonly string[]): string[] {

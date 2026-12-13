@@ -4,7 +4,12 @@
  * selects need; {@link installDom} adds exactly that much and nothing else.
  */
 import { afterEach, describe, expect, it } from "bun:test";
-import { PREVIEW_SCOPE_TTL_MS, type ProjectDeleteShareResidual } from "@oh-my-pi/open-design/contract";
+import { OpenDesignBrowserError } from "@oh-my-pi/open-design/browser";
+import {
+	OUTCOME_UNKNOWN_HINT,
+	PREVIEW_SCOPE_TTL_MS,
+	type ProjectDeleteShareResidual,
+} from "@oh-my-pi/open-design/contract";
 import { parseHTML } from "@oh-my-pi/pi-utils/dom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -144,6 +149,8 @@ interface Harness {
 	clipInputs: OpenDesignClipInput[];
 	/** Number of upcoming clips whose answer is lost (the daemon took it, the response never came). */
 	lostClipAnswers: number;
+	/** One-shot errors the fake daemon refuses a duplicate, delete or clip with. */
+	writeFailures: { duplicate: unknown[]; delete: unknown[]; clip: unknown[] };
 	/** Hold every `startRun` until the test resolves it. */
 	holdStart: boolean;
 	starts: { id: string; resolve(run: OpenDesignRun): void }[];
@@ -269,6 +276,8 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 			clip: async input => {
 				calls.push("clip");
 				clipInputs.push(input);
+				const failure = harness.writeFailures.clip.shift();
+				if (failure !== undefined) throw failure;
 				if (harness.lostClipAnswers > 0) {
 					harness.lostClipAnswers--;
 					throw new Error("502 lost response");
@@ -317,10 +326,14 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 				calls.push(`applyPlugin:${pluginId}`);
 			},
 			duplicateProject: async id => {
+				const failure = harness.writeFailures.duplicate.shift();
+				if (failure !== undefined) throw failure;
 				duplicates.push(id);
 				return { id: "copy-1", name: "copy" };
 			},
 			deleteProject: async id => {
+				const failure = harness.writeFailures.delete.shift();
+				if (failure !== undefined) throw failure;
 				deletes.push(id);
 				return deleteResiduals;
 			},
@@ -437,6 +450,7 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 		clipPages,
 		clipInputs,
 		lostClipAnswers: 0,
+		writeFailures: { duplicate: [], delete: [], clip: [] },
 		holdStart: false,
 		starts,
 		unmount: async () => {
@@ -844,6 +858,54 @@ describe("Open Design panel clip", () => {
 		await settle();
 		expect(harness.clipInputs).toHaveLength(3);
 		expect(harness.clipInputs[2]?.clientRequestId).not.toBe(harness.clipInputs[0]?.clientRequestId);
+	});
+});
+
+describe("Open Design panel write outcome", () => {
+	const timedOut = (
+		message: string,
+		action: "duplicateProject" | "deleteProject" | "clip",
+		outcomeUnknown = true,
+	): OpenDesignBrowserError =>
+		new OpenDesignBrowserError(message, { code: "TIMEOUT", status: 408, action, outcomeUnknown });
+
+	it("keeps a lost duplicate, delete and clip from reading as a clean refusal", async () => {
+		const harness = await mount();
+		await harness.panel.click("Projects");
+		await harness.panel.clickSelector(".od-list-btn");
+
+		harness.writeFailures.duplicate.push(timedOut("duplicate timed out", "duplicateProject"));
+		await harness.panel.click("Duplicate");
+		expect(harness.panel.text()).toContain(`Duplicate failed: duplicate timed out ${OUTCOME_UNKNOWN_HINT}`);
+
+		harness.writeFailures.delete.push(timedOut("delete timed out", "deleteProject"));
+		await harness.panel.click("Delete");
+		expect(harness.panel.text()).toContain(`Delete failed: delete timed out ${OUTCOME_UNKNOWN_HINT}`);
+
+		await harness.panel.click("Create");
+		await harness.panel.type('input[id$="-new-project"]', "Clip target");
+		harness.writeFailures.clip.push(timedOut("clip timed out", "clip"));
+		await harness.panel.click("Clip this page");
+		harness.clipPages[0]?.resolve(PAGE);
+		await settle();
+		expect(harness.panel.text()).toContain(`Clip failed: clip timed out ${OUTCOME_UNKNOWN_HINT}`);
+	});
+
+	it("leaves an unflagged refusal alone and does not repeat a hint the message carries", async () => {
+		const harness = await mount();
+		await harness.panel.click("Projects");
+		await harness.panel.clickSelector(".od-list-btn");
+
+		harness.writeFailures.duplicate.push(timedOut("the daemon refused", "duplicateProject", false));
+		await harness.panel.click("Duplicate");
+		expect(harness.panel.text()).toContain("Duplicate failed: the daemon refused");
+		expect(harness.panel.text().split(OUTCOME_UNKNOWN_HINT)).toHaveLength(1);
+
+		const hinted = `already hinted ${OUTCOME_UNKNOWN_HINT}`;
+		harness.writeFailures.duplicate.push(timedOut(hinted, "duplicateProject"));
+		await harness.panel.click("Duplicate");
+		expect(harness.panel.text()).toContain(`Duplicate failed: ${hinted}`);
+		expect(harness.panel.text().split(OUTCOME_UNKNOWN_HINT)).toHaveLength(2);
 	});
 });
 
