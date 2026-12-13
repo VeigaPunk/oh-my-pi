@@ -4,6 +4,11 @@ provider "opencode-go" {
 	default-model "kimi-k2.7-code"
 	env "OPENCODE_API_KEY"
 	dynamic-models-authoritative #true
+	// Go serves its embedding models on OpenAI's Embeddings API under
+	// `<base>/openai/v1/embeddings` (opencode.ai/docs/console/go#embedding-models).
+	kind-apis {
+		embedding "openai-embeddings"
+	}
 	// Replaces the provider check that disabled forced tool choice on Responses.
 	on-api "openai-responses" {
 		supports-forced-tool-choice #false
@@ -211,5 +216,36 @@ provider "opencode-go" {
 	}
 	models "jev-1.13-free" {
 		kind "judge"
+	}
+	// Go's `/models` roster lists its three embedding models as bare ids with no
+	// modality, so discovery took them for chat models with no limits. Go's
+	// embedding table (opencode.ai/docs/console/go#embedding-models) names
+	// these ids and their per-million input prices; embeddings bill no output.
+	models "text-embedding-3-small" "qwen3-embedding-8b" "gemini-embedding-2" {
+		kind "embedding"
+	}
+	models "text-embedding-3-small" {
+		cost-fallback {
+			input 0.02
+			output 0.0
+			cache-read 0.0
+			cache-write 0.0
+		}
+	}
+	models "qwen3-embedding-8b" {
+		cost-fallback {
+			input 0.01
+			output 0.0
+			cache-read 0.0
+			cache-write 0.0
+		}
+	}
+	models "gemini-embedding-2" {
+		cost-fallback {
+			input 0.2
+			output 0.0
+			cache-read 0.0
+			cache-write 0.0
+		}
 	}
 }
