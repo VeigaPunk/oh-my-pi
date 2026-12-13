@@ -340,7 +340,9 @@ export class OpenDesignClient {
 		}
 		const response = await this.execute(action, options);
 		if (isRawResponse(action)) return response as OpenDesignResponses[K];
-		const text = await readBodyText(response, options.signal);
+		const text = await readBodyText(response, options.signal, undefined, {
+			outcomeUnknown: isWriteAction(action),
+		});
 		if (text.trim() === "") {
 			throw new OpenDesignError("INVALID_RESPONSE", `Open Design ${action} returned an empty body`, response.status);
 		}
@@ -862,6 +864,12 @@ function validateDaemonPath(path: string): void {
 	}
 }
 
+/** GET/HEAD never commit; any other method leaves an unknown outcome when its response is lost. */
+function isWriteAction(action: OpenDesignAction): boolean {
+	const method: string = OPEN_DESIGN_ROUTES[action].method;
+	return method !== "GET" && method !== "HEAD";
+}
+
 /**
  * Deadline for one action. The default 30 s cutoff is unsafe for a slow non-idempotent write:
  * the daemon may already have committed, and a retry would duplicate the deployment or import.
@@ -873,11 +881,15 @@ function actionBudget(action: OpenDesignAction, configured: number): number {
 	return configured;
 }
 
-/** Read a body inside the typed-error contract and cancel it as soon as its cap is crossed. */
+/**
+ * Read a body inside the typed-error contract and cancel it as soon as its cap is crossed.
+ * A write's body can be cut after the daemon committed, so its failures carry `outcomeUnknown`.
+ */
 async function readBodyText(
 	response: Response,
 	signal?: AbortSignal,
 	limit: number = BODY_TEXT_LIMIT,
+	options: { outcomeUnknown?: boolean } = {},
 ): Promise<string> {
 	const reader = response.body?.getReader();
 	if (reader === undefined) return "";
@@ -898,9 +910,13 @@ async function readBodyText(
 	} catch (error) {
 		await reader.cancel().catch(() => {});
 		if (isAbortError(error) || signal?.aborted) {
-			throw new OpenDesignError("TIMEOUT", "Open Design response body was aborted", 408);
+			throw new OpenDesignError("TIMEOUT", "Open Design response body was aborted", 408, {
+				outcomeUnknown: options.outcomeUnknown,
+			});
 		}
-		throw new OpenDesignError("INVALID_RESPONSE", "Open Design response body could not be read", response.status);
+		throw new OpenDesignError("INVALID_RESPONSE", "Open Design response body could not be read", response.status, {
+			outcomeUnknown: options.outcomeUnknown,
+		});
 	}
 }
 
@@ -1125,7 +1141,7 @@ function jsonResponse(value: unknown): Response {
 	});
 }
 
-function isAbortError(error: unknown): boolean {
+export function isAbortError(error: unknown): boolean {
 	if (error === null || typeof error !== "object" || !("name" in error)) return false;
 	return error.name === "AbortError" || error.name === "TimeoutError";
 }

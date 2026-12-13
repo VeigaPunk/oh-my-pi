@@ -1,5 +1,5 @@
 /** OMP's media boundary. The daemon owns model capabilities, provider credentials and execution. */
-import { OpenDesignError } from "./client";
+import { isAbortError, OpenDesignError } from "./client";
 import {
 	hasMediaConfirmation,
 	MEDIA_CONFIRMATION_REQUIRED,
@@ -99,12 +99,12 @@ export function waitBody(value: unknown = {}): WaitMediaTaskRequest {
 	return { since, timeoutMs: Math.max(0, Math.min(MAX_WAIT_MS, timeoutMs)) };
 }
 
-function invalidResponse(): never {
-	throw new OpenDesignError("INVALID_RESPONSE", "Open Design returned an invalid media task", 502);
+function invalidResponse(outcomeUnknown = false): never {
+	throw new OpenDesignError("INVALID_RESPONSE", "Open Design returned an invalid media task", 502, { outcomeUnknown });
 }
 
-function taskFile(value: unknown, redact: Redact): ProjectMediaTaskFile {
-	if (!isRecord(value) || !mediaPath(value.name)) invalidResponse();
+function taskFile(value: unknown, redact: Redact, outcomeUnknown = false): ProjectMediaTaskFile {
+	if (!isRecord(value) || !mediaPath(value.name)) invalidResponse(outcomeUnknown);
 	const file: ProjectMediaTaskFile = { name: value.name };
 	if (typeof value.size === "number" && Number.isFinite(value.size)) file.size = value.size;
 	if (typeof value.mtime === "number" && Number.isFinite(value.mtime)) file.mtime = value.mtime;
@@ -125,8 +125,8 @@ function taskFile(value: unknown, redact: Redact): ProjectMediaTaskFile {
 
 type Redact = (message: string) => string;
 
-function taskError(value: unknown, redact: Redact): ProjectMediaTaskError {
-	if (!isRecord(value) || typeof value.message !== "string") invalidResponse();
+function taskError(value: unknown, redact: Redact, outcomeUnknown = false): ProjectMediaTaskError {
+	if (!isRecord(value) || typeof value.message !== "string") invalidResponse(outcomeUnknown);
 	const error: ProjectMediaTaskError = { message: redact(value.message) };
 	if (typeof value.code === "string") error.code = redact(value.code);
 	if (typeof value.status === "number") error.status = value.status;
@@ -145,19 +145,24 @@ export async function mediaResponse(
 	id: string,
 	redact: Redact,
 ): Promise<object> {
+	// Only `mediaTasks` is a read; a lost generate/wait body may hide a charged submission.
+	const outcomeUnknown = action !== "mediaTasks";
 	let data: unknown;
 	try {
 		data = await response.json();
-	} catch {
-		invalidResponse();
+	} catch (error) {
+		if (isAbortError(error)) {
+			throw new OpenDesignError("TIMEOUT", "Open Design media response was aborted", 408, { outcomeUnknown });
+		}
+		invalidResponse(outcomeUnknown);
 	}
-	if (!isRecord(data)) invalidResponse();
+	if (!isRecord(data)) invalidResponse(outcomeUnknown);
 	if (action === "mediaTasks") {
-		if (!Array.isArray(data.tasks)) invalidResponse();
+		if (!Array.isArray(data.tasks)) invalidResponse(outcomeUnknown);
 		for (const task of data.tasks) {
-			if (!isRecord(task)) invalidResponse();
-			if (task.error != null) task.error = taskError(task.error, redact);
-			if (task.file != null) task.file = taskFile(task.file, redact);
+			if (!isRecord(task)) invalidResponse(outcomeUnknown);
+			if (task.error != null) task.error = taskError(task.error, redact, outcomeUnknown);
+			if (task.file != null) task.file = taskFile(task.file, redact, outcomeUnknown);
 			if (Array.isArray(task.progress)) task.progress = task.progress.map(redact);
 		}
 		return data;
@@ -170,9 +175,9 @@ export async function mediaResponse(
 		typeof startedAt !== "number" ||
 		!Number.isFinite(startedAt)
 	)
-		invalidResponse();
+		invalidResponse(outcomeUnknown);
 	if (action === "generateMedia") {
-		if (status !== "running" && status !== "queued") invalidResponse();
+		if (status !== "running" && status !== "queued") invalidResponse(outcomeUnknown);
 		return { taskId, status, startedAt };
 	}
 	if (
@@ -183,7 +188,7 @@ export async function mediaResponse(
 			status !== "failed" &&
 			status !== "interrupted")
 	)
-		invalidResponse();
+		invalidResponse(outcomeUnknown);
 	const { progress, endedAt, nextSince = data.progressCount } = data;
 	if (
 		!Array.isArray(progress) ||
@@ -193,7 +198,7 @@ export async function mediaResponse(
 		!Number.isSafeInteger(nextSince) ||
 		nextSince < 0
 	)
-		invalidResponse();
+		invalidResponse(outcomeUnknown);
 	const snapshot: WaitMediaTaskResponse = {
 		taskId,
 		status,
@@ -203,8 +208,8 @@ export async function mediaResponse(
 		nextSince,
 	};
 	if (status === "done" && data.file !== undefined)
-		snapshot.file = data.file === null ? null : taskFile(data.file, redact);
+		snapshot.file = data.file === null ? null : taskFile(data.file, redact, outcomeUnknown);
 	if ((status === "failed" || status === "interrupted") && data.error !== undefined)
-		snapshot.error = data.error === null ? null : taskError(data.error, redact);
+		snapshot.error = data.error === null ? null : taskError(data.error, redact, outcomeUnknown);
 	return snapshot;
 }

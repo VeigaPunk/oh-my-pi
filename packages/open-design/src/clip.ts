@@ -106,7 +106,7 @@ async function extractBrand(client: OpenDesignClient, options: OpenDesignRequest
 
 	let brandId: string | undefined;
 	try {
-		brandId = requireResponseId(await readJsonRecord(created, "brand extraction"), "brand extraction");
+		brandId = requireResponseId(await readJsonRecord(created, "brand extraction", true), "brand extraction");
 		return await client.send(
 			`/api/brands/${encodeURIComponent(brandId)}/extract-from-html`,
 			jsonInit({ html, ...(url === undefined ? {} : { baseUrl: url }) }, options.signal),
@@ -151,12 +151,12 @@ async function clipAsBrand(
 
 	let brandId: string | undefined;
 	try {
-		brandId = requireResponseId(await readJsonRecord(created, "brand extraction"), "brand extraction");
+		brandId = requireResponseId(await readJsonRecord(created, "brand extraction", true), "brand extraction");
 		const finalized = await client.send(
 			`/api/brands/${encodeURIComponent(brandId)}/extract-from-html`,
 			jsonInit({ html: input.html, baseUrl: input.url }, signal),
 		);
-		const payload = await readJsonRecord(finalized, "brand extraction");
+		const payload = await readJsonRecord(finalized, "brand extraction", true);
 		return Response.json({ brand: requireBrand(payload.brand) } satisfies ClipResponse);
 	} catch (error) {
 		// A reserved brand this request cannot finish must not survive the failure.
@@ -299,7 +299,7 @@ async function createProject(
 	signal: AbortSignal | undefined,
 ): Promise<Project> {
 	const response = await client.send("/api/projects", jsonInit({ id, name: clipProjectName(input) }, signal));
-	const payload = await readJsonRecord(response, "created project");
+	const payload = await readJsonRecord(response, "created project", true);
 	return requireProject(payload.project, "created project");
 }
 
@@ -312,7 +312,7 @@ async function fetchProject(
 		`/api/projects/${encodeURIComponent(projectId)}`,
 		withSignal({ method: "GET" }, signal),
 	);
-	const payload = await readJsonRecord(response, "project");
+	const payload = await readJsonRecord(response, "project", false);
 	return requireProject(payload.project, "project");
 }
 
@@ -325,7 +325,7 @@ async function listProjectFileNames(
 		`/api/projects/${encodeURIComponent(projectId)}/files`,
 		withSignal({ method: "GET" }, signal),
 	);
-	const payload = await readJsonRecord(response, "project files");
+	const payload = await readJsonRecord(response, "project files", false);
 	if (!Array.isArray(payload.files)) {
 		throw new OpenDesignError("INVALID_RESPONSE", "project files response is missing its files list", 502);
 	}
@@ -629,7 +629,11 @@ function escapeHtml(value: string): string {
 		.replaceAll("'", "&#39;");
 }
 
-async function readJsonRecord(response: Response, what: string): Promise<Record<string, unknown>> {
+/**
+ * Decode a composed route's response. `write` marks a response whose request may already have
+ * committed, so a cut body cannot be mistaken for a clean refusal.
+ */
+async function readJsonRecord(response: Response, what: string, write: boolean): Promise<Record<string, unknown>> {
 	let payload: unknown;
 	try {
 		payload = await response.json();
@@ -640,12 +644,16 @@ async function readJsonRecord(response: Response, what: string): Promise<Record<
 			"name" in error &&
 			(error.name === "AbortError" || error.name === "TimeoutError")
 		) {
-			throw new OpenDesignError("TIMEOUT", `${what} response was aborted`, 408);
+			throw new OpenDesignError("TIMEOUT", `${what} response was aborted`, 408, { outcomeUnknown: write });
 		}
-		throw new OpenDesignError("INVALID_RESPONSE", `${what} response is not valid JSON`, 502);
+		throw new OpenDesignError("INVALID_RESPONSE", `${what} response is not valid JSON`, 502, {
+			outcomeUnknown: write,
+		});
 	}
 	if (!isRecord(payload)) {
-		throw new OpenDesignError("INVALID_RESPONSE", `${what} response is not a JSON object`, 502);
+		throw new OpenDesignError("INVALID_RESPONSE", `${what} response is not a JSON object`, 502, {
+			outcomeUnknown: write,
+		});
 	}
 	return payload;
 }

@@ -411,6 +411,50 @@ describe("OpenDesignClient", () => {
 		expect(calls).toBe(1);
 	});
 
+	it("marks a write whose response body is cut as an unknown outcome", async () => {
+		const cut = (failure: unknown) =>
+			new OpenDesignClient({
+				daemonUrl: "http://127.0.0.1:7456",
+				fetch: async () =>
+					new Response(
+						new ReadableStream({
+							start(controller) {
+								controller.enqueue(new TextEncoder().encode('{"project":'));
+								controller.error(failure);
+							},
+						}),
+						{ status: 200 },
+					),
+			});
+
+		const abortedWrite = clientError(
+			await rejectionOf(
+				cut(new DOMException("The operation was aborted", "AbortError")).request("createProject", {
+					body: { name: "Demo" },
+				}),
+			),
+		);
+		expect(abortedWrite.code).toBe("TIMEOUT");
+		expect(abortedWrite.status).toBe(408);
+		expect(abortedWrite.outcomeUnknown).toBe(true);
+
+		const abortedRead = clientError(
+			await rejectionOf(cut(new DOMException("The operation was aborted", "AbortError")).request("projects")),
+		);
+		expect(abortedRead.code).toBe("TIMEOUT");
+		expect(abortedRead.outcomeUnknown).toBeUndefined();
+
+		const brokenWrite = clientError(
+			await rejectionOf(cut(new TypeError("terminated")).request("deleteProject", { id: "p1" })),
+		);
+		expect(brokenWrite.code).toBe("INVALID_RESPONSE");
+		expect(brokenWrite.outcomeUnknown).toBe(true);
+
+		const brokenRead = clientError(await rejectionOf(cut(new TypeError("terminated")).request("projects")));
+		expect(brokenRead.code).toBe("INVALID_RESPONSE");
+		expect(brokenRead.outcomeUnknown).toBeUndefined();
+	});
+
 	it("retries a read once and never replays a write", async () => {
 		let reads = 0;
 		const flaky = new OpenDesignClient({

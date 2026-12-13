@@ -327,4 +327,43 @@ describe("clip adapter", () => {
 		}
 		expect(daemon.requests).toHaveLength(0);
 	});
+
+	it("marks a write's cut response body as an unknown outcome but leaves reads unflagged", async () => {
+		const cut = (failure: unknown) =>
+			new OpenDesignClient({
+				daemonUrl: "http://127.0.0.1:7456",
+				fetch: async () =>
+					new Response(
+						new ReadableStream({
+							start(controller) {
+								controller.enqueue(new TextEncoder().encode('{"id":'));
+								controller.error(failure);
+							},
+						}),
+						{ status: 200 },
+					),
+			});
+		const extract = (client: OpenDesignClient) =>
+			client.request("extractBrand", { body: { url: PAGE.url, html: PAGE.html, name: "Acme" } });
+
+		const aborted = clientError(await rejectionOf(extract(cut(new DOMException("aborted", "AbortError")))));
+		expect(aborted.code).toBe("TIMEOUT");
+		expect(aborted.status).toBe(408);
+		expect(aborted.outcomeUnknown).toBe(true);
+
+		const broken = clientError(await rejectionOf(extract(cut(new TypeError("terminated")))));
+		expect(broken.code).toBe("INVALID_RESPONSE");
+		expect(broken.status).toBe(502);
+		expect(broken.outcomeUnknown).toBe(true);
+
+		const read = clientError(
+			await rejectionOf(
+				cut(new TypeError("terminated")).request("clip", {
+					body: { ...PAGE, target: { projectId: "p1" } },
+				}),
+			),
+		);
+		expect(read.code).toBe("INVALID_RESPONSE");
+		expect(read.outcomeUnknown).toBeUndefined();
+	});
 });

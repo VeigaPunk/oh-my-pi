@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { createOpenDesignBrowserClient } from "../src/browser";
-import { OpenDesignClient } from "../src/client";
+import { OpenDesignClient, OpenDesignError } from "../src/client";
 import type { GenerateMediaRequest, OpenDesignAction } from "../src/contract";
 import { createOpenDesignRouter } from "../src/router";
 
@@ -37,6 +37,15 @@ function setup(reply: (request: Request) => Response | Promise<Response>, author
 			body: JSON.stringify(body),
 		});
 	return { client, router, browser, post, calls };
+}
+
+async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
+	try {
+		await promise;
+	} catch (error) {
+		return error;
+	}
+	throw new Error("expected the promise to reject");
 }
 
 describe("Open Design project media", () => {
@@ -270,5 +279,55 @@ describe("Open Design project media", () => {
 		expect(await browser.mediaModels({ query: { cloud: "true", projectId: "p1" } })).toEqual(cloud);
 		expect(new URL(calls[0]!.url).search).toBe("?cloud=true&projectId=p1");
 		expect(await browser.mediaModels()).toEqual(local);
+	});
+
+	it("marks a cut media response body as an unknown outcome for writes only", async () => {
+		const cut = (failure: unknown) => {
+			const { client } = setup(
+				() =>
+					new Response(
+						new ReadableStream({
+							start(controller) {
+								controller.enqueue(new TextEncoder().encode('{"taskId":'));
+								controller.error(failure);
+							},
+						}),
+						{ status: 200 },
+					),
+			);
+			return client;
+		};
+
+		const aborted = (await rejectionOf(
+			cut(new DOMException("The operation was aborted", "AbortError")).request("generateMedia", {
+				id: "p1",
+				body: { ...generation, confirm: true },
+			}),
+		)) as OpenDesignError;
+		expect(aborted).toMatchObject({ code: "TIMEOUT", status: 408, outcomeUnknown: true });
+
+		const broken = (await rejectionOf(
+			cut(new TypeError("terminated")).request("waitMediaTask", { id: "t1" }),
+		)) as OpenDesignError;
+		expect(broken).toMatchObject({ code: "INVALID_RESPONSE", outcomeUnknown: true });
+
+		const read = (await rejectionOf(
+			cut(new TypeError("terminated")).request("mediaTasks", { id: "p1" }),
+		)) as OpenDesignError;
+		expect(read).toMatchObject({ code: "INVALID_RESPONSE" });
+		expect(read.outcomeUnknown).toBeUndefined();
+	});
+
+	it("flags a malformed generation body but not a malformed task list", async () => {
+		const { client } = setup(() => Response.json({ taskId: "t1" }));
+
+		const generated = (await rejectionOf(
+			client.request("generateMedia", { id: "p1", body: { ...generation, confirm: true } }),
+		)) as OpenDesignError;
+		expect(generated).toMatchObject({ code: "INVALID_RESPONSE", status: 502, outcomeUnknown: true });
+
+		const listed = (await rejectionOf(client.request("mediaTasks", { id: "p1" }))) as OpenDesignError;
+		expect(listed).toMatchObject({ code: "INVALID_RESPONSE" });
+		expect(listed.outcomeUnknown).toBeUndefined();
 	});
 });
