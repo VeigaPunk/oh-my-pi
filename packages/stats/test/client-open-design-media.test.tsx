@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { nextMediaWaitBody, runMediaWatch } from "../src/client/open-design/media-watch";
 import type { OdMediaModels, WaitMediaTaskRequest, WaitMediaTaskResponse } from "../src/client/open-design/types";
-import { MediaGenerationForm } from "../src/client/open-design/views/MediaView";
+import { MediaGenerationForm, mediaCatalogueState } from "../src/client/open-design/views/MediaView";
 
 type FetchInput = string | URL | Request;
 type FetchInit = RequestInit | BunFetchRequestInit;
@@ -245,10 +245,126 @@ describe("media generation form", () => {
 			expect(text).toContain("Synthetic media");
 			expect(text).toContain("Placeholder output — not a deliverable.");
 			expect(text).toContain("image/out.png");
-			const progress = domWindow.document.querySelector('.od-media-progress');
+			const progress = domWindow.document.querySelector(".od-media-progress");
 			expect(progress?.getAttribute("role")).toBe("region");
 			expect(progress?.getAttribute("tabindex")).toBe("0");
 			expect(progress?.getAttribute("aria-label")).toBe("Media generation progress");
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+	});
+
+	it("submits a static-catalogue model while the cloud catalogue is failing", async () => {
+		// A permanently failing Workspace Cloud catalogue (no `vela login` on the daemon host) must not pin the form
+		// pending: the static catalogue is the daemon's own list.
+		const failedCloud = mediaCatalogueState({
+			loading: false,
+			error: null,
+			cloudLoading: false,
+			cloudStale: true,
+			cloudError: new Error("Cloud media availability could not be verified"),
+		});
+		expect(failedCloud).toEqual({ pending: false, failed: true, showCloud: false });
+		// While it is genuinely still in flight the form does stay pending.
+		expect(
+			mediaCatalogueState({ loading: false, error: null, cloudLoading: true, cloudStale: false, cloudError: null }),
+		).toEqual({ pending: true, failed: false, showCloud: true });
+
+		const domWindow = parseHTML('<html><body><div id="root"></div></body></html>').window;
+		Object.defineProperty(domWindow.HTMLElement.prototype, "options", {
+			configurable: true,
+			get(this: Element) {
+				return this.querySelectorAll("option");
+			},
+		});
+		installGlobal("window", domWindow);
+		installGlobal("document", domWindow.document);
+		installGlobal("navigator", domWindow.navigator);
+		installGlobal("Node", domWindow.Node);
+		installGlobal("Element", domWindow.Element);
+		installGlobal("HTMLElement", domWindow.HTMLElement);
+		installGlobal("SVGElement", domWindow.SVGElement);
+		installGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+
+		const calls: { url: string; body: Record<string, unknown> | null }[] = [];
+		const originalFetch = globalThis.fetch;
+		globalThis.fetch = (async (input: FetchInput, init?: FetchInit) => {
+			const url = input instanceof Request ? input.url : String(input);
+			const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null;
+			calls.push({ url, body });
+			if (url === "/api/open-design/session") return Response.json({ token: "test-token" });
+			if (url === "/api/open-design/projects/proj-1/media/generate") {
+				return Response.json({ taskId: "task-static", status: "running", startedAt: 1 });
+			}
+			if (url === "/api/open-design/media/tasks/task-static/wait") {
+				// Terminal on the first poll: the watch must end, or the test process keeps the timer alive.
+				return Response.json(
+					snapshot({
+						taskId: "task-static",
+						status: "done",
+						endedAt: 2,
+						nextSince: 3,
+						file: { name: "image/out.png", size: 16, mime: "image/png", intentionalStub: true },
+					}),
+				);
+			}
+			return Response.json({});
+		}) as typeof fetch;
+
+		try {
+			const container = domWindow.document.getElementById("root");
+			if (!container) throw new Error("Expected test root");
+			root = createRoot(container as unknown as Element);
+			await act(async () => {
+				root?.render(
+					<MediaGenerationForm
+						projectId="proj-1"
+						projectName="Demo project"
+						staticCatalog={staticCatalog}
+						cloudCatalog={failedCloud.showCloud ? null : null}
+						catalogPending={failedCloud.pending}
+						catalogFailed={failedCloud.failed}
+					/>,
+				);
+			});
+
+			const button = () => {
+				const found = Array.from(domWindow.document.querySelectorAll("button")).find(candidate =>
+					candidate.textContent?.includes("Generate"),
+				);
+				if (!found) throw new Error("Expected the Generate button");
+				return found;
+			};
+			// The lightweight test DOM exposes button members as plain fields or attributes, never both.
+			const isDisabled = (element: Element) =>
+				(element as unknown as HTMLButtonElement).disabled === true || element.hasAttribute("disabled");
+			expect(isDisabled(button())).toBe(true);
+
+			const confirm = domWindow.document.querySelector('input[type="checkbox"]');
+			if (!confirm) throw new Error("Expected the confirmation checkbox");
+			await act(async () => {
+				(confirm as unknown as HTMLInputElement).checked = true;
+				confirm.dispatchEvent(new domWindow.Event("click", { bubbles: true, cancelable: true }));
+			});
+			// The invariant: a failed cloud catalogue does not keep the button disabled.
+			expect(isDisabled(button())).toBe(false);
+
+			await act(async () => {
+				button().click();
+			});
+			const tick = () => {
+				const { promise, resolve } = Promise.withResolvers<void>();
+				setTimeout(resolve, 0);
+				return promise;
+			};
+			for (let i = 0; i < 8; i++) {
+				await act(async () => {
+					await tick();
+				});
+			}
+
+			const generateCall = calls.find(call => call.url.endsWith("/media/generate"));
+			expect(generateCall?.body).toMatchObject({ confirm: true, surface: "image", model: "image/test-model" });
 		} finally {
 			globalThis.fetch = originalFetch;
 		}

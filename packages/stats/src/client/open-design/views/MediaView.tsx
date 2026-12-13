@@ -108,6 +108,35 @@ function totalModels(catalog: OdMediaModels): number {
 	return image + video + audio;
 }
 
+/** What one media catalogue query contributes to the generation form. */
+export interface MediaCatalogueInputs {
+	/** The daemon's own, project-independent catalogue. */
+	loading: boolean;
+	error: Error | null;
+	/** The project-scoped Workspace Cloud catalogue. */
+	cloudLoading: boolean;
+	cloudStale: boolean;
+	cloudError: Error | null;
+}
+
+/**
+ * How a settled or failed catalogue decides the form's state. A failed cloud fetch must not keep the form pending:
+ * the static catalogue is the daemon's own list and stays submit-able, and the failed rows are not shown as stale
+ * data from the previous project.
+ */
+export function mediaCatalogueState(inputs: MediaCatalogueInputs): {
+	pending: boolean;
+	failed: boolean;
+	showCloud: boolean;
+} {
+	const cloudFailed = inputs.cloudError !== null;
+	return {
+		pending: inputs.loading || (inputs.cloudLoading && !cloudFailed),
+		failed: inputs.error !== null || cloudFailed,
+		showCloud: !inputs.cloudStale && !cloudFailed,
+	};
+}
+
 export function MediaView(props: OdViewProps) {
 	const generation = useOdGeneration();
 	const projects = useQuery(["od", "projects", generation], ({ signal }) => getOdProjects(signal), {
@@ -137,7 +166,17 @@ export function MediaView(props: OdViewProps) {
 	const taskRows = useMemo(() => mediaTaskRows(tasks.data ?? []), [tasks.data]);
 	const project = projects.data?.find(entry => entry.id === projectId) ?? null;
 	const currentTasks = tasks.stale ? { ...tasks, data: null } : tasks;
-	const currentCloud = cloud.stale ? { ...cloud, data: null } : cloud;
+	// A failed cloud catalogue leaves the previous project's rows as `stale` data forever (the hook keeps the last
+	// key's entry when the new fetch fails), so it must count as "no cloud rows" and must never keep the form
+	// pending: the static catalogue is the daemon's own list and stays submit-able.
+	const catalogState = mediaCatalogueState({
+		loading: catalog.loading,
+		error: catalog.error,
+		cloudLoading: cloud.loading,
+		cloudStale: cloud.stale,
+		cloudError: cloud.error,
+	});
+	const currentCloud = catalogState.showCloud ? cloud : { ...cloud, data: null };
 
 	return (
 		<div className="stack" style={{ gap: 12 }}>
@@ -215,9 +254,9 @@ export function MediaView(props: OdViewProps) {
 						projectId={projectId}
 						projectName={project?.name ?? projectId}
 						staticCatalog={catalog.data}
-						cloudCatalog={cloud.stale ? null : cloud.data}
-						catalogPending={catalog.loading || cloud.loading || cloud.stale}
-						catalogFailed={catalog.error !== null || cloud.error !== null}
+						cloudCatalog={catalogState.showCloud ? cloud.data : null}
+						catalogPending={catalogState.pending}
+						catalogFailed={catalogState.failed}
 					/>
 				)}
 			</Card>
@@ -455,7 +494,7 @@ export function MediaGenerationForm({
 						catalogPending
 							? "Loading this project's media catalogues…"
 							: catalogFailed
-								? "A media catalogue could not be loaded. Retry below before submitting."
+								? "A media catalogue could not be loaded. Retry below; static catalog models can still be submitted."
 								: cloudCatalog
 									? "Workspace Cloud rows come from this project's workspace catalogue. Static rows are the daemon's fixed list and do not imply workspace availability."
 									: "Workspace Cloud models were not loaded for this project; only static catalogue rows are shown."

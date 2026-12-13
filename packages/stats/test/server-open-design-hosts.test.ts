@@ -10,6 +10,7 @@ import type { SlashCommandRuntime } from "../../coding-agent/src/slash-commands/
 import { runStatsCommand } from "../../coding-agent/src/cli/stats-cli";
 import { resolveStandaloneOpenDesignConnection, startStandaloneStatsDashboard } from "../src/index";
 import type { StatsServerHandle } from "../src/server";
+import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
 import { agentConfigPathForTest, installStatsTestIsolation } from "./helpers/temp-agent";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -67,6 +68,20 @@ async function writeOperatorSettings(): Promise<void> {
 	const configPath = agentConfigPathForTest();
 	await Bun.write(configPath, `openDesign:\n  daemonUrl: ${OPERATOR_URL}\n  apiToken: ${OPERATOR_TOKEN}\n`);
 }
+
+describe("operator settings fixture isolation", () => {
+	it("refuses to write once the agent dir is no longer the test's own", async () => {
+		const original = getAgentDir();
+		const drifted = path.join(path.dirname(original), "drifted-agent-fixture");
+		setAgentDir(drifted);
+		try {
+			await expect(writeOperatorSettings()).rejects.toThrow("refusing to write the operator's agent config");
+			expect(await Bun.file(path.join(drifted, "config.yml")).exists()).toBe(false);
+		} finally {
+			setAgentDir(original);
+		}
+	});
+});
 
 describe("standalone omp-stats connection trust", () => {
 	it("reads launch-shell variables and drops project dotenv values", async () => {
