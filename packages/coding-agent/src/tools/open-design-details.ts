@@ -15,7 +15,7 @@
  * work never fails the details: an unavailable preview simply omits the field.
  */
 
-import { OPEN_DESIGN_PREFIX } from "@oh-my-pi/open-design/contract";
+import { OPEN_DESIGN_PREFIX, PAYMENT_REQUIRED_HINT, PROVIDER_PAYMENT_REQUIRED } from "@oh-my-pi/open-design/contract";
 import type { OpenDesignClient, OpenDesignRequest } from "@oh-my-pi/open-design/client";
 import { redactPaths } from "@oh-my-pi/open-design/validation";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
@@ -748,7 +748,8 @@ export async function openDesignDetails(
 					const task = asRecord(entry);
 					const id = text(task?.taskId);
 					const status = text(task?.status);
-					const nextStep = text(asRecord(task?.error)?.nextStep);
+					const error = asRecord(task?.error);
+					const reasons = [text(error?.nextStep), text(error?.billingReason)].filter(Boolean).join(", ");
 					const file = asRecord(task?.file);
 					const fileName = text(file?.name);
 					// A stub is not a deliverable here either: this list is the documented reconciliation path
@@ -757,7 +758,7 @@ export async function openDesignDetails(
 					const fileLabel = fileName
 						? ` ${fileName}${placeholder ? " (placeholder, not a generated deliverable)" : ""}`
 						: "";
-					return id && status ? `${id}: ${status}${nextStep ? ` (${nextStep})` : ""}${fileLabel}` : undefined;
+					return id && status ? `${id}: ${status}${reasons ? ` (${reasons})` : ""}${fileLabel}` : undefined;
 				},
 				8,
 			);
@@ -784,6 +785,8 @@ export async function openDesignDetails(
 			}
 			if (task.error?.nextStep) summary.push(`nextStep: ${task.error.nextStep}`);
 			if (task.error?.message) summary.push(task.error.message);
+			if (task.error?.billingReason) summary.push(`billing: ${task.error.billingReason}`);
+			if (task.error?.rechargeUrl) summary.push(`recharge at ${task.error.rechargeUrl}`);
 			if (task.status === "done" && !task.file) summary.push("no project file reported");
 			if (task.file) {
 				if (task.file.intentionalStub || task.file.usedStubFallback)
@@ -1483,10 +1486,16 @@ function runDetails(run: Run, suffix?: string): OpenDesignRunDetails {
  */
 function runOutcome(run: Run): string | undefined {
 	const parts: string[] = [];
-	const failure = [run.errorCode, run.error]
-		.filter((part): part is string => typeof part === "string" && part.length > 0)
-		.join(": ");
-	if (failure.length > 0) parts.push(failure);
+	if (run.errorCode === PROVIDER_PAYMENT_REQUIRED) {
+		// Lead with the billing explanation: the summary is clamped, and a bare code reads like a bad request.
+		parts.push(`${PAYMENT_REQUIRED_HINT} (${PROVIDER_PAYMENT_REQUIRED})`);
+		if (run.error) parts.push(`provider: ${run.error}`);
+	} else {
+		const failure = [run.errorCode, run.error]
+			.filter((part): part is string => typeof part === "string" && part.length > 0)
+			.join(": ");
+		if (failure.length > 0) parts.push(failure);
+	}
 	if (typeof run.exitCode === "number" && run.exitCode !== 0) parts.push(`exit ${run.exitCode}`);
 	if (run.deliverableValid === false) {
 		parts.push(`deliverable invalid${run.deliverableValidation ? ` (${run.deliverableValidation})` : ""}`);

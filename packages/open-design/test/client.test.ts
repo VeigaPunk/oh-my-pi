@@ -158,6 +158,7 @@ describe("OpenDesignClient", () => {
 		const statuses = [
 			[400, "BAD_REQUEST"],
 			[401, "UNAUTHORIZED"],
+			[402, "PAYMENT_REQUIRED"],
 			[403, "FORBIDDEN"],
 			[404, "NOT_FOUND"],
 			[500, "DAEMON_ERROR"],
@@ -170,6 +171,16 @@ describe("OpenDesignClient", () => {
 			expect(error.code).toBe(code);
 			expect(error.status).toBe(status);
 		}
+
+		// The daemon's billing code outranks the status-derived BAD_REQUEST.
+		const billing = startDaemon(() =>
+			Response.json({ error: { code: "PROVIDER_PAYMENT_REQUIRED", message: "top up" } }, { status: 400 }),
+		);
+		const payment = clientError(
+			await rejectionOf(new OpenDesignClient({ daemonUrl: billing.url }).request("projects")),
+		);
+		expect(payment.code).toBe("PAYMENT_REQUIRED");
+		expect(payment.status).toBe(400);
 
 		const malformed = startDaemon(() => new Response("not json", { status: 200 }));
 		const invalid = clientError(

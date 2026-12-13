@@ -139,6 +139,7 @@ describe("createOpenDesignBrowserClient", () => {
 		const cases = [
 			[400, "BAD_REQUEST"],
 			[401, "UNAUTHORIZED"],
+			[402, "PAYMENT_REQUIRED"],
 			[403, "FORBIDDEN"],
 			[404, "NOT_FOUND"],
 			[500, "DAEMON_ERROR"],
@@ -151,6 +152,15 @@ describe("createOpenDesignBrowserClient", () => {
 			expect(error.status).toBe(status);
 			expect(error.action).toBe("projects");
 			expect(error.message).toContain(`status ${status}`);
+		}
+	});
+
+	it("maps the daemon's payment-required code to PAYMENT_REQUIRED whatever the status", async () => {
+		for (const code of ["PAYMENT_REQUIRED", "PROVIDER_PAYMENT_REQUIRED"]) {
+			const { fetch } = fakeFetch(() => Response.json({ error: { code, message: "top up" } }, { status: 400 }));
+			const error = browserError(await rejectionOf(createOpenDesignBrowserClient({ fetch }).projects()));
+			expect(error.code).toBe("PAYMENT_REQUIRED");
+			expect(error.status).toBe(400);
 		}
 	});
 

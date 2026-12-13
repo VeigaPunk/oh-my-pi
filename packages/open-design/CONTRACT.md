@@ -125,7 +125,14 @@ Its snapshot contains new `progress` and `nextSince`, unlike a task-list row's `
 Pass `nextSince` as the following wait's `since`. Stopping a wait does not cancel the provider task.
 Use the returned project `file` metadata for completed outputs; `intentionalStub` and
 `usedStubFallback` identify placeholders. On failure or interruption preserve `error.nextStep`;
-never automatically resubmit, even for `confirm-paid-resubmission`.
+never automatically resubmit, even for `confirm-paid-resubmission`. A billing refusal may add
+`error.billingReason` (open daemon string, cut to 120 characters, redacted like `message`) and
+`error.rechargeUrl`, which is validated rather than redacted: it survives only as an absolute `https:` URL
+(`http:` only on a loopback host) without credentials and at most 2048 characters, and is dropped otherwise.
+
+HTTP 402 and a daemon error envelope coded `PROVIDER_PAYMENT_REQUIRED` map to `PAYMENT_REQUIRED` in both the
+server client and the browser client. A run's own `errorCode` stays an open string;
+`PROVIDER_PAYMENT_REQUIRED` and `PAYMENT_REQUIRED_HINT` are exported for surfaces that explain it.
 
 ### Preview scopes (multi-file previews)
 

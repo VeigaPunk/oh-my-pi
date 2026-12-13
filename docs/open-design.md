@@ -177,9 +177,11 @@ configured (`--json` shows the same fields). If it fails, see [Troubleshooting](
   the preview frame itself. The collab page (`packages/collab-web/index.html`) and the exported HTML viewer
   (`packages/coding-agent/src/export/html/template.html.txt`) therefore add `frame-src 'none'` to their own
   `<head>`: the `srcdoc` frame inherits the host policy, so the outward navigation is blocked while the frame
-  still loads and its scripts still run. Any other page that embeds one of these frames must do the same;
-  without it that frame can be navigated outward, and a collab page or exported viewer re-embedded elsewhere
-  is only as protected as that final host.
+  still loads and its scripts still run. This was checked against a scripted self-navigation from a
+  `sandbox="allow-scripts"` `srcdoc` frame with a local listener in Chromium 155, Firefox 162 and Playwright
+  WebKit 27.2 (Linux) — not Safari; real Safari on macOS is unverified. Any other page that embeds one of
+  these frames must do the same; without it that frame can be navigated outward, and a collab page or
+  exported viewer re-embedded elsewhere is only as protected as that final host.
 - **Multi-file previews use a scoped capability.** A sandboxed iframe sends no `Origin`, no `Authorization`
   and no other header, so it cannot satisfy the proxy's request rules, and a generated page usually needs
   its sibling `styles.css` and images. A page therefore mints a preview scope first:
@@ -256,9 +258,15 @@ Typed errors use these codes:
 | `NOT_FOUND`        | Unknown id, or the pinned daemon does not expose that route.                  | List the area first; check the daemon version.                  |
 | `DAEMON_ERROR`     | Daemon 5xx, redirect, or another server-side failure.                         | Read the daemon logs; check provider/agent configuration.       |
 | `INVALID_RESPONSE` | A response did not match the documented DTO.                                  | Usually a daemon version mismatch; use v0.27.4.                 |
+| `PAYMENT_REQUIRED` | HTTP 402, or the daemon named `PROVIDER_PAYMENT_REQUIRED`: a billing refusal. | Check the provider balance or plan, then retry by hand.         |
 
 The tool reports failures as `details.kind === "error"` with `code` and a bounded `message`; the CLI prints
 `open-design: <CODE> (HTTP <status>): <message>` to stderr and exits non-zero.
+
+A run that fails on the agent side is not a typed error: the run itself carries the daemon's `errorCode`.
+When it is `PROVIDER_PAYMENT_REQUIRED` (the model provider answered HTTP 402), the tool summary, the terminal
+card and the collab card say that payment is required and show the provider's message, instead of a bare
+code.
 
 A `TIMEOUT` on a non-idempotent write also carries `details.outcomeUnknown === true`, because the daemon may
 have committed it before the deadline. Every surface says so — the model-facing summary, the CLI line, the
@@ -358,7 +366,11 @@ Examples:
 4. A `done` task can include `task.file` with the actual project file name, size, MIME type and generation
    metadata. Use the returned name, not the requested extension. A missing file or a file marked
    `intentionalStub` or `usedStubFallback` is not a generated deliverable. Failed or interrupted tasks
-   retain `task.error.nextStep` and mark the tool result as an error. **Never resubmit automatically**,
+   retain `task.error.nextStep` and mark the tool result as an error. A billing refusal also carries
+   `task.error.billingReason` (the daemon's reason, such as `insufficient_balance`, at most 120 characters)
+   and, when the daemon supplies one, `task.error.rechargeUrl` — kept only when it is an absolute `https:`
+   URL (`http:` only on a loopback host) without credentials and at most 2048 characters; anything else is
+   dropped. The tool text, the terminal card and the collab card show both. **Never resubmit automatically**,
    including on `retry-later` or `confirm-paid-resubmission`. After an uncertain submission, check
    `mediaTasks` with `query: { "includeDone": "true" }` before considering a new, separately approved request.
 
@@ -737,8 +749,8 @@ Start the daemon somewhere isolated first — its own data dir, telemetry off, p
 and a deterministic `aider` stand-in so the run lifecycle never reaches a real agent or a paid provider:
 
 ```sh
-git clone --local --no-checkout <open-design checkout> <scratch>/od-daemon
-git -C <scratch>/od-daemon checkout --detach 4f0a0cf34018deeb3753fe744652fff8e598027a
+git clone --no-local --no-checkout <open-design checkout> <scratch>/od-daemon
+git -C <scratch>/od-daemon checkout --detach 21cc20074038bdb50a45f0e8766f573e4d82cca6
 cd <scratch>/od-daemon
 OPEN_DESIGN_POSTINSTALL_PHASE=dependencies pnpm install --frozen-lockfile
 OPEN_DESIGN_POSTINSTALL_TARGETS='["apps/daemon"]' OPEN_DESIGN_POSTINSTALL_CONCURRENCY=8 pnpm run postinstall build
@@ -766,8 +778,9 @@ and the second command builds only `apps/daemon` and its workspace dependencies.
 Every skip is visible in the run's own counts:
 
 - no daemon — the runner prints the recipe above and exits 0, or exits 2 under `OMP_E2E_REQUIRE_DAEMON=1`;
-- `suites` — the run cases skip without an available `aider`; the media cases skip without
-  `OMP_E2E_MEDIA_STUBS=1`;
+- `suites` — the run lifecycle case skips without an available `aider`, so start the daemon with `AIDER_BIN`
+  pointing at the stub above: without it the leg still passes, but reports 1 skip; the media cases skip
+  without `OMP_E2E_MEDIA_STUBS=1`;
 - `stats` — the page pass skips without Chromium; the generation case also skips without the media opt-in or
   without a scoped cloud catalogue (a logged-in `vela` on the daemon host);
 - `panel` — skips without Chromium or a built unpacked extension, and FAILS after 60 s when the extension

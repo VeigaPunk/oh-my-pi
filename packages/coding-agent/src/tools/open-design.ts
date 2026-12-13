@@ -7,6 +7,7 @@ import {
 	OPEN_DESIGN_ROUTES,
 	OUTCOME_UNKNOWN_HINT,
 	OpenDesignClient,
+	PAYMENT_REQUIRED_HINT,
 	OpenDesignError,
 	type OpenDesignAction,
 	type OpenDesignErrorCode,
@@ -558,6 +559,7 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 			...(outcomeUnknown ? { outcomeUnknown } : {}),
 			summary:
 				`open_design ${typeof action === "string" ? action : "call"} failed (${code}): ${message}` +
+				(code === "PAYMENT_REQUIRED" ? ` ${PAYMENT_REQUIRED_HINT}` : "") +
 				(outcomeUnknown ? ` ${OUTCOME_UNKNOWN_HINT}` : ""),
 		};
 		return this.#result(details);

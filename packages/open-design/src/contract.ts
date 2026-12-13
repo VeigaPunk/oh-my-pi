@@ -199,6 +199,16 @@ export const MEDIA_CONFIRMATION_REQUIRED =
 export const OUTCOME_UNKNOWN_HINT =
 	"Outcome unknown: the write may have committed; check the daemon's state before retrying.";
 
+/**
+ * Run failure code the daemon records on `run.errorCode` when the model provider refuses a run for
+ * billing (provider HTTP 402). Runs carry it as an open string, so surfaces compare against this.
+ */
+export const PROVIDER_PAYMENT_REQUIRED = "PROVIDER_PAYMENT_REQUIRED";
+
+/** Shown wherever a payment-required run or proxy error reaches a human or a model. */
+export const PAYMENT_REQUIRED_HINT =
+	"Payment required: the model provider refused the request for billing; check the provider balance or plan, then retry.";
+
 export function hasMediaConfirmation(body: unknown): boolean {
 	return (
 		typeof body === "object" &&
@@ -235,7 +245,9 @@ export type OpenDesignErrorCode =
 	| "FORBIDDEN"
 	| "NOT_FOUND"
 	| "DAEMON_ERROR"
-	| "INVALID_RESPONSE";
+	| "INVALID_RESPONSE"
+	/** HTTP 402 or the daemon's `PROVIDER_PAYMENT_REQUIRED`: a billing problem, not a malformed request. */
+	| "PAYMENT_REQUIRED";
 
 /** Fields every `open_design` tool result carries, regardless of kind. */
 export interface OpenDesignToolDetailsBase {

@@ -246,6 +246,57 @@ describe("Open Design project media", () => {
 		}
 	});
 
+	it("carries billing fields on failed tasks and drops an unsafe recharge link", async () => {
+		const rechargeUrl = "https://open-design.ai/cloud/dashboard?billing=recharge&workspaceId=ws_1";
+		const failed = (error: Record<string, unknown>) => ({
+			...snapshot,
+			status: "failed",
+			endedAt: 210,
+			elapsed: 110,
+			progressCount: 1,
+			error: { message: "insufficient balance", nextStep: "confirm-paid-resubmission", ...error },
+		});
+		const project = async (error: Record<string, unknown>) => {
+			const { browser } = setup(request =>
+				Response.json(request.method === "POST" ? failed(error) : { tasks: [failed(error)] }),
+			);
+			return [
+				(await browser.waitMediaTask({ id: "t1" })).error,
+				(await browser.mediaTasks({ id: "p1" })).tasks[0]?.error,
+			];
+		};
+
+		for (const error of await project({ billingReason: "insufficient_balance", rechargeUrl })) {
+			// The query string survives: the link is validated, never run through the message scrub.
+			expect(error).toEqual({
+				message: "insufficient balance",
+				nextStep: "confirm-paid-resubmission",
+				billingReason: "insufficient_balance",
+				rechargeUrl,
+			});
+		}
+		for (const error of await project({ billingReason: "x".repeat(500) })) {
+			expect(error?.billingReason).toHaveLength(120);
+		}
+		for (const unsafe of [
+			"javascript:alert(1)",
+			"https://user:pass@open-design.ai/cloud/dashboard",
+			"not a url",
+			"/cloud/dashboard?billing=recharge",
+			"http://open-design.ai/cloud/dashboard",
+			`https://open-design.ai/${"a".repeat(2100)}`,
+			42,
+		]) {
+			for (const error of await project({ billingReason: "insufficient_balance", rechargeUrl: unsafe })) {
+				expect(error?.billingReason).toBe("insufficient_balance");
+				expect(error).not.toHaveProperty("rechargeUrl");
+			}
+		}
+		for (const error of await project({ rechargeUrl: "http://127.0.0.1:17456/billing?x=1" })) {
+			expect(error?.rechargeUrl).toBe("http://127.0.0.1:17456/billing?x=1");
+		}
+	});
+
 	it("does not retry uncertain generation or expose credentials from HTTP errors", async () => {
 		for (const response of [
 			Response.json({ error: `Bearer ${token} apiKey=private-value` }, { status: 503 }),
