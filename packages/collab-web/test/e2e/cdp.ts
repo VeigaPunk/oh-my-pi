@@ -39,6 +39,7 @@ interface WireMessage {
 	params?: Record<string, unknown>;
 	result?: Record<string, unknown>;
 	error?: { message?: string };
+	sessionId?: string;
 }
 
 async function readDevToolsEndpoint(child: Bun.Subprocess<"ignore", "ignore", "pipe">): Promise<string> {
