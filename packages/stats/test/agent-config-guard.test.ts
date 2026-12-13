@@ -47,6 +47,33 @@ async function sandbox(home: TempDir): Promise<Sandbox> {
 	return { home: root, env, configPath: path.join(root, ".omp", "agent", "config.yml") };
 }
 
+/** `omp-test-agent-*` dirs the guard left in the sandbox `TMPDIR`. */
+async function isolatedLeftovers(box: Sandbox): Promise<string[]> {
+	const entries = await fs.readdir(box.env.TMPDIR);
+	return entries.filter(name => name.startsWith("omp-test-agent-"));
+}
+
+/** A test file that asserts the relocated agent dir still exists while it runs and in its own `afterAll`. */
+function seesIsolatedDir(name: string): string {
+	return `import { afterAll, it } from "bun:test";
+import * as fs from "node:fs";
+
+function present(): boolean {
+	const agentDir = process.env.PI_CODING_AGENT_DIR;
+	return agentDir !== undefined && fs.statSync(agentDir, { throwIfNoEntry: false })?.isDirectory() === true;
+}
+
+it(${JSON.stringify(`${name} runs inside the relocated agent dir`)}, () => {
+	console.log("AGENT_DIR=" + process.env.PI_CODING_AGENT_DIR);
+	if (!present()) throw new Error("the relocated agent dir is gone mid-run");
+});
+
+afterAll(() => {
+	if (!present()) throw new Error("the relocated agent dir is gone before the file's afterAll");
+});
+`;
+}
+
 async function writeEntry(dir: string, name: string, body: string): Promise<string> {
 	const entry = path.join(dir, name);
 	await fs.mkdir(dir, { recursive: true });
@@ -144,6 +171,24 @@ it("refuses the real agent dir", () => {
 		expect(relocated.length).toBeGreaterThan(0);
 		expect(relocated.startsWith(path.join(box.home, ".omp"))).toBe(false);
 		expect(await Bun.file(run.configPath).exists()).toBe(false);
+		expect(path.dirname(relocated)).toBe(box.env.TMPDIR);
+		expect(await isolatedLeftovers(box)).toEqual([]);
+	});
+
+	it("keeps the relocated agent dir for every file of a run and removes it afterwards", async () => {
+		using home = TempDir.createSync("pi-stats-agent-config-guard-");
+		const box = await sandbox(home);
+		const entryDir = path.join(home.path(), "entry");
+		await writeEntry(entryDir, "first.test.ts", seesIsolatedDir("first"));
+		await writeEntry(entryDir, "second.test.ts", seesIsolatedDir("second"));
+
+		const run = await runChild(entryDir, { box, cwd: REPO_ROOT });
+
+		expect(run.output).toContain("2 pass");
+		expect(run.exitCode).toBe(0);
+		const relocated = new Set([...run.output.matchAll(/AGENT_DIR=(.+)/g)].map(match => match[1]));
+		expect(relocated.size).toBe(1);
+		expect(await isolatedLeftovers(box)).toEqual([]);
 	});
 
 	it("fails the run when a test writes the real agent config anyway", async () => {
@@ -160,6 +205,7 @@ it("refuses the real agent dir", () => {
 		expect(run.output).toContain("wrote the operator's agent config");
 		expect(run.exitCode).not.toBe(0);
 		expect(await Bun.file(run.configPath).text()).toBe(CLOBBER);
+		expect(await isolatedLeftovers(box)).toEqual([]);
 	});
 
 	it("passes the same write without the guard, so the failures above are the guard", async () => {

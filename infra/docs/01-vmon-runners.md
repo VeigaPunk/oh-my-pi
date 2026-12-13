@@ -45,6 +45,15 @@ Workflows detect a vmon runner by **`VMON_CI=1`** (set in the runner's `.env` by
 
 A `vmon-large/from=omp-ci` job only finds a runner where the vmon GitHub App is installed on the repository and that installation is linked to the CI team (§3). Without that setup the label matches no runner: the job stays queued indefinitely, while the GitHub-hosted jobs in the table above still run and report. `workflow_dispatch` resolves the same label, so it is not a workaround; a same-repository pull request is, because every job above falls back to `ubuntu-22.04` for `pull_request` events.
 
+### Forks: `fork-tests.yml`
+
+A fork has no vmon runner, so its `CI` runs on push never create the test jobs. `.github/workflows/fork-tests.yml` ("Fork tests") gives a fork the same TypeScript signal on GitHub-hosted runners without touching `ci.yml`:
+
+- **Triggers:** `push` to `main`, `feat/open-design` and `ci/**`, plus `workflow_dispatch`. Superseded runs on the same ref are cancelled. Every job carries `if: github.repository != 'can1357/oh-my-pi'`, so the file does nothing upstream.
+- **Jobs (all `ubuntu-22.04`):** `natives`, then the PR fan-out of `ci.yml`: `check` (`ci:check:full` + `collab:web:build`; no cargo-deny), the three `ci:test:coding-agent:native` shards, `ci:test:ts:workspace`, `ci:test:coding-agent:singleton`, `ci:test:ts:native`, `ci:test:coding-agent:ui`, `ci:test:coding-agent:runtime`, `ci:test:smoke` and `ci:test:install-methods`. The test buckets go through `scripts/ci-test-ts.ts`, so every `bun test` preloads the agent-config guard as in `ci.yml`. No secrets, `contents: read` only.
+- **Native addon:** `natives` compares the native build inputs (the `NATIVE_INPUTS_HASH` file set of `ci.yml`) with upstream's `v<packages/natives version>` tag. When they match, it uses the published `@oh-my-pi/pi-natives-linux-x64@<version>` addon, which is the addon this tree builds; when they differ (the fork changed Rust or Bazel inputs, or the tag does not exist yet), it builds `//:natives-linux-x64` with Bazel, uncached and slow on a hosted runner, and keeps the result in the Actions cache under the inputs hash. Either way the artifact is the `natives-linux-x64` layout `.github/actions/native-artifacts` installs.
+- **Cost:** about 35 hosted runner minutes per run (≈ 6–7 minutes wall clock), measured on the equivalent upstream PR fan-out; free on a public repository. A run that has to build the addon adds the cold Bazel build on top.
+
 ## 3. One-time vmon setup for this repo
 
 Done by a vmon cluster admin (dashboard `/ci` pages, or `vmon admin ci …`):
