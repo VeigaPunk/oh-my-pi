@@ -14,8 +14,8 @@ saveTextLockfile = true
 
 [test]
 # Moves a test run off the developer's real agent config and fails one that writes it anyway; see the
-# file header. Bun reads bunfig.toml from its working directory only, so every package test script and
-# scripts/ci-test-ts.ts pass the same preload themselves.
+# file header. Bun reads bunfig.toml from its working directory only, so each package has its own
+# bunfig.toml with the same preload, and the package test scripts and scripts/ci-test-ts.ts pass it too.
 preload = ["./scripts/test-agent-config-guard.ts"]
 # bun test does NOT honor .gitignore; prune robomp's repo clones and
 # scratch dirs so a root-level `bun test` doesn't walk into them.

@@ -7,8 +7,8 @@
  * test would do to a real home: the write-site guard must refuse, a preloaded run must point the
  * resolved agent dir at a temp dir and still fail on a write that names the real path, and the same
  * unguarded writer must succeed (the control that makes the failures the guard's). The package cases
- * start the real `packages/open-design` test script, because Bun reads `bunfig.toml` from its working
- * directory only and a package run used to start without any preload.
+ * start from `packages/open-design` itself, through its `test` script and as a bare `bun test`, because
+ * Bun reads `bunfig.toml` from its working directory only and a package run used to start unguarded.
  */
 import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
@@ -198,6 +198,40 @@ it("refuses the real agent dir", () => {
 		}
 	});
 
+	it("guards a bare package-cwd run through the package bunfig", async () => {
+		using home = TempDir.createSync("pi-stats-agent-config-guard-");
+		const box = await sandbox(home);
+		await Bun.write(path.join(PACKAGE_DIR, PACKAGE_PROBE), WRITE_THROUGH_ENV);
+
+		try {
+			const run = await runChild(path.join(PACKAGE_DIR, PACKAGE_PROBE), { box, cwd: PACKAGE_DIR });
+
+			expect(run.exitCode).toBe(0);
+			expect(run.output).toContain("1 pass");
+			expect(await Bun.file(run.configPath).exists()).toBe(false);
+		} finally {
+			await fs.rm(path.join(PACKAGE_DIR, PACKAGE_PROBE), { force: true });
+		}
+	});
+
+	it("fails a bare package-cwd run that writes the real agent config", async () => {
+		using home = TempDir.createSync("pi-stats-agent-config-guard-");
+		const box = await sandbox(home);
+		await Bun.write(
+			path.join(PACKAGE_DIR, PACKAGE_PROBE),
+			writeNamedConfig(path.join(".omp", "agent", "config.yml")),
+		);
+
+		try {
+			const run = await runChild(path.join(PACKAGE_DIR, PACKAGE_PROBE), { box, cwd: PACKAGE_DIR });
+
+			expect(run.output).toContain("wrote the operator's agent config");
+			expect(run.exitCode).not.toBe(0);
+		} finally {
+			await fs.rm(path.join(PACKAGE_DIR, PACKAGE_PROBE), { force: true });
+		}
+	});
+
 	it("fails a package-cwd run that writes the real agent config", async () => {
 		using home = TempDir.createSync("pi-stats-agent-config-guard-");
 		const box = await sandbox(home);
@@ -218,6 +252,30 @@ it("refuses the real agent dir", () => {
 		} finally {
 			await fs.rm(path.join(PACKAGE_DIR, PACKAGE_PROBE), { force: true });
 		}
+	});
+
+	it("keeps the resolved agent dir for a suite that opts out of the relocation", async () => {
+		using home = TempDir.createSync("pi-stats-agent-config-guard-");
+		const box = await sandbox(home);
+		const entry = await writeEntry(
+			path.join(home.path(), "entry"),
+			"escape.test.ts",
+			`import { expect, it } from "bun:test";
+
+it("keeps the real agent dir", () => {
+	expect(process.env.PI_CODING_AGENT_DIR).toBeUndefined();
+});
+`,
+		);
+
+		const run = await runChild(entry, {
+			box,
+			cwd: REPO_ROOT,
+			env: { OMP_TEST_AGENT_DIR_ISOLATION: "off" },
+		});
+
+		expect(run.output).toContain("1 pass");
+		expect(run.exitCode).toBe(0);
 	});
 
 	it("does not watch an agent dir the caller sandboxed outside the real config root", async () => {
