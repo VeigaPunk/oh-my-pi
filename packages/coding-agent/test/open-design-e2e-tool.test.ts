@@ -21,7 +21,12 @@ import { paintNode, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import { bodyNodes, toolNode } from "./ui/tools/presenter-corpus";
 import "../src/ui/styles/tools/open-design";
-import { type OpenDesignArgs, openDesignActionLabel, openDesignPresenter } from "../src/ui/tools/open-design";
+import {
+	type OpenDesignArgs,
+	type OpenDesignToolAction,
+	openDesignActionLabel,
+	openDesignPresenter,
+} from "../src/ui/tools/open-design";
 import {
 	closedLoopbackUrl,
 	daemonUrlFromEnv,
@@ -116,7 +121,7 @@ describe.skipIf(SKIP)("open_design against a live daemon", () => {
 	});
 
 	/** One `open_design` call; records the details for the presenter test. */
-	async function call(action: string, args: Record<string, unknown>): Promise<ToolOutcome> {
+	async function call(action: OpenDesignToolAction, args: Record<string, unknown>): Promise<ToolOutcome> {
 		const outcome = await fixture.callTool({ action, ...args });
 		if (typeof outcome.details === "object" && outcome.details !== null) {
 			captured.set(action, { details: outcome.details as OpenDesignToolDetails, args: { action, ...args } });
@@ -358,6 +363,7 @@ describe.skipIf(SKIP)("open_design against a live daemon", () => {
 			"extractBrand",
 		);
 		expect(brand.kind).toBe("artifact");
+		if (brand.kind !== "artifact") throw new Error("extractBrand details kind changed");
 		expect(brand.summary ?? "").toContain("brand");
 		const brandDetail = detailsOf(await call("brand", { id: brand.id }), "brand");
 		expect(brandDetail.kind).toBe("artifact");
@@ -509,6 +515,7 @@ describe.skipIf(SKIP)("open_design against a live daemon", () => {
 			expect(waited.kind).toBe("mediaTask");
 			if (waited.kind !== "mediaTask") throw new Error("wait_media_task details kind changed");
 			expect(waited.task.status).toBe("done");
+			if (!("file" in waited.task)) throw new Error("wait_media_task did not return a wait snapshot");
 			expect(waited.task.file?.intentionalStub).toBe(true);
 			// A placeholder is never narrated as a generated file, so the model cannot claim an asset.
 			expect(waitOutcome.text).toContain("placeholder, not a generated deliverable");
