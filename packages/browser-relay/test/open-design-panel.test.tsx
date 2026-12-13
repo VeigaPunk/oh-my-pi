@@ -4,7 +4,7 @@
  * selects need; {@link installDom} adds exactly that much and nothing else.
  */
 import { afterEach, describe, expect, it } from "bun:test";
-import { PREVIEW_SCOPE_TTL_MS } from "@oh-my-pi/open-design/contract";
+import { PREVIEW_SCOPE_TTL_MS, type ProjectDeleteShareResidual } from "@oh-my-pi/open-design/contract";
 import { parseHTML } from "@oh-my-pi/pi-utils/dom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -125,6 +125,10 @@ interface Harness {
 	downloadListeners: Set<(delta: chrome.downloads.DownloadDelta) => void>;
 	duplicates: string[];
 	deletes: string[];
+	/** Shared links the fake daemon keeps live after a delete. */
+	deleteResiduals: ProjectDeleteShareResidual[];
+	/** How many times the panel asked for the project list. */
+	projectListCalls: number;
 	confirm: { value: boolean };
 	connectWorker(): void;
 	/** The stream of each started run, fed and ended by the test. */
@@ -236,6 +240,8 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 	const downloadListeners: Harness["downloadListeners"] = new Set();
 	const duplicates: string[] = [];
 	const deletes: string[] = [];
+	const deleteResiduals: ProjectDeleteShareResidual[] = [];
+	let projectListCalls = 0;
 	const confirm = { value: true };
 	const streams: Harness["streams"] = [];
 	const runFetches: Harness["runFetches"] = [];
@@ -252,7 +258,10 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 		const client = ++clientSeq;
 		return {
 			status: async () => ({ reachable: true, daemonUrl: "http://127.0.0.1:7456", version: "0.27.4" }),
-			projects: async () => [{ id: "p1", name: "Project One" }],
+			projects: async () => {
+				projectListCalls++;
+				return [{ id: "p1", name: "Project One" }];
+			},
 			designSystems: async () => [],
 			skills: async () => [],
 			agents: async () => [],
@@ -264,6 +273,7 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 					harness.lostClipAnswers--;
 					throw new Error("502 lost response");
 				}
+				return input.target.kind === "new" ? { id: "clip-1", name: input.target.name } : null;
 			},
 			startRun: async input => {
 				inputs.push(input);
@@ -312,6 +322,7 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 			},
 			deleteProject: async id => {
 				deletes.push(id);
+				return deleteResiduals;
 			},
 		};
 	};
@@ -403,6 +414,10 @@ async function mount(options: { fakeTimers?: boolean } = {}): Promise<Harness> {
 		downloadListeners,
 		duplicates,
 		deletes,
+		deleteResiduals,
+		get projectListCalls() {
+			return projectListCalls;
+		},
 		confirm,
 		connectWorker: () => {
 			for (const listener of listeners) listener(true);
@@ -745,6 +760,15 @@ describe("Open Design panel project actions", () => {
 		expect(harness.previewCalls).toHaveLength(1);
 	});
 
+	it("says that shared links survive a delete instead of implying the project is gone", async () => {
+		const harness = await mount();
+		await harness.panel.click("Projects");
+		await harness.panel.clickSelector(".od-list-btn");
+		harness.deleteResiduals.push({ filePath: "/dist/index.html", slug: "abc123", retrying: false });
+		await harness.panel.click("Delete");
+		expect(harness.panel.text()).toContain("Deleted “Project One”. 1 shared link still live on the daemon.");
+	});
+
 	it("reports a successful duplicate even when the project list refresh fails", async () => {
 		const harness = await mount();
 		await harness.panel.click("Projects");
@@ -803,12 +827,16 @@ describe("Open Design panel clip", () => {
 		expect(harness.clipInputs[0]?.target).toEqual({ kind: "new", name: "Clip target" });
 
 		// Retrying the same capture names the same new project, so the retry cannot leave a second one behind.
+		const listCallsBeforeClip = harness.projectListCalls;
 		await harness.panel.click("Clip this page");
 		harness.clipPages[1]?.resolve(PAGE);
 		await settle();
 		expect(harness.panel.text()).toContain("Sent to Open Design.");
 		expect(harness.clipInputs).toHaveLength(2);
 		expect(harness.clipInputs[1]?.clientRequestId).toBe(harness.clipInputs[0]?.clientRequestId);
+		// The clip response already names the project, so the panel does not refetch the list for it.
+		expect(harness.projectListCalls).toBe(listCallsBeforeClip);
+		expect(harness.panel.text()).toContain("Clip target");
 
 		// Once a clip lands, the next capture is a new project, not a duplicate of that one.
 		await harness.panel.click("Clip this page");

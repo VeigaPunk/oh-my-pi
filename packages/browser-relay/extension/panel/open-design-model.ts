@@ -1,4 +1,5 @@
 /** UI-facing Open Design data. The proxy adapter owns daemon DTO and envelope normalization. */
+import type { ProjectDeleteShareResidual } from "@oh-my-pi/open-design/contract";
 import type { WorkerClient } from "./worker-client";
 
 export interface OpenDesignStatus {
@@ -109,7 +110,8 @@ export interface OpenDesignGateway {
 	skills(signal?: AbortSignal): Promise<readonly OpenDesignSkill[]>;
 	agents(signal?: AbortSignal): Promise<readonly OpenDesignAgent[]>;
 	plugins(signal?: AbortSignal): Promise<readonly OpenDesignPlugin[]>;
-	clip(input: OpenDesignClipInput, signal?: AbortSignal): Promise<void>;
+	/** The clip's new project, or null when it went into an existing project or a brand. */
+	clip(input: OpenDesignClipInput, signal?: AbortSignal): Promise<OpenDesignProject | null>;
 	startRun(input: OpenDesignRunInput, signal?: AbortSignal): Promise<OpenDesignRun>;
 	run(runId: string, signal?: AbortSignal): Promise<OpenDesignRun>;
 	cancelRun(runId: string, signal?: AbortSignal): Promise<OpenDesignRun>;
@@ -123,7 +125,8 @@ export interface OpenDesignGateway {
 	/** Check that `pluginId` can be applied; the daemon creates the run's snapshot when the run starts. */
 	applyPlugin(projectId: string, pluginId: string, signal?: AbortSignal): Promise<void>;
 	duplicateProject(projectId: string, signal?: AbortSignal): Promise<OpenDesignProject>;
-	deleteProject(projectId: string, signal?: AbortSignal): Promise<void>;
+	/** Shared links the daemon kept live after deleting the project; empty when it removed all of them. */
+	deleteProject(projectId: string, signal?: AbortSignal): Promise<readonly ProjectDeleteShareResidual[]>;
 }
 
 /** Called after every relay reconnect so short-lived pairing credentials are never persisted or reused. */

@@ -20,6 +20,7 @@ import type {
 	DocumentPreviewSection,
 	Plugin,
 	Project,
+	ProjectDeleteShareResidual,
 	Run,
 	Skill,
 } from "@oh-my-pi/open-design/contract";
@@ -178,8 +179,8 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 			});
 		},
 
-		async clip(input: OpenDesignClipInput, signal?: AbortSignal): Promise<void> {
-			await client.clip({
+		async clip(input: OpenDesignClipInput, signal?: AbortSignal): Promise<OpenDesignProject | null> {
+			const response = await client.clip({
 				signal,
 				body: {
 					url: input.url,
@@ -193,6 +194,9 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 						: { clientRequestId: input.clientRequestId }),
 				},
 			});
+			// The response already carries the project the clip created, so the panel can show it without
+			// another list round trip.
+			return response.project === undefined ? null : toProject(response.project);
 		},
 
 		async startRun(input: OpenDesignRunInput, signal?: AbortSignal): Promise<OpenDesignRun> {
@@ -303,8 +307,9 @@ export const createOpenDesignGateway: OpenDesignGatewayFactory = async worker =>
 			return project;
 		},
 
-		async deleteProject(projectId: string, signal?: AbortSignal): Promise<void> {
-			await client.deleteProject({ id: projectId, signal });
+		async deleteProject(projectId: string, signal?: AbortSignal): Promise<readonly ProjectDeleteShareResidual[]> {
+			const response = await client.deleteProject({ id: projectId, signal });
+			return response.shareResiduals ?? [];
 		},
 	};
 };

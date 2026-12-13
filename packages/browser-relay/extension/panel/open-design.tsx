@@ -622,12 +622,17 @@ export function OpenDesignPanel(props: {
 		setProjectError(null);
 		setProjectNotice(null);
 		try {
-			await client.deleteProject(project.id, gatewayAbortRef.current?.signal);
+			const residuals = await client.deleteProject(project.id, gatewayAbortRef.current?.signal);
 			if (generation !== generationRef.current) return;
 			if (selectedProjectRef.current === project.id) clearSelection();
 			await reloadProjects(client);
 			if (generation !== generationRef.current) return;
-			setProjectNotice(`Deleted “${project.name}”.`);
+			const shared = residuals.length;
+			setProjectNotice(
+				shared === 0
+					? `Deleted “${project.name}”.`
+					: `Deleted “${project.name}”. ${shared} shared link${shared === 1 ? "" : "s"} still live on the daemon.`,
+			);
 		} catch (error) {
 			if (generation === generationRef.current) setProjectError(`Delete failed: ${errorText(error)}`);
 		} finally {
@@ -728,7 +733,7 @@ export function OpenDesignPanel(props: {
 			const clientRequestId =
 				previousClip !== null && previousClip.key === clipKey ? previousClip.id : crypto.randomUUID();
 			clipRequestRef.current = { key: clipKey, id: clientRequestId };
-			await client.clip({
+			const created = await client.clip({
 				url: page.url,
 				title: page.title,
 				html: page.html,
@@ -740,17 +745,15 @@ export function OpenDesignPanel(props: {
 			// The clip landed: a later clip is a new capture, never a duplicate of this one.
 			clipRequestRef.current = null;
 			if (generation !== generationRef.current) return;
+			// The response names the project it created, so no extra list round trip is needed for it.
+			if (created !== null) {
+				setProjects(previous => [created, ...previous.filter(project => project.id !== created.id)]);
+			}
 			setClipNotice(
 				page.screenshotError === undefined
 					? "Sent to Open Design."
 					: `Sent to Open Design without a screenshot: ${page.screenshotError}`,
 			);
-			try {
-				const list = await client.projects(gatewayAbortRef.current?.signal);
-				if (generation === generationRef.current) setProjects(list);
-			} catch {
-				// The clip itself succeeded; the next refresh can pick up the new project.
-			}
 		} catch (error) {
 			if (generation === generationRef.current) setClipError(`Clip failed: ${errorText(error)}`);
 		} finally {
@@ -1084,6 +1087,22 @@ export function OpenDesignPanel(props: {
 
 	const clipLocked = props.tab === null || gateway === null || clipBusy;
 	const clipTarget = resolveTarget();
+	// A disabled button that does not say why is the panel's most common dead end: a clip needs a tab,
+	// a gateway and a destination, and each one is fixable from this card.
+	const clipDisabledReason =
+		props.tab === null
+			? "Open a tab first."
+			: gateway === null
+				? "Connecting to omp…"
+				: clipBusy
+					? null
+					: clipTarget !== null
+						? null
+						: targetKind === "new"
+							? "Name the new project."
+							: targetKind === "existing"
+								? "Pick a project."
+								: "Name the brand.";
 	const runBusy = runPhase !== "idle";
 	const runProjectValid = projectList.some(project => project.id === runProjectId);
 	const selectedSkill = skills.find(skill => skill.id === runSkillId);
@@ -1242,7 +1261,7 @@ export function OpenDesignPanel(props: {
 							"Clip this page"
 						)}
 					</button>
-					{props.tab === null && <span className="od-hint">Open a tab first.</span>}
+					{clipDisabledReason !== null && <span className="od-hint">{clipDisabledReason}</span>}
 				</div>
 				{catalogLoading && <Loading label="Loading Open Design projects…" />}
 				{clipError !== null && <Notice tone="error">{clipError}</Notice>}
