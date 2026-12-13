@@ -276,6 +276,27 @@ export interface PromptTemplatesResponse {
 	promptTemplates: PromptTemplate[];
 }
 
+/** Surfaces the daemon's prompt-template routes accept. */
+export const PROMPT_TEMPLATE_SURFACES = ["image", "video"] as const;
+
+export type PromptTemplateSurface = (typeof PROMPT_TEMPLATE_SURFACES)[number];
+
+export function isPromptTemplateSurface(value: unknown): value is PromptTemplateSurface {
+	return value === "image" || value === "video";
+}
+
+/**
+ * One template with its body: `GET /api/prompt-templates/:surface/:id` answers `{ promptTemplate }`
+ * with the `prompt` the list route strips.
+ */
+export interface PromptTemplateDetail extends PromptTemplate {
+	prompt: string;
+}
+
+export interface PromptTemplateResponse {
+	promptTemplate: PromptTemplateDetail;
+}
+
 // ── Project templates ───────────────────────────────────────────────────────
 // apps/daemon/src/routes/project/index.ts (GET /api/templates)
 // apps/daemon/src/db.ts (normalizeTemplate)
@@ -1002,6 +1023,7 @@ export interface CatalogResponses {
 	templates: TemplatesResponse;
 	designTemplates: DesignTemplatesResponse;
 	promptTemplates: PromptTemplatesResponse;
+	promptTemplate: PromptTemplateResponse;
 	brands: BrandsResponse;
 	brand: BrandDetailResponse;
 	extractBrand: ExtractBrandResponse;
