@@ -8,14 +8,14 @@ import { CommandController } from "../../coding-agent/src/modes/controllers/comm
 import { Settings } from "../../coding-agent/src/config/settings";
 import type { SlashCommandRuntime } from "../../coding-agent/src/slash-commands/types";
 import { runStatsCommand } from "../../coding-agent/src/cli/stats-cli";
-import { getAgentDir } from "@oh-my-pi/pi-utils";
+import { setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
 import { resolveStandaloneOpenDesignConnection, startStandaloneStatsDashboard } from "../src/index";
 import type { StatsServerHandle } from "../src/server";
 import { installStatsTestIsolation } from "./helpers/temp-agent";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-installStatsTestIsolation("pi-stats-open-design-hosts-");
+const isolation = installStatsTestIsolation("pi-stats-open-design-hosts-");
 
 const OPERATOR_URL = "http://127.0.0.1:7911";
 const OPERATOR_TOKEN = "operator-stats-token";
@@ -56,42 +56,54 @@ function mockOpenSurfaces(): void {
 	spies.push(spyOn(openUtils, "openPath").mockImplementation(() => {}));
 }
 
-/** Persist operator-layer Open Design settings in the isolated agent directory. */
+/**
+ * Persist operator-layer Open Design settings in the isolated agent directory. The target comes from the
+ * isolation guard, which throws unless the process agent dir is this test's own: writing through a
+ * re-read `getAgentDir()` once replaced a developer's real `config.yml`.
+ */
 async function writeOperatorSettings(): Promise<void> {
-	await fs.mkdir(getAgentDir(), { recursive: true });
 	await Bun.write(
-		path.join(getAgentDir(), "config.yml"),
+		isolation.agentPath("config.yml"),
 		`openDesign:\n  daemonUrl: ${OPERATOR_URL}\n  apiToken: ${OPERATOR_TOKEN}\n`,
 	);
 }
 
+describe("operator settings fixture isolation", () => {
+	it("refuses to write once the agent dir is no longer the test's own", async () => {
+		const root = isolation.current();
+		if (!root) throw new Error("no isolated test directory");
+		const drifted = root.join("drifted-agent");
+		setAgentDir(drifted);
+
+		await expect(writeOperatorSettings()).rejects.toThrow("stats test isolation refused");
+		expect(await Bun.file(path.join(drifted, "config.yml")).exists()).toBe(false);
+	});
+});
+
 describe("standalone omp-stats connection trust", () => {
 	it("reads launch-shell variables and drops project dotenv values", async () => {
-		const cwd = await fs.mkdtemp("/fast/scratch/opendesign/r3/omp-stats-env-");
-		try {
-			const trusted = resolveStandaloneOpenDesignConnection(
-				{ OD_DAEMON_URL: "http://127.0.0.1:7001", OD_API_TOKEN: "shell-token" },
+		using project = TempDir.createSync("pi-stats-env-");
+		const cwd = project.path();
+		const trusted = resolveStandaloneOpenDesignConnection(
+			{ OD_DAEMON_URL: "http://127.0.0.1:7001", OD_API_TOKEN: "shell-token" },
+			cwd,
+		);
+		expect(trusted).toEqual({ daemonUrl: "http://127.0.0.1:7001", token: "shell-token" });
+
+		for (const name of [".env", ".env.local", ".env.development", ".env.development.local"]) {
+			await Bun.write(path.join(cwd, name), "OD_DAEMON_URL=http://127.0.0.1:7000\nOD_API_TOKEN=dotenv-token\n");
+			const spoofed = resolveStandaloneOpenDesignConnection(
+				{ OD_DAEMON_URL: "http://127.0.0.1:7000", OD_API_TOKEN: "dotenv-token" },
 				cwd,
 			);
-			expect(trusted).toEqual({ daemonUrl: "http://127.0.0.1:7001", token: "shell-token" });
-
-			for (const name of [".env", ".env.local", ".env.development", ".env.development.local"]) {
-				await Bun.write(path.join(cwd, name), "OD_DAEMON_URL=http://127.0.0.1:7000\nOD_API_TOKEN=dotenv-token\n");
-				const spoofed = resolveStandaloneOpenDesignConnection(
-					{ OD_DAEMON_URL: "http://127.0.0.1:7000", OD_API_TOKEN: "dotenv-token" },
+			expect(spoofed).toEqual({});
+			expect(
+				resolveStandaloneOpenDesignConnection(
+					{ OD_DAEMON_URL: "http://127.0.0.1:7001", OD_API_TOKEN: "shell-token" },
 					cwd,
-				);
-				expect(spoofed).toEqual({});
-				expect(
-					resolveStandaloneOpenDesignConnection(
-						{ OD_DAEMON_URL: "http://127.0.0.1:7001", OD_API_TOKEN: "shell-token" },
-						cwd,
-					),
-				).toEqual({ daemonUrl: "http://127.0.0.1:7001", token: "shell-token" });
-				await fs.rm(path.join(cwd, name));
-			}
-		} finally {
-			await fs.rm(cwd, { recursive: true, force: true });
+				),
+			).toEqual({ daemonUrl: "http://127.0.0.1:7001", token: "shell-token" });
+			await fs.rm(path.join(cwd, name));
 		}
 	});
 

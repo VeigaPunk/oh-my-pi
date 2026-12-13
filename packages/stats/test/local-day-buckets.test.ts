@@ -15,9 +15,19 @@ const at = (iso: string) => Date.parse(iso);
  */
 async function expectServerDaySeries(tz: string, timestamps: number[], expected: number[][]) {
 	using temp = TempDir.createSync("pi-stats-local-day-");
-	// Stats DB location follows PI_CONFIG_DIR / XDG_DATA_HOME, so isolate both.
+	// Stats DB location follows PI_CONFIG_DIR / XDG_DATA_HOME, so isolate both. An inherited agent dir or
+	// profile would move the child's config root too, so the probe gets exactly the resolution under test.
 	const env = { ...process.env, PI_CONFIG_DIR: path.relative(os.homedir(), temp.join("config")), TZ: tz };
-	for (const key of ["XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]) delete env[key];
+	for (const key of [
+		"XDG_DATA_HOME",
+		"XDG_STATE_HOME",
+		"XDG_CACHE_HOME",
+		"PI_CODING_AGENT_DIR",
+		"OMP_PROFILE",
+		"PI_PROFILE",
+	]) {
+		delete env[key];
+	}
 	const probe = path.join(import.meta.dir, "helpers/local-day-series-probe.ts");
 	const child = Bun.spawn([process.execPath, probe, temp.path(), JSON.stringify(timestamps)], {
 		env,
