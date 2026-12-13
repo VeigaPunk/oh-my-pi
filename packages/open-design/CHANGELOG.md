@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A failed read now retries after a pause that keeps a one-shot command alive, so `omp open-design status` reports an unreachable daemon instead of exiting with no answer.
+
 ### Added
 
 - New `@oh-my-pi/open-design` package: shared daemon contract, server-side proxy router and browser client for the local Open Design daemon.
