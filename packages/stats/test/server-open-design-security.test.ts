@@ -93,6 +93,15 @@ function resetRequests(): void {
 	requests = [];
 }
 
+/** A port nothing holds right now. The dashboard must bind it explicitly for the reuse path to apply. */
+async function freePort(): Promise<number> {
+	const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
+	const port = probe.port;
+	await probe.stop(true);
+	if (port === undefined) throw new Error("probe server did not report a port");
+	return port;
+}
+
 /** Mint a preview scope through the write-authorized route; returns the 43-char scope. */
 async function mintScope(base: string, token: string): Promise<string> {
 	const response = await fetch(`${base}/api/open-design/projects/p1/preview-scope`, {
@@ -289,6 +298,31 @@ describe("Open Design writes and stale tokens", () => {
 			{ method: "POST", path: "/api/projects", authorization: `Bearer ${DAEMON_TOKEN}` },
 			{ method: "POST", path: "/api/projects", authorization: `Bearer ${DAEMON_TOKEN}` },
 		]);
+	});
+
+	/**
+	 * `/stats` and `/trace` start the dashboard from one process, so the second start finds the first handle by
+	 * `host:port`. If the operator changed `openDesign.daemonUrl` in between, returning that handle keeps the old
+	 * daemon — the dashboard must be replaced instead.
+	 */
+	it("replaces a dashboard whose Open Design connection changed between starts", async () => {
+		const port = await freePort();
+		const first = await startServer(port, "127.0.0.1", { openDesignDaemonUrl: daemonUrl() });
+		expect(first.port).toBe(port);
+		try {
+			const replaced = await startServer(port, "127.0.0.1", { openDesignDaemonUrl: "http://127.0.0.1:1" });
+			try {
+				expect(replaced).not.toBe(first);
+				const status = (await (await fetch(`http://127.0.0.1:${replaced.port}/api/open-design/status`)).json()) as {
+					reachable?: boolean;
+				};
+				expect(status.reachable).toBe(false);
+			} finally {
+				replaced.stop();
+			}
+		} finally {
+			first.stop();
+		}
 	});
 
 	it("keeps a token issued by a previous dashboard process stale", async () => {

@@ -8,8 +8,17 @@ import {
 	isPreviewScopePath,
 	OPEN_DESIGN_PREFIX,
 	OpenDesignClient,
+	OpenDesignError,
 } from "@oh-my-pi/open-design";
 import { isEnoent, logger } from "@oh-my-pi/pi-utils";
+import {
+	OPEN_DESIGN_SESSION_PATH,
+	OPEN_DESIGN_TOKEN_HEADER,
+	OPEN_DESIGN_TOKEN_STALE_HEADER,
+	STATS_ACTION_HEADER,
+} from "./open-design-protocol";
+
+export { OPEN_DESIGN_TOKEN_HEADER, OPEN_DESIGN_TOKEN_STALE_HEADER, STATS_ACTION_HEADER } from "./open-design-protocol";
 import { $, type Server } from "bun";
 import {
 	getCostDashboardStats,
@@ -165,13 +174,6 @@ const ensureClientBuild = async () => {
 		throw new Error(`Failed to build stats client (exit ${buildResult.exitCode})${details}`);
 	}
 };
-
-/**
- * Required on every spending/mutating POST. A custom header forces a CORS
- * preflight, which this server never approves, so a hostile page cannot
- * trigger a paid judge run through a cross-site form or `fetch`.
- */
-export const STATS_ACTION_HEADER = "X-Omp-Stats-Action";
 
 /** What the page's Close calls; unset, the page offers none. */
 let closeHandler: (() => void) | undefined;
@@ -510,12 +512,6 @@ function readAllowedHosts(bindHostname: string): AllowedHosts {
 	return allowed;
 }
 
-/** Header a same-origin dashboard page must echo on Open Design writes; minted per serving process. */
-export const OPEN_DESIGN_TOKEN_HEADER = "X-Omp-OpenDesign-Token";
-
-/** Refusal signal for a write whose origin and action header are fine but whose write token is missing or stale. */
-export const OPEN_DESIGN_TOKEN_STALE_HEADER = "X-Omp-OpenDesign-Token-Stale";
-
 /** Default upper bound for scoped and file-preview daemon fetches. */
 const DEFAULT_OPEN_DESIGN_PREVIEW_TIMEOUT_MS = 30_000;
 const FILE_PREVIEW_PATH = /^\/api\/open-design\/projects\/[^/]+\/files\/[^/]+\/preview$/;
@@ -644,6 +640,18 @@ function createDashboardServer(
 				? true
 				: { authorized: false, headers: { [OPEN_DESIGN_TOKEN_STALE_HEADER]: "1" } };
 		},
+		// Without this hook a throwing write gate or a non-daemon router failure leaves no trace: the router
+		// answers a typed refusal and keeps going. A typed daemon failure is ordinary operation (a stopped
+		// daemon), so only unexpected throws are warnings.
+		onError: (error, request) => {
+			const context = {
+				method: request.method,
+				path: new URL(request.url).pathname,
+				error: String(error),
+			};
+			if (error instanceof OpenDesignError) logger.debug("Open Design call failed", context);
+			else logger.warn("Open Design router failed", context);
+		},
 	});
 	const server = Bun.serve({
 		port,
@@ -673,7 +681,7 @@ function createDashboardServer(
 				if (denied) return withDashboardHeaders(denied, dashboardHeaders);
 				// The page fetches its write token from here: same Host/peer/Origin rules as the proxy itself, so a
 				// proxied or rebound caller is refused before it learns anything.
-				if (path === `${OPEN_DESIGN_PREFIX}/session`) {
+				if (path === OPEN_DESIGN_SESSION_PATH) {
 					const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 					if (req.method !== "GET") {
 						return withDashboardHeaders(
@@ -798,8 +806,23 @@ export interface StatsServerHandle {
 // handle: probing our own port can time out under load and would then start
 // yet another dashboard on a fallback port.
 const activeServers = new Map<string, StatsServerHandle>();
+/**
+ * Open Design connection each bound dashboard serves, so a second in-process start can tell "same
+ * dashboard" from "same port, different daemon". Without it the cached handle would keep answering
+ * with the first host's daemon URL and token after the operator changed the setting.
+ */
+const activeServerConnections = new WeakMap<StatsServerHandle, string>();
 /** Dashboards bound by this process (any port); background ingest stops when the last one does. */
 let liveServers = 0;
+
+/** Identity of the Open Design connection a start request asks for. */
+function openDesignConnectionSignature(options: StartServerOptions): string {
+	return JSON.stringify([
+		options.openDesignDaemonUrl ?? null,
+		options.openDesignToken ?? null,
+		options.openDesignPreviewTimeoutMs ?? null,
+	]);
+}
 
 export interface StartServerOptions {
 	/** Host judge for the Frustration dashboard's judge runs; replaces any previously registered one. */
@@ -824,10 +847,16 @@ export async function startServer(
 	options: StartServerOptions = {},
 ): Promise<StatsServerHandle> {
 	if (options.judge) setStatsJudgeProvider(options.judge);
+	const connection = openDesignConnectionSignature(options);
 	const requestedKey = `${hostname}:${port}`;
 	if (port !== 0) {
 		const active = activeServers.get(requestedKey);
-		if (active) return active;
+		if (active) {
+			if (activeServerConnections.get(active) === connection) return active;
+			// Same port, different daemon: a caller in this process changed the operator's connection, so
+			// replace the dashboard instead of serving the stale one from the same port.
+			active.stop();
+		}
 	}
 	await ensureClientBuild();
 	const register = (server: Server<undefined>): StatsServerHandle => {
@@ -853,6 +882,7 @@ export async function startServer(
 			},
 		};
 		for (const key of keys) activeServers.set(key, handle);
+		activeServerConnections.set(handle, connection);
 		return handle;
 	};
 
