@@ -819,9 +819,7 @@ describe("open_design against a fake daemon", () => {
 			if (first.details?.kind !== "artifact" || second.details?.kind !== "artifact") {
 				throw new Error("expected artifact details");
 			}
-			expect(first.details.thumbnailDataUrl).toBe(
-				`data:image/png;base64,${Buffer.from(green).toString("base64")}`,
-			);
+			expect(first.details.thumbnailDataUrl).toBe(`data:image/png;base64,${Buffer.from(green).toString("base64")}`);
 			expect(second.details.thumbnailDataUrl).toBe(`data:image/png;base64,${Buffer.from(red).toString("base64")}`);
 		} finally {
 			await daemon.close();

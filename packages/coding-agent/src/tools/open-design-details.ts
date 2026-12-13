@@ -1565,11 +1565,7 @@ async function optionalRequest<
 		| "liveArtifactPreview"
 		| "refreshLiveArtifact"
 	>,
->(
-	client: OpenDesignClient,
-	action: K,
-	options: OpenDesignRequest,
-): Promise<OpenDesignResponses[K] | undefined> {
+>(client: OpenDesignClient, action: K, options: OpenDesignRequest): Promise<OpenDesignResponses[K] | undefined> {
 	try {
 		return await client.request(action, options);
 	} catch (error) {

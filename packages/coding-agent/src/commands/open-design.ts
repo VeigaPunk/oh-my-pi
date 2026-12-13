@@ -336,11 +336,7 @@ async function writeResponseToFile(response: Response, target: string, maxBytes:
 	}
 	const declaredBytes = Number(response.headers.get("content-length"));
 	if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-		throw new OpenDesignError(
-			"INVALID_RESPONSE",
-			`export response exceeds the ${formatBytes(maxBytes)} limit`,
-			502,
-		);
+		throw new OpenDesignError("INVALID_RESPONSE", `export response exceeds the ${formatBytes(maxBytes)} limit`, 502);
 	}
 	await assertDestinationFree(target, target);
 	await fs.mkdir(path.dirname(target), { recursive: true });

@@ -327,7 +327,7 @@ describe("open-design CLI interrupted export", () => {
 			const partFiles = async (): Promise<string[]> =>
 				(await fs.readdir(home.cwd)).filter(name => name.startsWith("out.pdf.part-"));
 			let parts: string[] = [];
-			for (const deadline = Date.now() + 20_000; Date.now() < deadline; ) {
+			for (const deadline = Date.now() + 20_000; Date.now() < deadline;) {
 				parts = await partFiles();
 				if (parts.length > 0) break;
 				await Bun.sleep(20);

@@ -172,10 +172,7 @@ describe("resolveOpenDesignConnection trust matrix", () => {
 		const projectToken = "od-project-dotenv-token";
 		await Bun.write(path.join(agentDir, ".env"), `OD_DAEMON_URL=${agentUrl}\nOD_API_TOKEN=${agentToken}\n`);
 		const cwd = await projectDir("dotenv-shadowed");
-		await Bun.write(
-			path.join(cwd, ".env"),
-			`OD_DAEMON_URL=http://127.0.0.1:7\nOD_API_TOKEN=${projectToken}\n`,
-		);
+		await Bun.write(path.join(cwd, ".env"), `OD_DAEMON_URL=http://127.0.0.1:7\nOD_API_TOKEN=${projectToken}\n`);
 		const settings = await Settings.loadReadOnly({ cwd, agentDir });
 		const connection = resolveOpenDesignConnection(settings, {
 			cwd,

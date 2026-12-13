@@ -576,10 +576,7 @@ export class OpenDesignTool implements AgentTool<typeof openDesignSchema, OpenDe
 			// A prompt template's value is its body, which is too long for `details.summary`.
 			const promptText = action === "promptTemplate" ? promptTemplateText(result) : undefined;
 			if (promptText !== undefined) {
-				return this.#result(
-					details,
-					truncate(sanitizeText(redactSecretValues(promptText)), MAX_RESULT_TEXT_CHARS),
-				);
+				return this.#result(details, truncate(sanitizeText(redactSecretValues(promptText)), MAX_RESULT_TEXT_CHARS));
 			}
 			return this.#result(details);
 		} finally {
