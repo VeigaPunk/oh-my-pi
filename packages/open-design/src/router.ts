@@ -7,13 +7,15 @@
  * paths return `404`, wrong methods return `405`.
  *
  * Security properties:
- * - Writes (`POST`/`DELETE`) are denied unless the host supplies `authorizeWrite`,
- *   which runs before any body is read. Reads are open to the host surface.
+ * - Writes (`POST`, `DELETE`, and `GET /projects/:id?ensureDir`, which materializes
+ *   a directory) are denied unless the host supplies `authorizeWrite`, which runs
+ *   before any body or daemon work. Reads are open to the host surface.
  * - Inbound headers (cookies, authorization, origin, range) are never forwarded;
  *   the daemon client owns its token and connection settings.
  * - Daemon responses keep only `Content-Type` and `Content-Disposition`, plus
  *   `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. HTML/SVG
- *   previews and exports also get `Content-Security-Policy: sandbox allow-scripts`.
+ *   previews and exports also get {@link PREVIEW_CSP}: `sandbox allow-scripts`
+ *   first, then `connect-src`, `form-action`, `base-uri` and `object-src` denied.
  * - Errors are `{ error: { code, message } }` with bearer tokens redacted; raw
  *   daemon error bodies are never reflected.
  *
@@ -54,6 +56,14 @@ const PREVIEW_ACTIONS: Partial<Record<OpenDesignAction, true>> = {
 	designSystemShowcase: true,
 	liveArtifactPreview: true,
 };
+
+/**
+ * The one policy every browser-executed response carries. `sandbox allow-scripts` stays first and
+ * never gains `allow-same-origin`: that would expose the host origin's storage to a preview. The
+ * other directives mirror the daemon's own preview policy, so proxied markup cannot connect out,
+ * submit forms or resolve a base/object URL.
+ */
+const PREVIEW_CSP = "sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
 
 /**
  * Static daemon routes that share a shape with a parameterized proxy route and
@@ -111,9 +121,10 @@ export interface OpenDesignRouterOptions {
 	/** Client used for daemon calls. A default {@link OpenDesignClient} is created when omitted. */
 	client?: OpenDesignClient;
 	/**
-	 * Host-server authorization/CSRF gate for `POST` and `DELETE` routes. It runs
-	 * before the request body is read. Omitting it denies every write. Only the
-	 * literal `true` authorizes; a refusal may attach headers to the resulting 403.
+	 * Host-server authorization/CSRF gate for every write: `POST`, `DELETE`, and
+	 * `GET /projects/:id?ensureDir` (which creates a directory). It runs before the
+	 * request body is read. Omitting it denies every write. Only the literal `true`
+	 * authorizes; a refusal may attach headers to the resulting 403.
 	 */
 	authorizeWrite?: (request: Request) => OpenDesignWriteDecision | Promise<OpenDesignWriteDecision>;
 	/**
@@ -168,7 +179,13 @@ export function createOpenDesignRouter(options: OpenDesignRouterOptions = {}): O
 
 			const { route, params } = candidates[0]!;
 			routedMethod = method;
-			if (route.method === "POST" || route.method === "DELETE") {
+			// `ensureDir` is checked by presence, not truthiness: any value materializes a directory on the
+			// daemon, so `?ensureDir=0` is still a write and a refused one must not reach the daemon.
+			const isWrite =
+				route.method === "POST" ||
+				route.method === "DELETE" ||
+				(route.action === "project" && url.searchParams.has("ensureDir"));
+			if (isWrite) {
 				const authorization = await authorizeWrite(options, request);
 				if (!authorization.authorized) {
 					return errorResponse(
@@ -375,7 +392,7 @@ function withPreviewFileHeaders(response: Response): Response {
 	headers.set("referrer-policy", "no-referrer");
 	// Unconditional: a scope URL may be opened top-level, so every file it serves is sandboxed, not just the
 	// markup types the pinned daemon happens to use today.
-	headers.set("content-security-policy", "sandbox allow-scripts");
+	headers.set("content-security-policy", PREVIEW_CSP);
 	const body = response.status === 204 || response.status === 205 || response.status === 304 ? null : response.body;
 	return new Response(body, { status: 200, headers });
 }
@@ -668,9 +685,9 @@ function finalizeResponse(response: Response, action: OpenDesignAction): Respons
 	// Previews and exports can be opened top-level in a browser, so they always carry the sandbox CSP; the
 	// daemon's content type only decides the rest of the headers, never whether it is safe to execute.
 	if (PREVIEW_ACTIONS[action] === true || action === "exportProject") {
-		headers.set("content-security-policy", "sandbox allow-scripts");
+		headers.set("content-security-policy", PREVIEW_CSP);
 	} else if (contentType !== null && isRenderableMarkup(contentType)) {
-		headers.set("content-security-policy", "sandbox allow-scripts");
+		headers.set("content-security-policy", PREVIEW_CSP);
 	}
 	const body = response.status === 204 || response.status === 205 || response.status === 304 ? null : response.body;
 	return new Response(body, { status: response.status, headers });

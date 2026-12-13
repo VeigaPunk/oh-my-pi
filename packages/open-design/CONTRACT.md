@@ -57,7 +57,10 @@ Never shell out to `od`: on Linux `/usr/bin/od` is coreutils octal dump.
 ## Proxy routes (all under `/api/open-design`)
 
 Reads are open to the local surface; writes require `POST` or `DELETE` plus the host server's own
-auth/CSRF rule (`PUT` is not in the route table and returns `405`). The router serves only the 55 routes
+auth/CSRF rule (`PUT` is not in the route table and returns `405`). `GET /projects/:id?ensureDir=1`
+materializes a project directory on the daemon, so the router treats that exact GET as a write and runs
+the same `authorizeWrite` gate (presence of `ensureDir` decides, not its value). The router serves only
+the 55 routes
 in `OPEN_DESIGN_ROUTES` plus the two preview-capability routes below (`POST /projects/:id/preview-scope`
 and `GET /preview/:scope/*path`); any other path under the prefix returns `404` (no generic passthrough).
 
@@ -65,7 +68,7 @@ and `GET /preview/:scope/*path`); any other path under the prefix returns `404` 
 | --- | --- | --- |
 | status | `GET /status` → `{ reachable, daemonUrl, version, auth }` | `/api/health`, `/api/version` |
 | agents | `GET /agents` | `/api/agents` |
-| projects | `GET /projects`, `POST /projects`, `GET /projects/:id`, `DELETE /projects/:id`, `GET /projects/:id/files`, `GET /projects/:id/files/:name/preview`, `GET /projects/:id/conversations`, `GET /projects/:id/preview-url`, `POST /projects/:id/duplicate` | `/api/projects*`; `filePreview` uses `/files/:name/preview` only for DOCX/PPTX/XLSX and `/raw/*` for HTML, PDF, Markdown, text, code, images, audio, video, and other media |
+| projects | `GET /projects`, `POST /projects`, `GET /projects/:id`, `DELETE /projects/:id`, `GET /projects/:id/files`, `GET /projects/:id/files/:name/preview`, `GET /projects/:id/conversations`, `GET /projects/:id/preview-url` (returns `{ url, file }` on the proxy's file route; the daemon's scope metadata is dropped), `POST /projects/:id/duplicate` | `/api/projects*`; `filePreview` uses `/files/:name/preview` only for DOCX/PPTX/XLSX and `/raw/*` for HTML, PDF, Markdown, text, code, images, audio, video, and other media |
 | runs | `GET /runs`, `POST /runs`, `GET /runs/:id`, `POST /runs/:id/cancel`, `GET /runs/:id/events` (SSE passthrough) | `/api/runs*` |
 | export | `GET /projects/:id/export/manifest`, `POST /projects/:id/export` body `{ format: "html" \| "pdf" \| "pptx" \| "mp4" \| "zip" \| "image", fileName? }` | `POST /api/projects/:id/export` (`html`, `pdf`, `pptx`, `image`; defaults `fileName` from manifest `entryFile`; `pdf`/`pptx`/`image` return `501` on a headless daemon), `GET /api/projects/:id/archive` (`zip`), `GET /api/projects/:id/raw/*` (`mp4`, consulting manifest when `fileName` is omitted) |
 | deploy | `POST /projects/:id/deploy/preflight`, `POST /projects/:id/deploy`, `GET /projects/:id/deployments` | `/api/projects/:id/deploy*` |
@@ -74,7 +77,7 @@ and `GET /preview/:scope/*path`); any other path under the prefix returns `404` 
 | plugins | `GET /plugins`, `GET /plugins/:id`, `POST /plugins/install`, `POST /plugins/:id/apply`, `POST /plugins/:id/uninstall` | `/api/plugins*` |
 | templates | `GET /templates`, `GET /design-templates`, `GET /prompt-templates`, `GET /prompt-templates/:surface/:id` (detail, carries `prompt`) | `/api/templates`, `/api/design-templates`, `/api/prompt-templates`, `/api/prompt-templates/:surface/:id` |
 | brands | `GET /brands`, `GET /brands/:id`, `POST /brands/extract` body `{ url? , html? , name }` | `/api/brands*` |
-| live artifacts | `GET /live-artifacts`, `GET /live-artifacts/:id/preview`, `POST /live-artifacts/:id/refresh` | `/api/live-artifacts*` |
+| live artifacts | `GET /live-artifacts`, `GET /live-artifacts/:id/preview`, `POST /live-artifacts/:id/refresh` (all three require `?projectId=`; it is refused locally before any daemon call) | `/api/live-artifacts*` |
 | media | `GET /media/models` (optional `cloud=true&projectId=…`), `GET /projects/:id/media/tasks` (optional `includeDone=true`) | `/api/media/models`, `/api/projects/:id/media/tasks` |
 | media generation | `POST /projects/:id/media/generate` body `GenerateMediaRequest` with `confirm: true` → 202 `GenerateMediaResponse` | `/api/projects/:id/media/generate` (confirmation consumed by omp) |
 | media wait | `POST /media/tasks/:id/wait` body `{ since?, timeoutMs? }` → `WaitMediaTaskResponse` | `/api/media/tasks/:id/wait` |
@@ -86,8 +89,10 @@ and `GET /preview/:scope/*path`); any other path under the prefix returns `404` 
 | preview files *(beside table)* | `GET /preview/:scope/*path` → one project file, read-only | `/api/projects/:id/raw/*` through the scope's project |
 
 Preview bodies (`…/preview`, export downloads) stream through unchanged with their content type, carrying
-`Content-Security-Policy: sandbox allow-scripts` and `X-Content-Type-Options: nosniff`; the surfaces
-render HTML previews only in `<iframe sandbox="allow-scripts">` without `allow-same-origin`.
+`Content-Security-Policy: sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'`
+and `X-Content-Type-Options: nosniff`; the surfaces render HTML previews only in
+`<iframe sandbox="allow-scripts">` without `allow-same-origin`, and each embedding host page adds
+`frame-src 'none'` so a preview script cannot navigate its own frame to a remote URL.
 
 ### Bounds and deadlines
 
@@ -136,7 +141,8 @@ A single-file preview cannot carry its sibling assets, and a sandboxed iframe se
 - `GET /preview/:scope/*path` is read-only and exempt from the host's bearer/`Origin`/CSRF rules — the
   unguessable scope is the authorization — but never from loopback binding. It serves the scope's project
   file at the project-relative path from the daemon's raw file route, preserving content type, with
-  `Content-Security-Policy: sandbox allow-scripts` on every file it serves (unconditionally),
+  `Content-Security-Policy: sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'`
+  on every file it serves (unconditionally),
   `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
   Unknown, expired or malformed scopes and any unsafe path answer a bare `404` that confirms nothing.
 - Browser code mints with `createOpenDesignBrowserClient(...).createPreviewScope(projectId, entry?)` and

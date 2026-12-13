@@ -131,7 +131,9 @@ describe("Open Design security boundaries", () => {
 
 		const beforeRejected = daemon.requests.length;
 		const workspaceError = clientError(
-			await rejectionOf(client.request("liveArtifactPreview", { id: "a1", query: { workspaceId: "w" } })),
+			await rejectionOf(
+				client.request("liveArtifactPreview", { id: "a1", query: { projectId: "p1", workspaceId: "w" } }),
+			),
 		);
 		expect(workspaceError.code).toBe("BAD_REQUEST");
 		expect(workspaceError.status).toBe(400);
@@ -260,12 +262,14 @@ describe("Open Design security boundaries", () => {
 			{ path: `${OPEN_DESIGN_PREFIX}/skills/s1/example`, contentType: "application/zip" },
 			{ path: `${OPEN_DESIGN_PREFIX}/design-systems/d1/preview`, contentType: "image/svg+xml" },
 			{ path: `${OPEN_DESIGN_PREFIX}/design-systems/d1/showcase`, contentType: "text/html; charset=utf-8" },
-			{ path: `${OPEN_DESIGN_PREFIX}/live-artifacts/a1/preview`, contentType: "text/html" },
+			{ path: `${OPEN_DESIGN_PREFIX}/live-artifacts/a1/preview?projectId=p1`, contentType: "text/html" },
 		];
 		for (const preview of previews) {
 			const response = await mustRespond(router(proxyRequest(preview.path)));
 			expect(response.status).toBe(200);
-			expect(response.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+			expect(response.headers.get("content-security-policy")).toBe(
+				"sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+			);
 			expect(response.headers.get("content-type")?.toLowerCase()).toBe(preview.contentType);
 			await response.text();
 		}
@@ -281,7 +285,9 @@ describe("Open Design security boundaries", () => {
 		);
 		expect(zip.status).toBe(200);
 		expect(zip.headers.get("content-type")).toBe("application/zip");
-		expect(zip.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+		expect(zip.headers.get("content-security-policy")).toBe(
+			"sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+		);
 		expect([...new Uint8Array(await zip.arrayBuffer()).slice(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
 		const archive = daemon.requests.find(request => request.path === "/api/projects/p1/archive");
 		expect(archive?.method).toBe("GET");
@@ -325,7 +331,9 @@ describe("Open Design security boundaries", () => {
 
 		const firstLive = await mustRespond(router(proxyRequest(first.url)));
 		expect(firstLive.status).toBe(200);
-		expect(firstLive.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+		expect(firstLive.headers.get("content-security-policy")).toBe(
+			"sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+		);
 		expect(await firstLive.text()).toContain("scoped");
 		const secondLive = await mustRespond(router(proxyRequest(second.url)));
 		expect(secondLive.status).toBe(200);
@@ -341,7 +349,9 @@ describe("Open Design security boundaries", () => {
 
 		const survivor = await mustRespond(router(proxyRequest(second.url)));
 		expect(survivor.status).toBe(200);
-		expect(survivor.headers.get("content-security-policy")).toBe("sandbox allow-scripts");
+		expect(survivor.headers.get("content-security-policy")).toBe(
+			"sandbox allow-scripts; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'",
+		);
 		expect(await survivor.text()).toContain("scoped");
 		expect(daemon.requests).toHaveLength(daemonCalls + 1);
 	});

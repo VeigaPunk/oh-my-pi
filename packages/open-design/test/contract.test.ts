@@ -15,8 +15,9 @@ function documentedRoutes(): Set<string> {
 	const routes = new Set<string>();
 	for (const match of CONTRACT.matchAll(/`(GET|POST|DELETE) (\/[^`]*)`/g)) {
 		const [, method, path] = match;
-		// The third column cites daemon routes, which are not proxy routes.
-		if (method === undefined || path === undefined || path.startsWith("/api/")) continue;
+		// The third column cites daemon routes, which are not proxy routes; prose may quote a query
+		// (`GET /projects/:id?ensureDir=1`), which is a behaviour note rather than another route.
+		if (method === undefined || path === undefined || path.startsWith("/api/") || path.includes("?")) continue;
 		const label = `${method} ${path}`;
 		if (BESIDE_THE_TABLE[label] === true) continue;
 		routes.add(label);

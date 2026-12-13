@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Open Design run cards no longer render `progress`/`events` fields the daemon never reported; the dead fields and their styles are removed.
+- Collab and exported pages add `frame-src 'none'`, and the inline preview CSP adds `connect-src 'none'`, so a sandboxed preview's scripts cannot navigate their own frame or load subresources from the network.
+
 ### Added
 
 - Collab guest sessions and static HTML exports now render read-only Open Design project/run/artifact/export/catalog/deploy/status/error cards with optional offline thumbnails and sandboxed inline previews. Thumbnail data URLs are capped at 64 KiB in total and accepted only when their raster signature matches the declared PNG, JPEG, WebP, or GIF type. Sessions shared after secret redaction have tool details removed and show plain result text instead.
