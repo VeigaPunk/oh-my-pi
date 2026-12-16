@@ -140,10 +140,15 @@ export function modelLimitsFor(provider: string, model: string): { context?: num
 	return undefined;
 }
 
-/** Whether a provider roster entry is a declared non-chat/unsupported SKU. */
+/**
+ * Whether a provider roster entry is a declared non-chat/unsupported SKU. A rule
+ * whose provider is `*` applies to every provider.
+ */
 export function isExcludedModel(provider: string, model: string): boolean {
 	const lower = model.toLowerCase();
-	return behavior.excludeModels.some(rule => rule.provider === provider && matchesList(rule.match, lower, lower));
+	return behavior.excludeModels.some(
+		rule => (rule.provider === "*" || rule.provider === provider) && matchesList(rule.match, lower, lower),
+	);
 }
 
 /** Whether an exact upstream discovery mode is excluded from a provider's coding-model roster. */

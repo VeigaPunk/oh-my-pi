@@ -255,6 +255,14 @@ behavior {
 	// the Muse Spark chat models, and SAM segmentation beside them.
 	exclude-models provider="meta" prefix="muse-image-" prefix="muse-voice-" prefix="sam-"
 	exclude-models provider="muse-code" prefix="muse-image-" prefix="muse-voice-" prefix="sam-"
+	// Operator policy (2026-12-15): Gemini and Meta Muse models, CommandCode's
+	// DeepSeek V4.1 Flash ultrafast, and the whole Meta and Muse Code providers
+	// stay out of every roster, including live discovery and resold ids such as
+	// commandcode's `google/gemini-*` and `meta/muse-*`.
+	exclude-models provider="*" substring="gemini" substring="muse"
+	exclude-models provider="*" exact="deepseek/deepseek-v4.1-flash-ultrafast"
+	exclude-models provider="meta" glob="*"
+	exclude-models provider="muse-code" glob="*"
 	// NanoGPT's roster interleaves non-text SKUs by name token.
 	exclude-models provider="nanogpt" substring="embedding" substring="image" substring="vision" \
 		substring="audio" substring="speech" substring="transcribe" substring="moderation" \

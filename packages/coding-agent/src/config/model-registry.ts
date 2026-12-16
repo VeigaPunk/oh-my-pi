@@ -40,6 +40,7 @@ import {
 	hasRuntimeProviderRules,
 	setRuntimeProviderRule,
 } from "@oh-my-pi/pi-catalog/compat/cascade";
+import { isExcludedModel } from "@oh-my-pi/pi-catalog/compat/behavior";
 import { setFallbackProviderImageBudget } from "@oh-my-pi/snapcompact";
 import {
 	collapseBuiltVariants,
@@ -4812,7 +4813,9 @@ export class ModelRegistry {
 
 	#applyHardcodedModelPolicies(models: Model<Api>[]): Model<Api>[] {
 		const inputs = this.#hardcodedPolicyInputs();
-		return models.map(model => this.#applyHardcodedModelPolicy(model, inputs));
+		return models
+			.filter(model => !isExcludedModel(model.provider, model.id))
+			.map(model => this.#applyHardcodedModelPolicy(model, inputs));
 	}
 
 	/** The settings and clock {@link #applyHardcodedModelPolicy} reads, captured once per composition. */
