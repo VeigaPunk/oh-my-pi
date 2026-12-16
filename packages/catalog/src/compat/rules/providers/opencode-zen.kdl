@@ -151,13 +151,6 @@ provider "opencode-zen" {
 			limits
 			supports-tools #false
 		}
-		model "gemini-decision-1" name="Gemini Decision 1" {
-			reasoning #false
-			input "text"
-			cost input=0.1 output=0 cache-read=0 cache-write=0
-			limits
-			supports-tools #false
-		}
 		model "gpt-6-luna-decision" name="GPT-6 Luna Decision" {
 			reasoning #false
 			input "text"
