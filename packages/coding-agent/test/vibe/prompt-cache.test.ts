@@ -32,14 +32,16 @@ it("shares Vibe sibling cache routing by worker type while keeping conversations
 	// worker falls back to its provisional level at once.
 	vi.spyOn(autoThinking, "classifyDifficulty").mockRejectedValue(new Error("Network is disabled in this test"));
 	const authStorage = await AuthStorage.create(directory.join("auth.db"));
-	authStorage.keys.setRuntime("muse-code", JSON.stringify({ oauthAccessToken: "test-oauth", apiKey: "test-key" }));
-	const modelId = "muse-spark-1.3-contributor";
+	authStorage.keys.setRuntime("opencode-go", "test-key");
+	// A shared-prompt-cache Responses lane: sibling workers of one type share the family key.
+	const lane = "opencode-go/gpt-6-luna";
 	const modelRegistry = new ModelRegistry(authStorage, directory.join("models.yml"), {
-		fetch: async () => Response.json({ data: [{ id: modelId, object: "model", created: 0, owned_by: "meta" }] }),
+		fetch: async () =>
+			Response.json({ data: [{ id: "gpt-6-luna", object: "model", created: 0, owned_by: "opencode" }] }),
 	});
-	await modelRegistry.refreshProvider("muse-code", "online");
+	await modelRegistry.refreshProvider("opencode-go", "online");
 	const settings = Settings.isolated({
-		modelRoles: { default: `muse-code/${modelId}`, task: `muse-code/${modelId}`, smol: `muse-code/${modelId}` },
+		modelRoles: { default: lane, task: lane, smol: lane },
 		"task.structured": true,
 		"task.enableLsp": false,
 		"marketplace.autoUpdate": "off",
