@@ -1286,8 +1286,8 @@ describe("Settings", () => {
 				"providers.webSearchOrder",
 				["gemini", "anthropic", "codex", "xai", "exa", "tavily"],
 				"web",
+				// No bundled Google row carries a web-search swap, so `gemini` contributes nothing.
 				prioritized("web", [
-					"google/gemini-2.5-flash",
 					"anthropic/claude-haiku-4-5",
 					"openai-codex/gpt-6-luna",
 					"xai/grok-4.5",
@@ -1310,8 +1310,7 @@ describe("Settings", () => {
 					"openai/gpt-image-2",
 					"openai-codex/gpt-image-2",
 					"xai/grok-imagine-image",
-					"openrouter/google/gemini-nano-banana-3",
-					"google/gemini-nano-banana-3",
+					// No bundled OpenRouter or Google row carries an image-model swap: both are skipped.
 					"deepinfra/black-forest-labs/FLUX-2-pro",
 				]),
 			),

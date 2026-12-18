@@ -4174,7 +4174,8 @@ export class Settings {
 				const selector = bundledSelector(provider, model => model.webSearchModel);
 				return selector ? [selector] : [];
 			};
-			const geminiSelectors = (model: string): string[] => [`google/${model}`];
+			// No explicit model and no bundled Google web-search swap: `gemini` has no target.
+			const geminiSelectors = (model: string): string[] => (model ? [`google/${model}`] : []);
 			const webSelectors = (provider: string, geminiModel: string): string[] => {
 				switch (provider) {
 					case "gemini":
@@ -4242,10 +4243,11 @@ export class Settings {
 				gemini: "google",
 				deepinfra: "deepinfra",
 			};
+			// A legacy provider whose bundled rows carry no image-model swap has no
+			// target and is skipped. OpenRouter is never mapped: its rows inherit
+			// swaps that name other providers' ids (e.g. xai's `grok-imagine-image`),
+			// and the Gemini image row it used to target is no longer in the catalog.
 			const imageSelector = (provider: string): string | undefined => {
-				// OpenRouter rows carry no gemini image-model swap (the gemini class
-				// binds to Google transports only), so its legacy target stays literal.
-				if (provider === "openrouter") return "openrouter/google/gemini-nano-banana-3";
 				const catalogProvider = legacyImageProviders[provider];
 				return catalogProvider ? bundledSelector(catalogProvider, model => model.imageModel) : undefined;
 			};
