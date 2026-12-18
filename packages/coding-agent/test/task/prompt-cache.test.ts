@@ -91,18 +91,11 @@ describe("task sibling prompt-cache routing", () => {
 		const authStorage = await AuthStorage.create(directory.join("auth.db"));
 		cleanups.push(() => directory.remove().catch(() => {}));
 		cleanups.push(() => authStorage.close());
-		for (const provider of options.keys) {
-			authStorage.keys.setRuntime(
-				provider,
-				provider === "muse-code"
-					? JSON.stringify({ oauthAccessToken: "test-oauth", apiKey: "test-key" })
-					: "test-key",
-			);
-		}
+		for (const provider of options.keys) authStorage.keys.setRuntime(provider, "test-key");
 		const online = options.online;
 		const modelRegistry = new ModelRegistry(authStorage, directory.join("models.yml"), {
 			fetch: async () =>
-				Response.json({ data: [{ id: online?.[1], object: "model", created: 0, owned_by: "meta" }] }),
+				Response.json({ data: [{ id: online?.[1], object: "model", created: 0, owned_by: "opencode" }] }),
 		});
 		if (online) await modelRegistry.refreshProvider(online[0], "online");
 		const settings = Settings.isolated({
@@ -258,19 +251,11 @@ describe("task sibling prompt-cache routing", () => {
 	const P = "parent-provider-lineage:task";
 	type LaneRow = readonly [string, string, string | undefined, string | undefined, string | undefined, boolean?];
 	it.each<LaneRow>([
-		["Muse standard provider-session fallback", "muse-code/muse-spark-1.3", undefined, undefined, P],
-		["Muse provider-session fallback", "muse-code/muse-spark-1.3-contributor", undefined, undefined, P],
-		["Wonder provider-session fallback", "muse-code/muse-wonder-1.0", undefined, undefined, P],
-		["Wonder Contributor fallback", "muse-code/muse-wonder-1.0-contributor", undefined, undefined, P],
-		["Wonder Full provider-session fallback", "muse-code/muse-wonder-full-1.0", undefined, undefined, P],
-		["Wonder Full Contributor fallback", "muse-code/muse-wonder-full-1.0-contributor", undefined, undefined, P],
-		["Wonder explicit parent key", "muse-code/muse-wonder-full-1.0-contributor", "explicit", "auto", "explicit:task"],
-		["Muse explicit parent key", "muse-code/muse-spark-1.3-contributor", "explicit", "auto", "explicit:task"],
-		["Muse nested lineage", "muse-code/muse-spark-1.3-contributor", undefined, "root:task", "root:task:task"],
-		["Go Muse contributor sibling key", "opencode-go/muse-spark-1.3-contributor", undefined, undefined, P],
-		// Only Contributor 1.3 was lane-verified on Go; the standard id keeps native child identity.
-		["Go Muse standard keeps child keys", "opencode-go/muse-spark-1.3", undefined, undefined, undefined],
-		["Go Muse 1.2 contributor sibling key", "opencode-go/muse-spark-1.2-contributor", undefined, undefined, P],
+		["Go Luna provider-session fallback", "opencode-go/gpt-6-luna", undefined, undefined, P],
+		["Go Grok 4.6 sibling key", "opencode-go/grok-4.6", undefined, undefined, P],
+		["Go Luna nested lineage", "opencode-go/gpt-6-luna", undefined, "root:task", "root:task:task"],
+		// Grok 4.7 warmed key-independently on Go and stays off the opt-in; it keeps native child identity.
+		["Go Grok 4.7 keeps child keys", "opencode-go/grok-4.7", undefined, undefined, undefined],
 		["Go DeepSeek Pro Completions sibling key", "opencode-go/deepseek-v4-pro", undefined, undefined, P],
 		["Go Luna sibling key", "opencode-go/gpt-6-luna", "explicit", "auto", "explicit:task"],
 		["Luna keeps child keys", "openai-codex/gpt-6-luna", "explicit", "auto", undefined],
@@ -299,7 +284,7 @@ describe("task sibling prompt-cache routing", () => {
 			const [provider, modelId] = lane.split("/") as [string, string];
 			const h = await createHarness({
 				keys: unopted ? [provider, "openai"] : [provider],
-				online: provider === "muse-code" || provider === "opencode-go" ? [provider, modelId] : undefined,
+				online: provider === "opencode-go" ? [provider, modelId] : undefined,
 				agentModel: unopted ? lane : undefined,
 			});
 			const model = h.find(provider, modelId);
@@ -329,7 +314,7 @@ describe("task sibling prompt-cache routing", () => {
 				expect(after.map(request => request?.sessionId)).not.toContain(originalKey);
 				expect(headers.slice(1)).toEqual([undefined, undefined]);
 			}
-			if (name === "Muse provider-session fallback") {
+			if (name === "Go Luna provider-session fallback") {
 				// A revived child uses its persisted task key, and its own id once that key is stripped.
 				const child = h.childFor(requests[0]?.sessionId);
 				const ref = registryRef(child);
@@ -426,8 +411,8 @@ describe("task sibling prompt-cache routing", () => {
 	});
 
 	it.each([
-		["muse-code/muse-spark-1.3-contributor", "openai-codex", "gpt-6-luna", undefined],
-		["openai-codex/gpt-6-luna", "muse-code", "muse-spark-1.3-contributor", "parent:task"],
+		["opencode-go/gpt-6-luna", "openai-codex", "gpt-6-luna", undefined],
+		["openai-codex/gpt-6-luna", "opencode-go", "gpt-6-luna", "parent:task"],
 	] as const)(
 		"gates the authenticated fallback after deferred %s selection",
 		async (requested, provider, modelId, expected) => {
@@ -447,14 +432,14 @@ describe("task sibling prompt-cache routing", () => {
 		},
 	);
 
-	it.each(["muse-spark-1.3-contributor", "muse-wonder-full-1.0-contributor"])(
-		"rechecks %s while explicit session and request keys win",
+	it.each(["gpt-6-luna", "grok-4.6"])(
+		"rechecks opencode-go/%s while explicit session and request keys win",
 		async modelId => {
-			const h = await createHarness({ keys: ["muse-code", "openai-codex"], online: ["muse-code", modelId] });
-			const muse = h.find("muse-code", modelId);
+			const h = await createHarness({ keys: ["opencode-go", "openai-codex"], online: ["opencode-go", modelId] });
+			const opted = h.find("opencode-go", modelId);
 			const luna = getBundledModel("openai-codex", "gpt-6-luna");
 			const session = await h.createSession({
-				modelPattern: `muse-code/${modelId}`,
+				modelPattern: `opencode-go/${modelId}`,
 				providerSessionId: "child-conversation",
 				providerPromptCacheKey: "configured-child",
 				taskPromptCacheKey: "parent:task",
@@ -467,7 +452,7 @@ describe("task sibling prompt-cache routing", () => {
 			await agent.prompt("Review second.");
 			agent.promptCacheKey = undefined;
 			await agent.prompt("Review third.");
-			agent.setModel(muse);
+			agent.setModel(opted);
 			await agent.prompt("Review fourth.");
 			await (await agent.streamFn(luna, { messages: [] }, { sessionId: "fallback-conversation" })).result();
 			agent.promptCacheKey = "explicit-child";
@@ -483,10 +468,10 @@ describe("task sibling prompt-cache routing", () => {
 			expect(
 				h.requests.map(request => [request.provider, request.cacheKey, request.wireKey, request.sessionId]),
 			).toEqual([
-				["muse-code", "configured-child", "configured-child", "child-conversation"],
+				["opencode-go", "configured-child", "configured-child", "child-conversation"],
 				["openai-codex", "configured-child", "configured-child", "child-conversation"],
 				["openai-codex", undefined, "child-conversation", "child-conversation"],
-				["muse-code", "parent:task", "parent:task", "child-conversation"],
+				["opencode-go", "parent:task", "parent:task", "child-conversation"],
 				["openai-codex", undefined, "fallback-conversation", "fallback-conversation"],
 				["openai-codex", "explicit-child", "explicit-child", "child-conversation"],
 				["openai-codex", "explicit-request", "explicit-request", "request-conversation"],
