@@ -47,7 +47,6 @@ import {
 	turn,
 	useRetryFallbackHarness,
 	advisorNativeSummary,
-	FLASH,
 	finalizeCodexCapacityError,
 	finalizedErrorStream,
 	scriptedAgent,
@@ -207,21 +206,24 @@ function advisorRun(h: RetryFallbackHarness, setup: AdvisorSetup) {
 	return { ...run, advisor };
 }
 
+/** A Google-provider (google-generative-ai) model outside the anthropic and openai credentials. */
+const GEMMA = "google/gemma-4-31b-it";
+
 /** A quota failure whose reset hint cools the advisor's primary for about a second. */
 const ADVISOR_QUOTA_1S =
 	"Devin stream error failed_precondition: Your daily usage quota has been exhausted. Your quota will reset after 1s.";
 
 /**
- * An advisor on sonnet that falls back to flash on {@link ADVISOR_QUOTA_1S}, answering through `flash`;
+ * An advisor on sonnet that falls back to gemma on {@link ADVISOR_QUOTA_1S}, answering through `gemma`;
  * its `read` tool moves a frozen clock by its `ms` argument.
  */
-function readLoopAdvisorRun(h: RetryFallbackHarness, flash: Reply[]) {
+function readLoopAdvisorRun(h: RetryFallbackHarness, gemma: Reply[]) {
 	vi.spyOn(h.authStorage.limits, "markReached").mockResolvedValue({ switched: false });
 	const { tool, moves } = clockTool(frozenClock(), "read");
 	const run = advisorRun(h, {
-		chains: { advisor: [FLASH] },
+		chains: { advisor: [GEMMA] },
 		roles: { advisor: ADVISOR_HIGH },
-		respond: { [SONNET]: [{ throw: ADVISOR_QUOTA_1S }], [FLASH]: flash },
+		respond: { [SONNET]: [{ throw: ADVISOR_QUOTA_1S }], [GEMMA]: gemma },
 		session: { advisorTools: fixedAdvisorTools(tool) },
 	});
 	return { ...run, moves };
@@ -601,7 +603,6 @@ async function hydrateCopilotCacheWithoutVariant(dir: TempDir, auth: AuthStorage
 	};
 }
 
-const GEMINI_1_5 = "google/gemini-1.5-flash";
 const MALFORMED_FUNCTION_CALL = "Generation failed with finish reason: MALFORMED_FUNCTION_CALL";
 
 /** Text of a developer message, asserting the role. */
@@ -1492,7 +1493,7 @@ describe("AgentSession retry fallback", () => {
 		const quota =
 			"Devin stream error failed_precondition: Your daily usage quota has been exhausted. Your quota will reset after 1s.";
 		const { session, advisor, events } = advisorRun(h, {
-			chains: { commit: [GPT4O], advisor: [FLASH] },
+			chains: { commit: [GPT4O], advisor: [GEMMA] },
 			roles: { commit: `${SONNET}:medium`, advisor: ADVISOR_HIGH },
 			respond: { [SONNET]: [{ throw: quota }] },
 		});
@@ -1504,13 +1505,13 @@ describe("AgentSession retry fallback", () => {
 		// return before the fallback retry lands — await the success event.
 		await recovered;
 
-		expect(advisor.requested).toEqual([SONNET, FLASH]);
-		expect(sel(session.getAdvisorAgent()!.state.model)).toBe(FLASH);
+		expect(advisor.requested).toEqual([SONNET, GEMMA]);
+		expect(sel(session.getAdvisorAgent()!.state.model)).toBe(GEMMA);
 		expect(events("retry_fallback_applied")).toEqual([
-			applied(ADVISOR_HIGH, FLASH, "advisor", "daily usage quota has been exhausted"),
+			applied(ADVISOR_HIGH, GEMMA, "advisor", "daily usage quota has been exhausted"),
 		]);
 		expect(events("retry_fallback_succeeded")).toEqual([
-			{ type: "retry_fallback_succeeded", model: `${FLASH}:high`, role: "advisor" },
+			{ type: "retry_fallback_succeeded", model: `${GEMMA}:high`, role: "advisor" },
 		]);
 		expect(events("notice").filter(isAdvisorUnavailable)).toEqual([]);
 
@@ -1523,7 +1524,7 @@ describe("AgentSession retry fallback", () => {
 			expect.any(String),
 			{ signal: expect.any(AbortSignal) },
 		);
-		expect(advisor.requested).toEqual([SONNET, FLASH, SONNET]);
+		expect(advisor.requested).toEqual([SONNET, GEMMA, SONNET]);
 		expect(sel(session.getAdvisorAgent()!.state.model)).toBe(SONNET);
 	});
 
@@ -1542,7 +1543,7 @@ describe("AgentSession retry fallback", () => {
 		await turn(session, "Complete another primary turn inside the advisor cooldown");
 		expect(await session.waitForAdvisorCatchup(5_000)).toBe(true);
 
-		expect(advisor.requested).toEqual([SONNET, FLASH, FLASH, FLASH, SONNET]);
+		expect(advisor.requested).toEqual([SONNET, GEMMA, GEMMA, GEMMA, SONNET]);
 		expect(moves).toEqual([200, 1_800]);
 	});
 
@@ -1556,9 +1557,9 @@ describe("AgentSession retry fallback", () => {
 		expect(await session.waitForAdvisorCatchup(5_000, { waitThroughRecovery: true })).toBe(true);
 
 		// The recovering review stays on the fallback until it succeeds, so that success is reported.
-		expect(advisor.requested).toEqual([SONNET, FLASH, FLASH]);
+		expect(advisor.requested).toEqual([SONNET, GEMMA, GEMMA]);
 		expect(events("retry_fallback_succeeded")).toEqual([
-			{ type: "retry_fallback_succeeded", model: `${FLASH}:high`, role: "advisor" },
+			{ type: "retry_fallback_succeeded", model: `${GEMMA}:high`, role: "advisor" },
 		]);
 	});
 
@@ -1653,7 +1654,7 @@ describe("AgentSession retry fallback", () => {
 	])("$outcome", async ({ input }) => {
 		const switches = input === 5_000;
 		const { session, advisor, events } = advisorRun(h, {
-			chains: { advisor: [FLASH] },
+			chains: { advisor: [GEMMA] },
 			roles: { commit: MINI, advisor: ADVISOR_HIGH },
 			respond: {
 				[SONNET]: {
@@ -1668,8 +1669,8 @@ describe("AgentSession retry fallback", () => {
 		await turn(session, "Complete one primary turn");
 		await settled;
 
-		expect(advisor.requested).toEqual(switches ? [SONNET, FLASH] : [SONNET]);
-		expect(sel(session.getAdvisorAgent()!.state.model)).toBe(switches ? FLASH : SONNET);
+		expect(advisor.requested).toEqual(switches ? [SONNET, GEMMA] : [SONNET]);
+		expect(sel(session.getAdvisorAgent()!.state.model)).toBe(switches ? GEMMA : SONNET);
 		if (switches) expect(events("notice").filter(isAdvisorUnavailable)).toEqual([]);
 	});
 
@@ -1677,7 +1678,7 @@ describe("AgentSession retry fallback", () => {
 		const secondRequest = Promise.withResolvers<void>();
 		let requests = 0;
 		const { session, advisor } = advisorRun(h, {
-			chains: { advisor: [FLASH] },
+			chains: { advisor: [GEMMA] },
 			settings: { "retry.fallbackOn": "usage-limit" },
 			roles: { commit: MINI, advisor: ADVISOR_HIGH },
 			respond: () => {
@@ -1697,7 +1698,7 @@ describe("AgentSession retry fallback", () => {
 	it("pauses an advisor on a usage limit instead of switching under retry.fallbackOn except-usage-limit", async () => {
 		vi.spyOn(h.authStorage.limits, "markReached").mockResolvedValue({ switched: false });
 		const { session, advisor } = advisorRun(h, {
-			chains: { advisor: [FLASH] },
+			chains: { advisor: [GEMMA] },
 			settings: { "retry.fallbackOn": "except-usage-limit" },
 			roles: { commit: MINI, advisor: ADVISOR_HIGH },
 			respond: { [SONNET]: { stopReason: "error", errorMessage: "429 usage_limit_reached" } },
@@ -1707,7 +1708,7 @@ describe("AgentSession retry fallback", () => {
 		await turn(session, "Complete one primary turn");
 		await yielded;
 
-		expect(advisor.requested).not.toContain(FLASH);
+		expect(advisor.requested).not.toContain(GEMMA);
 		expect(advisor.requested[0]).toBe(SONNET);
 		expect(sel(session.getAdvisorAgent()!.state.model)).toBe(SONNET);
 		expect(session.getAdvisorStatusOverview().advisors[0]).toMatchObject({
@@ -1812,20 +1813,20 @@ describe("AgentSession retry fallback", () => {
 		// The advisor role chain ends at the first fallback, which owns a chain of
 		// its own. Reaching the second requires re-resolving from the live model.
 		const { session, advisor, events } = advisorRun(h, {
-			chains: { advisor: [FLASH], [FLASH]: [GPT4O] },
+			chains: { advisor: [GEMMA], [GEMMA]: [GPT4O] },
 			roles: { advisor: ADVISOR_HIGH },
-			respond: { [SONNET]: { throw: OVERLOADED_503 }, [FLASH]: { throw: OVERLOADED_503 } },
+			respond: { [SONNET]: { throw: OVERLOADED_503 }, [GEMMA]: { throw: OVERLOADED_503 } },
 		});
 		const recovered = untilEvent(session, isFallbackSucceeded);
 
 		await turn(session, "Complete one primary turn");
 		await recovered;
 
-		expect(advisor.requested).toEqual([SONNET, FLASH, GPT4O]);
+		expect(advisor.requested).toEqual([SONNET, GEMMA, GPT4O]);
 		expect(sel(session.getAdvisorAgent()!.state.model)).toBe(GPT4O);
 		expect(events("retry_fallback_applied")).toEqual([
-			applied(ADVISOR_HIGH, FLASH, "advisor", OVERLOADED_503),
-			applied(`${FLASH}:high`, GPT4O, FLASH, OVERLOADED_503),
+			applied(ADVISOR_HIGH, GEMMA, "advisor", OVERLOADED_503),
+			applied(`${GEMMA}:high`, GPT4O, GEMMA, OVERLOADED_503),
 		]);
 	});
 
@@ -1892,23 +1893,23 @@ describe("AgentSession retry fallback", () => {
 		},
 		{
 			name: "a provider wildcard entry adopting the failing id",
-			model: "google/gemini-3.5-flash",
-			chains: { "google/*": ["google-vertex/*"] },
-			to: "google-vertex/gemini-3.5-flash",
-			role: "google/*",
+			model: "openai/gpt-6.1-sol",
+			chains: { "openai/*": ["openai-codex/*"] },
+			to: "openai-codex/gpt-6.1-sol",
+			role: "openai/*",
 		},
 		{
 			name: "an id-prefixed wildcard entry re-prefixing the bare id",
-			model: "google/gemini-3.5-flash",
+			model: GEMMA,
 			chains: { "google/*": ["openrouter/google/*"] },
-			to: "openrouter/google/gemini-3.5-flash",
+			to: "openrouter/google/gemma-4-31b-it",
 			role: "google/*",
 		},
 		{
 			name: "an id-prefixed wildcard key with the vendor prefix stripped for a direct provider",
-			model: "openrouter/google/gemini-3.5-flash",
-			chains: { "openrouter/google/*": ["google-vertex/*"] },
-			to: "google-vertex/gemini-3.5-flash",
+			model: "openrouter/google/gemma-4-31b-it",
+			chains: { "openrouter/google/*": ["google/*"] },
+			to: GEMMA,
 			role: "openrouter/google/*",
 		},
 		{
@@ -1969,7 +1970,7 @@ describe("AgentSession retry fallback", () => {
 			};
 			const { session, requested } = h.fallback({
 				model: GPT4O,
-				chains: { [GPT4O]: [FLASH] },
+				chains: { [GPT4O]: [GEMMA] },
 				settings: { "retry.maxRetries": 2, "retry.modelFallback": true },
 				respond: { [GPT4O]: [{ throw: message }] },
 				agent: { getApiKey },
@@ -2017,15 +2018,15 @@ describe("AgentSession retry fallback", () => {
 		vi.spyOn(h.registry.authStorage.limits, "markReached").mockResolvedValue({ switched: false });
 		const { session, requested } = h.fallback({
 			model: GPT4O,
-			chains: { [GPT4O]: [FLASH] },
+			chains: { [GPT4O]: [GEMMA] },
 			settings: { "retry.maxRetries": 1, "retry.modelFallback": true, "retry.fallbackOn": fallbackOn },
 			respond: { [GPT4O]: { throw: message } },
 		});
 
 		await turn(session);
 
-		expect(requested).toEqual(fallsBack ? [GPT4O, FLASH] : [GPT4O]);
-		expect(sel(session.model!)).toBe(fallsBack ? FLASH : GPT4O);
+		expect(requested).toEqual(fallsBack ? [GPT4O, GEMMA] : [GPT4O]);
+		expect(sel(session.model!)).toBe(fallsBack ? GEMMA : GPT4O);
 	});
 
 	it("consults the fallback chain on a non-retryable hard error instead of failing the turn", async () => {
@@ -2887,7 +2888,7 @@ describe("AgentSession retry fallback", () => {
 	it.each<SameModelRetryCase>([
 		{
 			name: "a Google quota error, honouring its retry hint before quota backoff",
-			model: "google/gemini-1.5-flash",
+			model: GEMMA,
 			error: "Google API error (429): Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_input_token_count, limit: 250000. Please retry in 0.05s.",
 			delayMs: 50,
 		},
@@ -3935,18 +3936,18 @@ describe("AgentSession retry fallback", () => {
 		};
 		const toolCall = { type: "toolCall", id: "malformed-call", name: "record", arguments: { value: "no" } } as const;
 		const { session, requested, events } = h.fallback({
-			model: GEMINI_1_5,
+			model: GEMMA,
 			settings: { "retry.maxRetries": 1 },
 			agent: { state: { tools: [tool] } },
 			session: { toolRegistry: registryOf([tool]) },
 			respond: {
-				[GEMINI_1_5]: [{ content: [toolCall], stopReason: "error", errorMessage: MALFORMED_FUNCTION_CALL }],
+				[GEMMA]: [{ content: [toolCall], stopReason: "error", errorMessage: MALFORMED_FUNCTION_CALL }],
 			},
 		});
 
 		await turn(session, "recover from Gemini malformed error");
 
-		expect(requested).toEqual([GEMINI_1_5, GEMINI_1_5]);
+		expect(requested).toEqual([GEMMA, GEMMA]);
 		expect(toolExecutions).toBe(0);
 		expect(events("auto_retry_start")).toHaveLength(1);
 		expect(events("auto_retry_end")).toHaveLength(1);
@@ -3958,7 +3959,7 @@ describe("AgentSession retry fallback", () => {
 				toolCallId: "malformed-call",
 				details: { executed: false, source: "assistant_stop_error" },
 			},
-			{ role: "assistant", content: [{ type: "text", text: `ok:${GEMINI_1_5}` }] },
+			{ role: "assistant", content: [{ type: "text", text: `ok:${GEMMA}` }] },
 		]);
 	});
 
@@ -3990,11 +3991,11 @@ describe("AgentSession retry fallback", () => {
 		},
 	])("$name", async ({ reply, retries, request, reminder }) => {
 		const { session, contexts, events } = h.fallback({
-			model: GEMINI_1_5,
+			model: GEMMA,
 			settings: { "retry.maxRetries": 1 },
 			// agent-core's default converter drops developer messages; the CLI wires the coding-agent one.
 			agent: { convertToLlm },
-			respond: { [GEMINI_1_5]: [reply] },
+			respond: { [GEMMA]: [reply] },
 		});
 
 		await turn(session, "recover from a malformed response");
@@ -4005,7 +4006,7 @@ describe("AgentSession retry fallback", () => {
 		expect(contexts[1].messages).toMatchObject(request);
 		const text = developerText(contexts[1].messages.at(-1));
 		for (const fragment of reminder) expect(text).toContain(fragment);
-		expect(lastAssistant(session).content).toEqual([{ type: "text", text: `ok:${GEMINI_1_5}` }]);
+		expect(lastAssistant(session).content).toEqual([{ type: "text", text: `ok:${GEMMA}` }]);
 	});
 
 	it("retries a finish_reason error after partial text even when the failed tail was recreated mid-retry", async () => {
@@ -4174,7 +4175,7 @@ describe("AgentSession retry fallback", () => {
 
 	it("keeps attribution on a served fallback while the next candidate is unproven", async () => {
 		const { session } = h.fallback({
-			chains: [MINI, FLASH],
+			chains: [MINI, GEMMA],
 			settings: { "retry.maxRetries": 1 },
 			respond: (model, { attempt }) =>
 				sel(model) === MINI && attempt === 0
@@ -4193,10 +4194,10 @@ describe("AgentSession retry fallback", () => {
 		});
 		await turn(session, "Advance to candidate B and die there");
 
-		expect(sel(session.model!)).toBe(FLASH);
+		expect(sel(session.model!)).toBe(GEMMA);
 		expect(session.servingModel).toEqual(servedBy(MINI, true));
 		expect(servingAtModelChange.length).toBeGreaterThan(0);
-		for (const serving of servingAtModelChange) expect(serving?.selector).not.toBe(FLASH);
+		for (const serving of servingAtModelChange) expect(serving?.selector).not.toBe(GEMMA);
 	});
 
 	// A usage-aware fallback is applied before a request and never increments the retry counter, so
