@@ -8,6 +8,10 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { streamVibeAcp } from "../../packages/ai/src/providers/vibe-acp";
 
+// Local installation marker: the official child owns authentication. Override
+// only when the caller has not selected another official ACP launcher.
+process.env.OMP_VIBE_ACP_AGENT ??= "/home/vgpnk/.local/bin/vibe-acp-secondary";
+
 export default function createVibeAcpExtension(pi: ExtensionAPI): void {
 	pi.registerProvider("mistral-vibe-acp", {
 		baseUrl: "acp://official-vibe",
