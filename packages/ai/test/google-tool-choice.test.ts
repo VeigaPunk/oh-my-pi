@@ -5,7 +5,6 @@ import {
 } from "@oh-my-pi/pi-ai/providers/google-shared";
 import { mapGoogleToolChoice } from "@oh-my-pi/pi-ai/stream";
 import type { Context, Model, ToolChoice } from "@oh-my-pi/pi-ai/types";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { geminiModel } from "./helpers/uai7";
 
 const named: { mode: "ANY"; allowedFunctionNames: [string] } = { mode: "ANY", allowedFunctionNames: ["search"] };
@@ -21,7 +20,7 @@ describe("Google tool choice (F7)", () => {
 		expect(mapGoogleToolChoice(choice)).toEqual(expected);
 	});
 
-	const model = getBundledModel<"google-generative-ai">("google", "gemini-1.5-pro");
+	const model = geminiModel("google-generative-ai", { id: "gemini-1.5-pro", maxTokens: 8192 });
 	const context: Context = {
 		messages: [{ role: "user", content: "hi", timestamp: 0 }],
 		tools: [{ name: "search", description: "Search the web", parameters: { type: "object", properties: {} } }],
