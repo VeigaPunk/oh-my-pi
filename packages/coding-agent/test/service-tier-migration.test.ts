@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ServiceTierByFamily } from "@oh-my-pi/pi-ai";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import {
 	resolveAgentServiceTierOverride,
@@ -23,7 +24,19 @@ import {
 
 const openAIModel = getBundledModel("openai-codex", "gpt-5.6-sol");
 const anthropicModel = getBundledModel("anthropic", "claude-sonnet-4-5");
-const googleModel = getBundledModel("google", "gemini-2.5-flash");
+// Gemini rows left the bundled catalog; the `google` tier family keys on the provider.
+const googleModel = buildModel({
+	id: "gemini-2.5-flash",
+	name: "Gemini 2.5 Flash",
+	api: "google-generative-ai",
+	provider: "google",
+	baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+	reasoning: true,
+	input: ["text", "image"],
+	cost: { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 },
+	contextWindow: 1_048_576,
+	maxTokens: 65_536,
+});
 
 // Locks the back-compat migration of the legacy single `serviceTier` enum (with
 // scoped `openai-only`/`claude-only` sentinels) plus `serviceTierSubagent`/

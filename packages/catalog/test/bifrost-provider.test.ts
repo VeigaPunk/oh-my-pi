@@ -24,6 +24,8 @@ describe("Bifrost discovery", () => {
 				pricing: { prompt: "0.000005", completion: "0.000025" },
 			},
 			// Declared by the row (OpenRouter's decision roster).
+			{ id: "openrouter/acme/arbiter-decision-1", architecture: { output_modalities: ["decisions"] } },
+			// Operator policy excludes every Gemini id from every roster, judges included.
 			{ id: "openrouter/google/gemini-decision-1", architecture: { output_modalities: ["decisions"] } },
 			// The upstream provider's bundled row is a judge.
 			{ id: "openai/gpt-6-luna-decisions" },
@@ -41,7 +43,7 @@ describe("Bifrost discovery", () => {
 
 		expect(Object.fromEntries([...models].map(([id, model]) => [id, model.api]))).toEqual({
 			[OPUS]: "openai-completions",
-			"openrouter/google/gemini-decision-1": "openai-decisions",
+			"openrouter/acme/arbiter-decision-1": "openai-decisions",
 			"openai/gpt-6-luna-decisions": "openai-decisions",
 			"custom/drex-max-v1.1": "openai-decisions",
 			"cloudflare/clef": "openai-decisions",

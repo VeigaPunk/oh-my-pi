@@ -89,9 +89,9 @@ describe("AgentSession eval preludes", () => {
 		await session.prompt("unchanged relay turn");
 		expect(preludeNotices(session)).toHaveLength(notices.length);
 
-		const gemini = getBundledModel("google", "gemini-2.5-flash");
-		await session.setModel(gemini);
-		expect(session.model).toBe(gemini);
+		const gemma = getBundledModel("google", "gemma-4-31b-it");
+		await session.setModel(gemma);
+		expect(session.model).toBe(gemma);
 		expect(preludeNames(session)).toEqual(["browser"]);
 	});
 

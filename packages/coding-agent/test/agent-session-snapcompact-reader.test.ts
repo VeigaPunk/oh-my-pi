@@ -30,7 +30,15 @@ const claude = getBundledModel("anthropic", "claude-opus-5-5")!;
 const deepseek = getBundledModel("fireworks", "deepseek-v4-flash")!; // No image input.
 // Takes image input, but reads an archive's text better than its frames (catalog `snapcompact-text-archive`).
 const deepseekFlash = getBundledModel("opencode-go", "deepseek-v4.1-flash")!;
-const gemini = getBundledModel("google", "gemini-3.5-flash")!;
+// Gemini models are no longer bundled: a Gemini 3.5 Flash on Google's own API, built on a bundled Google row so the
+// catalog's Gemini lineage rules (`8on22-bw` at 2048px, 1568px dense cutoff) pick its frame shape.
+const { identity: _googleIdentity, ...googleBase } = getBundledModel("google", "gemma-3-27b-it")!;
+const gemini = buildModel({
+	...googleBase,
+	id: "gemini-3.5-flash",
+	name: "Gemini 3.5 Flash",
+	input: ["text", "image"],
+});
 const textOnlyClaude: Model = { ...claude, input: ["text"] };
 const textOnlyFlash: Model = { ...deepseekFlash, input: ["text"] };
 const IMAGE = {
@@ -332,9 +340,8 @@ describe("snapcompact archive read by another model", () => {
 			preserveData: { snapcompact: archive },
 		});
 		sessionManager.appendMessage(gptReply([{ type: "text", text: "Kept." }]));
-		const { identity: _id, ...base } = getBundledModel("google", "gemini-3.5-flash")!;
 		const gemma = buildModel({
-			...base,
+			...googleBase,
 			provider: "google-custom",
 			id: "gemma-3-27b-it",
 			snapcompactShape: { variant: "8on22-bw", frameSize: 2048 },
@@ -348,12 +355,12 @@ describe("snapcompact archive read by another model", () => {
 			return requestContent(mock.calls.at(-1)?.context.messages).text.match(/up to \d+ rows tall/g);
 		};
 		expect(await statedRows("Warm.")).toEqual(["up to 93 rows tall", "up to 128 rows tall"]);
-		return { session, statedRows, base };
+		return { session, statedRows };
 	}
 
 	it("does not serve a cached dense-middle render to a reader whose dense shape forbids it", async () => {
-		const { session, statedRows, base } = await warmDenseMiddle();
-		await session.setModel(buildModel({ ...base, provider: "google-custom", id: "gemini-4-neon" }));
+		const { session, statedRows } = await warmDenseMiddle();
+		await session.setModel(buildModel({ ...googleBase, provider: "google-custom", id: "gemini-4-neon" }));
 		expect(await statedRows("Read.")).toEqual(["up to 93 rows tall"]);
 	});
 

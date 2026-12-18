@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import type { CreateAgentSessionOptions } from "@oh-my-pi/pi-coding-agent/sdk";
@@ -9,7 +10,20 @@ import { LeanSessionKit } from "./helpers/sdk-lean-session";
 // `inlineToolDescriptors: auto` inlines descriptors (and strips them from the provider schemas) only for
 // Gemini. Switching away mid-session must restore schema descriptions, or upstreams reject the request (#14200).
 describe("inline tool descriptors across model switches", () => {
-	const gemini = getBundledModel("google", "gemini-3-pro-preview");
+	// The bundled catalog no longer ships Gemini rows; a synthetic Gemini on the Google transport keeps the
+	// id-based `auto` classification under test.
+	const gemini = buildModel({
+		id: "gemini-3-pro-preview",
+		name: "Gemini 3 Pro Preview",
+		api: "google-generative-ai",
+		provider: "google",
+		baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 1_048_576,
+		maxTokens: 65_536,
+	});
 	const glm = getBundledModel("opencode-go", "glm-5.3-flash");
 	const kit = new LeanSessionKit("pi-inline-descriptors-switch-", { keys: ["google", "opencode-go"] });
 	afterAll(() => kit[Symbol.asyncDispose]());

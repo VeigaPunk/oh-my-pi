@@ -1110,7 +1110,23 @@ describe("AgentSession message pipeline", () => {
 		buildModel({ ...model, thinking: { mode: "budget", efforts: [Effort.Medium] } });
 	it.each([
 		["Bedrock", budgetThinking(getBundledModel("amazon-bedrock", "global.anthropic.claude-opus-4-6-v1")), true],
-		["Gemini", budgetThinking(getBundledModel("google", "gemini-2.5-pro")), false],
+		[
+			"Gemini",
+			budgetThinking(
+				testModel({
+					api: "google-generative-ai",
+					provider: "google",
+					id: "gemini-2.5-pro",
+					name: "Gemini 2.5 Pro",
+					baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+					reasoning: true,
+					input: ["text", "image"],
+					contextWindow: 1_048_576,
+					maxTokens: 65_536,
+				}),
+			),
+			false,
+		],
 		["Anthropic", budgetThinking(getBundledModel("anthropic", "claude-haiku-4-5-20251001")), true],
 	] as const)("preserves a capped %s side turn", async (_name, model, canDisableThinking) => {
 		const side = recorder();

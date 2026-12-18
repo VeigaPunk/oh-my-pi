@@ -8,9 +8,9 @@ import { TempDir } from "@oh-my-pi/pi-utils";
 
 const cliEntry = path.resolve(import.meta.dir, "../src/cli.ts");
 
-const fast = getBundledModel("google", "gemini-3.5-flash")!;
+const fast = getBundledModel("anthropic", "claude-haiku-5-5")!;
 const mini = getBundledModel("openai", "gpt-4o-mini")!;
-const vertex = getBundledModel("google-vertex", "gemini-3.5-flash")!;
+const vertex = getBundledModel("google-vertex", "claude-haiku-5-5@default")!;
 const models = [fast, mini, vertex];
 const registry = { getAll: () => models, getAvailable: () => models };
 const key = (model: typeof fast) => `${model.provider}/${model.id}`;

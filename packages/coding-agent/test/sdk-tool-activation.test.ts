@@ -6,6 +6,7 @@ import { type } from "@oh-my-pi/omptype";
 import type { AgentToolResult, StreamFn } from "@oh-my-pi/pi-agent-core";
 import type { Model, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { cfgAutolearnEnabled } from "@oh-my-pi/pi-coding-agent/autolearn/settings";
 import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
@@ -122,6 +123,20 @@ const inheritedManager = {
 
 const toolResultText = (result: AgentToolResult): string =>
 	result.content.flatMap(block => (block.type === "text" ? [block.text] : [])).join("");
+/** A Gemini model on the Google transport; catalog policy derives its thinking from the id. */
+const syntheticGemini = (id: string): Model =>
+	buildModel({
+		id,
+		name: id,
+		api: "google-generative-ai",
+		provider: "google",
+		baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 1_048_576,
+		maxTokens: 65_536,
+	});
 const promptText = (session: AgentSession): string => session.systemPrompt.join("\n");
 const mountedNames = (session: AgentSession): string[] => session.getToolCommandEntries().map(entry => entry.name);
 const runnerOf = (session: AgentSession) => {
@@ -357,8 +372,10 @@ describe("createAgentSession defaultInactive tool activation", () => {
 		for (const [model, exposed] of [
 			[getBundledModel("anthropic", "claude-fable-5"), true],
 			[getBundledModel("openai", "gpt-5"), true],
-			[getBundledModel("google", "gemini-2.5-flash"), true],
-			[getBundledModel("google", "gemini-2.5-pro"), false],
+			// Gemini rows left the bundled catalog; the catalog policy still derives their budget thinking
+			// (2.5 Pro requires an effort) from the id.
+			[syntheticGemini("gemini-2.5-flash"), true],
+			[syntheticGemini("gemini-2.5-pro"), false],
 			[unsupported, false],
 		] as const) {
 			await session.setModel(model);

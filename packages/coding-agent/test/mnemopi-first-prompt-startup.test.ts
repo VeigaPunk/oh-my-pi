@@ -19,7 +19,7 @@ import { TempDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 import { LEAN_STARTUP } from "./helpers/sdk-lean-session";
 
-const model = getBundledModel("muse-code", "muse-spark-1.3-contributor");
+const model = getBundledModel("openai", "gpt-5.4");
 const MEMORY = "Production deployments of the web service require approval from the release captain.";
 
 afterEach(() => {
@@ -32,7 +32,7 @@ describe("Mnemopi startup and a session's first prompt", () => {
 	it("recalls stored memories into the first request of a session prompted right after creation", async () => {
 		using dir = TempDir.createSync("mnemopi-first-prompt-");
 		const auth = createInMemoryAuthStorage();
-		auth.keys.setRuntime("muse-code", "test-key");
+		auth.keys.setRuntime("openai", "test-key");
 		const systemPrompts: string[] = [];
 		const mock = createMockModel({ handler: { content: [{ type: "text", text: "ok" }] } });
 		const realStreamFactory = settingsStream.createSettingsAwareStreamFn;

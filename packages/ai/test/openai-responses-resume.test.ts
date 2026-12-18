@@ -6,6 +6,7 @@ import {
 } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import { configureProviderStoreResponses } from "@oh-my-pi/pi-ai/providers/openai-responses-state";
 import type { AssistantMessageEvent, Context, FetchImpl, Model } from "@oh-my-pi/pi-ai/types";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { type ResponsesWireEvent, sse, textEvents } from "./fixtures/openai-responses-server";
 import { withEnv } from "./helpers";
@@ -14,9 +15,26 @@ import { scriptedFetch, type WireItem } from "./helpers/tai4";
 const SOCKET_CLOSE =
 	"The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()";
 
-/** The shipped bundled rows: resume must work on the first request, before any discovery. */
+/**
+ * OpenAI is the shipped bundled row: resume must work on the first request, before any discovery.
+ * Muse Code has no bundled row, so its model is built from the spec the provider serves.
+ */
 function bundledModel(provider: "muse-code" | "openai"): Model<"openai-responses"> {
-	const model = getBundledModel<"openai-responses">(provider, provider === "muse-code" ? "muse-spark-1.3" : "gpt-5");
+	if (provider === "muse-code")
+		return buildModel({
+			id: "muse-spark-1.3",
+			name: "Muse Spark 1.3",
+			api: "openai-responses",
+			provider,
+			baseUrl: "https://api.meta.ai/v1",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 1.25, output: 4.25, cacheRead: 0.15, cacheWrite: 0 },
+			contextWindow: 1_048_576,
+			maxTokens: 131_072,
+			compat: { includeEncryptedReasoning: true, supportsReasoningEffort: true },
+		});
+	const model = getBundledModel<"openai-responses">(provider, "gpt-5");
 	if (model?.api !== "openai-responses") throw new Error(`Expected bundled ${provider} Responses model`);
 	return model;
 }

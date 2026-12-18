@@ -19,7 +19,7 @@ import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manage
 import * as settingsStream from "@oh-my-pi/pi-coding-agent/session/settings-stream-fn";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
-const model = getBundledModel("muse-code", "muse-spark-1.3-contributor");
+const model = getBundledModel("openai", "gpt-4o-mini");
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -30,7 +30,7 @@ afterEach(() => {
 it("sends a vibe-mode parent's tool schemas from its /tan clone, whose vibe calls fail", async () => {
 	using dir = TempDir.createSync("omp-tan-vibe-tools-");
 	const auth = await AuthStorage.create(dir.join("auth.db"));
-	auth.keys.setRuntime("muse-code", "test-key");
+	auth.keys.setRuntime("openai", "test-key");
 	const sessions: AgentSession[] = [];
 	const requestTools: Array<Array<{ name: string; description: string; parameters: unknown }>> = [];
 	const mock = createMockModel({ handler: { content: [{ type: "text", text: "Done." }] } });

@@ -1124,7 +1124,7 @@ describe("createAgentSession deferred model pattern resolution", () => {
 		// Not in the catalog at all.
 		["anthropic/claude-sonnet-9-9", "not found"],
 		// In the catalog, but its provider has no credentials here.
-		["google/gemini-2.5-pro", "is unavailable (no credentials, or not in enabledModels)"],
+		["xai/grok-4.5", "is unavailable (no credentials, or not in enabledModels)"],
 	] as const)(
 		"names a configured default %s that does not resolve instead of switching silently",
 		async (configured, reason) => {

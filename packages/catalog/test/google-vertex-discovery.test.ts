@@ -93,8 +93,9 @@ describe("google-vertex model catalog", () => {
 		expect(result.stale).toBe(false);
 		const ids = result.models.map(model => model.id);
 		expect(result.models.some(model => model.id.endsWith("-maas") && model.api === "openai-completions")).toBe(true);
-		expect(ids).toContain("gemini-3.5-flash");
-		expect(ids).not.toContain("gemini-1.5-pro");
+		expect(ids).toContain("zai-org/glm-5.2-maas");
+		// Gemini rows are excluded from the bundled catalog by operator policy.
+		expect(ids.filter(id => id.includes("gemini"))).toEqual([]);
 	});
 
 	it("invalidates cached Gemini 3.7/3.8 Flash effort metadata on upgrade (#10543)", async () => {

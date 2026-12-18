@@ -36,7 +36,7 @@ describe("advisor classifier-refusal fallback", () => {
 		authStorage.keys.setRuntime("openai", "test-key");
 		modelRegistry = new ModelRegistry(authStorage);
 		const primary = getBundledModel("anthropic", "claude-sonnet-4-5");
-		const fallback = getBundledModel("google", "gemini-2.5-flash");
+		const fallback = getBundledModel("google", "gemma-4-31b-it");
 		const second = getBundledModel("openai", "gpt-4o");
 		if (!primary || !fallback || !second) throw new Error("Expected bundled advisor models to exist");
 		advisorPrimary = primary;

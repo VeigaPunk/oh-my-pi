@@ -250,14 +250,30 @@ describe("AgentSession snapcompact frame-budget sizing", () => {
 	});
 
 	it.each([
-		// Gemini 3 bills a fixed 1,120 per image at any size.
-		["google", "gemini-3.1-pro-preview", 2048, () => 1120],
+		// Gemini 3 bills a fixed 1,120 per image at any size. No Gemini row is bundled, so the spec is a
+		// google-generative-ai sibling renamed to the Gemini 3 id the image pricing keys on.
+		[
+			"google",
+			() =>
+				buildModel({
+					...toModelSpec(getBundledModel("google", "gemma-4-31b-it")),
+					id: "gemini-3.1-pro-preview",
+					name: "Gemini 3.1 Pro Preview",
+				}),
+			2048,
+			() => 1120,
+		],
 		// GPT bills 32px patches × 1.2 over the frame's real height (the last frame hugs its rows).
-		["openai-codex", "gpt-6.1-sol", 1568, (height: number) => Math.ceil(49 * Math.ceil(height / 32) * 1.2)],
+		[
+			"openai-codex",
+			() => getBundledModel("openai-codex", "gpt-6.1-sol"),
+			1568,
+			(height: number) => Math.ceil(49 * Math.ceil(height / 32) * 1.2),
+		],
 	] as const)(
 		"persists the trigger's post-commit count as tokensAfter for a real %s archive",
-		async (provider, id, frameSize, frameTokens) => {
-			const model = { ...getBundledModel(provider, id)!, contextWindow: 400_000, maxTokens: 32_000 };
+		async (_provider, base, frameSize, frameTokens) => {
+			const model = { ...base(), contextWindow: 400_000, maxTokens: 32_000 };
 			expect(snapcompact.resolveShape(model).frameSize).toBe(frameSize);
 			session.agent.setModel(model);
 

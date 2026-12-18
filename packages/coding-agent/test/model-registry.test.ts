@@ -50,6 +50,26 @@ function clearEnv(keys: readonly string[]): () => void {
 	};
 }
 
+const VERTEX_TEMPLATE_ENV = [
+	"GOOGLE_CLOUD_PROJECT",
+	"GCP_PROJECT",
+	"GCLOUD_PROJECT",
+	"GOOGLE_VERTEX_LOCATION",
+	"GOOGLE_CLOUD_LOCATION",
+	"VERTEX_LOCATION",
+] as const;
+
+/**
+ * Sets a Vertex project and location so bundled partner-model rows, whose base URL is a
+ * `{project}`/`{location}` template, are addressable and offered. Returns the restore function.
+ */
+function setVertexProject(): () => void {
+	const restore = clearEnv(VERTEX_TEMPLATE_ENV);
+	Bun.env.GOOGLE_CLOUD_PROJECT = "vertex-project";
+	Bun.env.GOOGLE_CLOUD_LOCATION = "global";
+	return restore;
+}
+
 /** Built catalog row with neutral defaults for the fields a test does not care about. */
 function row<TApi extends Api>(
 	provider: string,
@@ -1393,7 +1413,7 @@ describe("ModelRegistry", () => {
 					"https://openrouter.ai/api/v1",
 					{ id: "black-forest-labs/flux.2-flex", api: "openai-completions" },
 					{ id: "openai/text-embedding-3-small", api: "openai-completions" },
-					{ id: "google/gemini-3-pro-image-preview", api: "openai-responses" },
+					{ id: "bytedance-seed/seedream-4.5", api: "openai-responses" },
 				),
 			});
 			const flux = registry.find("openrouter", "black-forest-labs/flux.2-flex");
@@ -1402,7 +1422,7 @@ describe("ModelRegistry", () => {
 			expect(registry.getAll().some(model => model.id === "black-forest-labs/flux.2-flex")).toBe(true);
 			expect(modelKind(registry.find("openrouter", "openai/text-embedding-3-small")!)).toBe("chat");
 			// `openai-responses` serves image through the hosted tool, so an image row keeps its kind.
-			expect(registry.find("openrouter", "google/gemini-3-pro-image-preview")).toMatchObject({ kind: "image" });
+			expect(registry.find("openrouter", "bytedance-seed/seedream-4.5")).toMatchObject({ kind: "image" });
 		});
 
 		test("an override kind on a built-in model is checked against the model's own api", () => {
@@ -2055,7 +2075,7 @@ describe("ModelRegistry", () => {
 		});
 
 		test.each([
-			["google-vertex", vertexProjectModel, "", "gemini-1.5-pro"],
+			["google-vertex", vertexProjectModel, "", "zai-org/glm-5.2-maas"],
 			[
 				"synthetic",
 				() => row("synthetic", "hf:zai-org/GLM-5.1", "openai-completions", "https://api.synthetic.new/openai/v1"),
@@ -2065,11 +2085,16 @@ describe("ModelRegistry", () => {
 		] as const)(
 			"an authoritative %s cache replaces the bundled models",
 			(provider, cachedRow, fingerprint, bundledId) => {
-				const cached = cachedRow();
-				writeModelCache(provider, Date.now(), [cached], true, fingerprint, cacheDb);
-				const registry = create();
-				expect(providerModels(registry, provider).map(model => model.id)).toEqual([cached.id]);
-				expect(registry.find(provider, bundledId)).toBeUndefined();
+				const restoreVertex = setVertexProject();
+				try {
+					const cached = cachedRow();
+					writeModelCache(provider, Date.now(), [cached], true, fingerprint, cacheDb);
+					const registry = create();
+					expect(providerModels(registry, provider).map(model => model.id)).toEqual([cached.id]);
+					expect(registry.find(provider, bundledId)).toBeUndefined();
+				} finally {
+					restoreVertex();
+				}
 			},
 		);
 
@@ -2094,10 +2119,16 @@ describe("ModelRegistry", () => {
 			// 25h old > 24h TTL → stale even though authoritative.
 			["stale", 25 * 60 * 60 * 1000, true],
 		])("keeps bundled google-vertex fallback when the cached project catalog is %s", (_name, age, authoritative) => {
-			writeModelCache("google-vertex", Date.now() - age, [vertexProjectModel()], authoritative, "", cacheDb);
-			const ids = providerModels(create(), "google-vertex").map(model => model.id);
-			expect(ids).toContain("zai-org/glm-4.7-maas");
-			expect(ids.some(id => id.startsWith("gemini-"))).toBe(true);
+			const restoreVertex = setVertexProject();
+			try {
+				writeModelCache("google-vertex", Date.now() - age, [vertexProjectModel()], authoritative, "", cacheDb);
+				const ids = providerModels(create(), "google-vertex").map(model => model.id);
+				expect(ids).toContain("zai-org/glm-4.7-maas");
+				// A bundled-only row (absent from the cached project catalog) proves the fallback survived.
+				expect(ids).toContain("zai-org/glm-5.2-maas");
+			} finally {
+				restoreVertex();
+			}
 		});
 
 		test("hydrates only shared-catalog additions from cache", () => {

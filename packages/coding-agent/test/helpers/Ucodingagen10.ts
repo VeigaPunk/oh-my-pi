@@ -246,8 +246,8 @@ export function useJobManagers() {
 	};
 }
 
-export const muse = getBundledModel("muse-code", "muse-spark-1.3-contributor");
 export const luna = getBundledModel("openai-codex", "gpt-6-luna");
+export const goLuna = getBundledModel("opencode-go", "gpt-6-luna");
 
 type MockStreamOptions = Parameters<StreamFn>[2];
 
@@ -302,7 +302,7 @@ export async function openMockSession(dir: TempDir, authStorage: AuthStorage, op
 		cwd: dir.path(),
 		agentDir: dir.path(),
 		authStorage,
-		model: muse,
+		model: luna,
 		toolNames: [],
 		disableExtensionDiscovery: true,
 		skills: [],

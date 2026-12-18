@@ -37,8 +37,9 @@ describe("nanogpt model limits mapping", () => {
 
 	it("prices and sizes rows from the detailed roster over the bundled reference", async () => {
 		const models = await discover([
+			// Bundled with its own rate card: the live per-1k cache legs convert to per-million and win.
 			{
-				id: "google/gemini-4-argon",
+				id: "anthropic/claude-sonnet-5",
 				pricing: {
 					prompt: 2,
 					completion: 10,
@@ -56,11 +57,14 @@ describe("nanogpt model limits mapping", () => {
 			},
 			// Not bundled: the live name and limits are all there is.
 			{ id: "nimbz/gemma-4-31b-v2", name: "Gemma 4 V2 31B", context_length: 65_536, max_output_tokens: 8_192 },
+			// Operator policy keeps Gemini ids out of every roster, priced or not.
+			{ id: "google/gemini-4-argon", pricing: { prompt: 2, completion: 10, ...PER_M } },
 		]);
-		const argon = models.get("google/gemini-4-argon")!.cost;
-		expect([argon.input, argon.output]).toEqual([2, 10]);
-		expect(argon.cacheRead).toBeCloseTo(0.1, 10);
-		expect(argon.cacheWrite).toBeCloseTo(0.1875, 10);
+		expect([...models.keys()].sort()).toEqual(["anthropic/claude-sonnet-5", "gpt-5.4-mini", "nimbz/gemma-4-31b-v2"]);
+		const sonnet = models.get("anthropic/claude-sonnet-5")!.cost;
+		expect([sonnet.input, sonnet.output]).toEqual([2, 10]);
+		expect(sonnet.cacheRead).toBeCloseTo(0.1, 10);
+		expect(sonnet.cacheWrite).toBeCloseTo(0.1875, 10);
 		expect(models.get("gpt-5.4-mini")).toMatchObject({
 			cost: { input: 0.8, output: 4.8, cacheRead: 0.075, cacheWrite: 0 },
 			contextWindow: 300_000,

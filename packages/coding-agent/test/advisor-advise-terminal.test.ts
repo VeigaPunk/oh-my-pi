@@ -115,13 +115,13 @@ describe("advisor advise-only turn terminates the review", () => {
 	});
 });
 
-describe("advisor silent review on Gemini", () => {
-	it("keeps Gemini 3.6 advisor context and accepts a silent review", async () => {
-		const temp = TempDir.createSync("pi-advisor-gemini-silent-review-");
+describe("advisor silent review on Google Generative AI", () => {
+	it("keeps Google advisor context and accepts a silent review", async () => {
+		const temp = TempDir.createSync("pi-advisor-google-silent-review-");
 		const auth = await AuthStorage.create(path.join(temp.path(), "auth.db"));
 		auth.keys.setRuntime("google", "test-key");
 		const registry = new ModelRegistry(auth);
-		const model = getBundledModel("google", "gemini-3.6-flash");
+		const model = getBundledModel("google", "gemma-4-31b-it");
 		if (!model) throw new Error("missing bundled model");
 		const bodies: unknown[] = [];
 		const fetchMock: FetchImpl = async (_input, init) => {
@@ -156,7 +156,7 @@ describe("advisor silent review on Gemini", () => {
 			advisorStreamFn,
 		});
 		try {
-			session.settings.setModelRole("advisor", "google/gemini-3.6-flash");
+			session.settings.setModelRole("advisor", "google/gemma-4-31b-it");
 			expect(session.setAdvisorEnabled(true)).toBe(true);
 			const advisor = session.getAdvisorAgent();
 			if (!advisor) throw new Error("advisor did not start");

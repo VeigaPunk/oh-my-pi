@@ -2,11 +2,10 @@ import { describe, expect, it } from "bun:test";
 import * as AIError from "../src/error";
 import { generateImage, type ImageInput } from "../src/images";
 import type { FetchImpl } from "../src/types";
-import { type CapturedRequest, captureFetch, factoryModel, WORKOS_TOKEN, workosJwt } from "./helpers/factory-droid";
+import { type CapturedRequest, factoryModel, WORKOS_TOKEN, workosJwt } from "./helpers/factory-droid";
 
 const IMAGE = Buffer.from("png bytes").toString("base64");
 const GPT = "gpt-image-2.5-flare";
-const GEMINI = "gemini-3-pro-image-preview";
 const imagesResponse = { data: [{ b64_json: IMAGE }], usage: { input_tokens: 18, output_tokens: 229 } };
 const png = (data = IMAGE): ImageInput => ({ data, mimeType: "image/png" });
 
@@ -18,14 +17,6 @@ function jsonFetch(captured: CapturedRequest[], body: unknown = imagesResponse, 
 		captured.push({ url: String(url), headers, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
 		return Response.json(body, { status });
 	};
-}
-
-/** Gemini stream answering one inline PNG with `finishReason`. */
-function geminiFetch(captured: CapturedRequest[], finishReason?: string, usageMetadata?: object): FetchImpl {
-	const parts = [{ inlineData: { mimeType: "image/png", data: IMAGE } }];
-	return captureFetch(captured, [
-		JSON.stringify({ candidates: [{ content: { parts }, finishReason }], usageMetadata }),
-	]);
 }
 
 function generate(
@@ -85,7 +76,6 @@ describe("Factory Droid image generation", () => {
 			inputImages: [{ data: IMAGE, mimeType: "image/gif" }],
 		},
 		{ label: `a reference over 5 MiB on ${GPT}`, model: GPT, inputImages: [oversized] },
-		{ label: `a reference over 5 MiB on ${GEMINI}`, model: GEMINI, inputImages: [oversized] },
 		// Factory chat models cannot generate images.
 		{ label: "a chat model", model: "kimi-k3", inputImages: [] },
 	])("rejects $label before sending", async ({ model, inputImages }) => {
@@ -96,67 +86,8 @@ describe("Factory Droid image generation", () => {
 		expect(captured).toHaveLength(0);
 	});
 
-	it("generates Gemini images on the native route with TEXT and IMAGE output and an edit directive", async () => {
-		const captured: CapturedRequest[] = [];
-		const usage = { promptTokenCount: 23, candidatesTokenCount: 1120 };
-		const result = await generate(
-			GEMINI,
-			{ prompt: "a lighthouse", inputImages: [png()] },
-			geminiFetch(captured, "STOP", usage),
-		);
-		const [request] = captured;
-		expect(request.url).toBe("https://api.factory.ai/api/llm/g/v1/generate");
-		expect(request.headers["x-api-provider"]).toBe("google");
-		// Chat's route identity: Gemini's session lock.
-		expect(request.headers["x-provider-routing-source"]).toBe("session_lock");
-		const config = request.body.generationConfig as Record<string, unknown>;
-		expect(config.responseModalities).toEqual(["TEXT", "IMAGE"]);
-		// Gemini image models reject thinking configuration.
-		expect(config).not.toHaveProperty("thinkingConfig");
-		// Edit mode: identity first, then the directive that keeps the references as the subject.
-		expect(request.body.systemInstruction).toEqual({
-			parts: [{ text: expect.stringMatching(/^You are Droid.* Treat those images as the subject to change/) }],
-		});
-		// The edit instruction says the references follow the description, so the prompt leads.
-		expect(request.body.contents).toEqual([
-			{ role: "user", parts: [{ text: "a lighthouse" }, { inlineData: { data: IMAGE, mimeType: "image/png" } }] },
-		]);
-		expect(result.images).toEqual([png()]);
-		expect(result.usage).toMatchObject({ input: 23, output: 1120 });
-	});
-
-	it("sends the generate directive when there are no references", async () => {
-		const captured: CapturedRequest[] = [];
-		await generate(GEMINI, { prompt: "a lighthouse" }, geminiFetch(captured, "STOP"));
-		expect(captured[0].body.systemInstruction).toEqual({
-			parts: [{ text: expect.stringMatching(/^You are Droid.* faithfully matches the description/) }],
-		});
-		expect(JSON.stringify(captured[0].body.systemInstruction)).not.toContain("Treat those images");
-	});
-
-	it("fails with the block reason when Gemini blocks the prompt", async () => {
-		const blocked = captureFetch([], [JSON.stringify({ promptFeedback: { blockReason: "OTHER" } })]);
-		const error = await generate(GEMINI, { prompt: "a circle" }, blocked).catch((caught: unknown) => caught);
-		// A response error, not an HTTP error: the tool reports it instead of trying the next model.
-		expect(error).toBeInstanceOf(AIError.ProviderResponseError);
-		expect(error).not.toBeInstanceOf(AIError.ProviderHttpError);
-		expect((error as Error).message).toContain("blocked (OTHER)");
-	});
-
-	it.each<{ label: string; model: string; fetch: FetchImpl }>([
-		{
-			label: "the Gemini stream ends before a finish reason, even after an image",
-			model: GEMINI,
-			fetch: geminiFetch([]),
-		},
-		{
-			label: "the Gemini stream stops for a non-terminal reason, even after an image",
-			model: GEMINI,
-			fetch: geminiFetch([], "MAX_TOKENS"),
-		},
-		{ label: "the Images route answers 200 with no image", model: GPT, fetch: jsonFetch([], { data: [] }) },
-	])("fails when $label", async ({ model, fetch }) => {
-		await expect(generate(model, { prompt: "a lighthouse" }, fetch)).rejects.toBeInstanceOf(
+	it("fails when the Images route answers 200 with no image", async () => {
+		await expect(generate(GPT, { prompt: "a lighthouse" }, jsonFetch([], { data: [] }))).rejects.toBeInstanceOf(
 			AIError.ProviderResponseError,
 		);
 	});

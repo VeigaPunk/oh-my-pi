@@ -1,4 +1,5 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "bun:test";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { cfgEvalJs } from "@oh-my-pi/pi-coding-agent/eval/settings";
@@ -14,7 +15,19 @@ import { LeanSessionKit } from "./helpers/sdk-lean-session";
 // follows live settings. A setting that reshapes a tool mid-session must re-render that catalog, or the
 // model keeps sending the shape the tool no longer takes.
 describe("tool catalog after a mid-session settings change", () => {
-	const gemini = getBundledModel("google", "gemini-3-pro-preview");
+	// Gemini rows left the bundled catalog; the `auto` inline-descriptor rule keys on the Gemini model class.
+	const gemini = buildModel({
+		id: "gemini-3-pro-preview",
+		name: "Gemini 3 Pro Preview",
+		api: "google-generative-ai",
+		provider: "google",
+		baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 0 },
+		contextWindow: 1_048_576,
+		maxTokens: 65_536,
+	});
 	const gpt = getBundledModel("openai", "gpt-4o-mini");
 	const kit = new LeanSessionKit("pi-tool-catalog-settings-", { keys: ["google", "openai"] });
 	afterAll(() => kit[Symbol.asyncDispose]());

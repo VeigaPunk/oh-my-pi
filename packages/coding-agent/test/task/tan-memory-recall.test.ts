@@ -4,6 +4,7 @@
  * the work added to its own transcript.
  */
 import { afterEach, expect, it, vi } from "bun:test";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { hindsightBackend } from "@oh-my-pi/pi-coding-agent/hindsight/backend";
 import { mnemopiBackend } from "@oh-my-pi/pi-coding-agent/mnemopi/backend";
@@ -27,12 +28,15 @@ afterEach(() => {
 
 function createParent(dir: TempDir, auth: AuthStorage, settings: Settings) {
 	return openMockSession(dir, auth, {
+		model: getBundledModel("opencode-go", "gpt-6-luna"),
 		settings,
 		sessionManager: SessionManager.create(dir.path(), dir.join("parent")),
 	});
 }
 
 async function runTan(parent: AgentSession, work: string, onClone: () => Promise<void>) {
+	// The tan's tiny-model name request is incidental here and would only retry the disabled network.
+	vi.spyOn(parent, "generateTitle").mockResolvedValue(null);
 	const realCreate = sdk.createAgentSession;
 	vi.spyOn(sdk, "createAgentSession").mockImplementation(async options => {
 		const created = await realCreate(options);
@@ -45,7 +49,7 @@ async function runTan(parent: AgentSession, work: string, onClone: () => Promise
 it("sends the parent's recalled system prompt unchanged from a /tan clone", async () => {
 	using dir = TempDir.createSync("omp-tan-memory-recall-");
 	const auth = await AuthStorage.create(dir.join("auth.db"));
-	auth.keys.setRuntime("muse-code", "test-key");
+	auth.keys.setRuntime("opencode-go", "test-key");
 	const systemPrompts: string[][] = [];
 	vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Network is disabled in this test"));
 	mockSessionStream("alpha-7", (_model, context) => {
@@ -96,7 +100,7 @@ it("sends the parent's recalled system prompt unchanged from a /tan clone", asyn
 it("retains only new /tan turns in a separate Hindsight document", async () => {
 	using dir = TempDir.createSync("omp-tan-hindsight-retain-");
 	const auth = await AuthStorage.create(dir.join("auth.db"));
-	auth.keys.setRuntime("muse-code", "test-key");
+	auth.keys.setRuntime("opencode-go", "test-key");
 	const apiUrl = "http://hindsight.test";
 	const documents = new Map<string, string>();
 	const parentRetained = Promise.withResolvers<void>();

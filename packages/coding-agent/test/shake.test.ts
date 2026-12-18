@@ -810,7 +810,7 @@ describe("AgentSession shake", () => {
 		});
 
 		it("keeps live Antigravity thinking and sends only the next user message after block elisions", async () => {
-			const model = bundled("antigravity-cli", "gemini-4-neon");
+			const model = bundled("antigravity-cli", "claude-sonnet-5-5");
 			session.agent.setModel(model);
 			const conversationId = crypto.randomUUID();
 			const prompts: ContentBlock[][] = [];

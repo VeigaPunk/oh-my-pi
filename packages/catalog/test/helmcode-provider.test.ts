@@ -75,10 +75,12 @@ describe("Helmcode provider support", () => {
 			// A gateway (aimlapi) ties Anthropic on limits and carries a zero price for this id.
 			"claude-opus-4-7": "anthropic",
 			"gpt-5.6-luna": "openai",
-			"gemini-3.6-flash": "google",
+			"gpt-6-luna": "openai",
 		} as const;
-		const byId = await resolveRoster(Object.keys(vendors));
+		// Helmcode also resells Gemini, which operator policy keeps out of every roster.
+		const byId = await resolveRoster([...Object.keys(vendors), "gemini-3.6-flash"]);
 
+		expect([...byId.keys()].sort()).toEqual(Object.keys(vendors).sort());
 		for (const id in vendors) {
 			const vendor = getBundledModel(vendors[id as keyof typeof vendors], id);
 			const model = byId.get(id);

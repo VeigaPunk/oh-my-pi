@@ -32,18 +32,19 @@ function lookup(models: Model[]): NonNullable<RetryFallbackResolutionContext["mo
 
 const bundledLookup = lookup(
 	[
-		getBundledModel("google", "gemini-3.5-flash"),
-		getBundledModel("google-vertex", "gemini-3.5-flash"),
-		getBundledModel("openrouter", "google/gemini-3.5-flash"),
+		getBundledModel("anthropic", "claude-sonnet-5"),
+		getBundledModel("github-copilot", "claude-sonnet-5"),
+		getBundledModel("openrouter", "anthropic/claude-sonnet-5"),
 		getBundledModel("openai", "gpt-4o-mini"),
+		getBundledModel("openai", "gpt-5"),
 		getBundledModel("xai-oauth", "grok-4.7"),
 	].filter(model => model !== undefined),
 );
 
 describe("retry fallback selector resolution", () => {
 	it("chooses exact model, longest wildcard, role and default in order", () => {
-		const selector = "openrouter/google/gemini-3.5-flash";
-		const priority = ["default", "task", "openrouter/*", "openrouter/google/*", selector];
+		const selector = "openrouter/anthropic/claude-sonnet-5";
+		const priority = ["default", "task", "openrouter/*", "openrouter/anthropic/*", selector];
 		const chains = Object.fromEntries(priority.map(key => [key, ["openai/gpt-4o-mini"]]));
 		const context = createContext(chains, { task: selector });
 		for (const key of priority.toReversed()) {
@@ -124,11 +125,11 @@ describe("retry fallback selector resolution", () => {
 	});
 
 	it("does not let a later shared-assignment role steal the default chain", () => {
-		const selector = "openrouter/google/gemini-3.5-flash";
+		const selector = "openrouter/anthropic/claude-sonnet-5";
 		const context = createContext(
 			{
 				vision: ["openai/gpt-4o-mini"],
-				default: ["google/gemini-3.5-flash"],
+				default: ["anthropic/claude-sonnet-5"],
 			},
 			{ default: selector, vision: selector },
 		);
@@ -158,27 +159,27 @@ describe("retry fallback selector resolution", () => {
 
 	it("stops a role chain when its primary assignment is removed at runtime", () => {
 		const context = createContext({
-			slow: ["google/gemini-3.5-flash", "openai/gpt-4o-mini"],
+			slow: ["anthropic/claude-sonnet-5", "openai/gpt-4o-mini"],
 		});
-		expect(findRetryFallbackCandidates(context, "slow", "google/gemini-3.5-flash")).toEqual([]);
+		expect(findRetryFallbackCandidates(context, "slow", "anthropic/claude-sonnet-5")).toEqual([]);
 	});
 
 	it("expands wildcard candidates from the current selector", () => {
-		const selector = "openrouter/google/gemini-3.5-flash";
-		const context = createContext({ "openrouter/google/*": ["google-vertex/*"] });
-		const candidates = findRetryFallbackCandidates(context, "openrouter/google/*", selector);
+		const selector = "openrouter/anthropic/claude-sonnet-5";
+		const context = createContext({ "openrouter/anthropic/*": ["github-copilot/*"] });
+		const candidates = findRetryFallbackCandidates(context, "openrouter/anthropic/*", selector);
 		expect(candidates).toEqual([
 			{
-				raw: "google-vertex/gemini-3.5-flash",
-				provider: "google-vertex",
-				id: "gemini-3.5-flash",
+				raw: "github-copilot/claude-sonnet-5",
+				provider: "github-copilot",
+				id: "claude-sonnet-5",
 				thinkingLevel: undefined,
 			},
 		]);
 	});
 
 	it("keeps fixed and automatic effort distinct from inherited effort", () => {
-		const entries = ["openai/gpt-4o-mini:low", "openai/gpt-4o-mini:auto", "google/gemini-3.5-flash"];
+		const entries = ["openai/gpt-4o-mini:low", "openai/gpt-4o-mini:auto", "anthropic/claude-sonnet-5"];
 		const context = createContext({ default: entries });
 		const expected = [ThinkingLevel.Low, "auto", undefined] as const;
 		expect(entries.map(entry => parseRetryFallbackSelector(entry, context.modelLookup)?.thinkingLevel)).toEqual([
@@ -196,7 +197,7 @@ describe("retry fallback selector resolution", () => {
 		const low = "anthropic/claude-sonnet-4-5:low";
 		const context = createContext({
 			[auto]: ["openai/gpt-4o-mini"],
-			[low]: ["google/gemini-3.5-flash"],
+			[low]: ["anthropic/claude-sonnet-5"],
 		});
 		expect(resolveRetryFallbackChainKey(context, auto, model)).toBe(auto);
 		expect(resolveRetryFallbackChainKey(context, low, model)).toBe(low);
@@ -206,18 +207,19 @@ describe("retry fallback selector resolution", () => {
 	it("inherits the default chain only for chat roles and preserves explicit empty kind chains", () => {
 		const defaultChain = ["openai/gpt-4o-mini"];
 		const expanded = expandDefaultRetryFallbackChains(
-			{ default: defaultChain, slow: ["google/gemini-3.5-flash"], judge: [] },
+			{ default: defaultChain, slow: ["anthropic/claude-sonnet-5"], judge: [] },
 			["default", "task", "slow", "judge", "image", "web"],
 		);
 		expect(expanded.task).toBe(defaultChain);
-		expect(expanded.slow).toEqual(["google/gemini-3.5-flash"]);
+		expect(expanded.slow).toEqual(["anthropic/claude-sonnet-5"]);
 		expect(expanded.judge).toEqual([]);
 		expect(expanded.image).toBeUndefined();
 		expect(expanded.web).toBeUndefined();
 	});
 
-	const gemini = getBundledModel("google", "gemini-3.5-flash");
-	const base = "google/gemini-3.5-flash";
+	// GPT-5 tops out at high effort, so `max` exercises the clamp.
+	const gpt5 = getBundledModel("openai", "gpt-5");
+	const base = "openai/gpt-5";
 	const low = `${base}:low`;
 	const high = `${base}:high`;
 	const max = `${base}:max`;
@@ -235,22 +237,22 @@ describe("retry fallback selector resolution", () => {
 		["exact effort beats a clamped match", [max, high], high, undefined, high],
 	] as const)("%s", (_name, keys, live, hint, expected) => {
 		const context = createContext(Object.fromEntries(keys.map(key => [key, ["openai/gpt-4o-mini"]])));
-		expect(resolveRetryFallbackChainKey(context, live, gemini, hint)).toBe(expected);
+		expect(resolveRetryFallbackChainKey(context, live, gpt5, hint)).toBe(expected);
 	});
 
 	it("uses the default chain when the live model matches no role primary (#12421)", () => {
-		const live = "openrouter/google/gemini-3.5-flash";
+		const live = "openrouter/anthropic/claude-sonnet-5";
 		const context = createContext(
 			{
-				default: ["openai/gpt-4o-mini", "google/gemini-3.5-flash"],
+				default: ["openai/gpt-4o-mini", "anthropic/claude-sonnet-5"],
 				slow: ["openai/gpt-4o-mini"],
 			},
-			{ default: "google/gemini-3.5-flash", slow: "openai/gpt-4o-mini" },
+			{ default: "anthropic/claude-sonnet-5", slow: "openai/gpt-4o-mini" },
 		);
 		expect(resolveRetryFallbackChainKey(context, live)).toBe("default");
 		// The effective chain leads with `default`'s primary, then the configured entries.
 		expect(findRetryFallbackCandidates(context, "default", live).map(candidate => candidate.raw)).toEqual([
-			"google/gemini-3.5-flash",
+			"anthropic/claude-sonnet-5",
 			"openai/gpt-4o-mini",
 		]);
 	});
@@ -280,13 +282,13 @@ describe("retry fallback selector resolution", () => {
 	});
 
 	it("does not adopt a model-kind role's chain for a chat session on the same model", () => {
-		const model = getBundledModel("google", "gemini-3.8-flash");
+		const model = getBundledModel("openai", "gpt-5");
 		const webModel = getBundledModel("web", "parallel");
-		if (!model || !webModel) throw new Error("Expected bundled Gemini and web-search test models");
-		const live = "google/gemini-3.8-flash:medium";
+		if (!model || !webModel) throw new Error("Expected bundled GPT-5 and web-search test models");
+		const live = "openai/gpt-5:medium";
 		const models = [model, webModel];
 		const roleModels: Record<string, string> = {
-			web: "google/gemini-3.8-flash:minimal",
+			web: "openai/gpt-5:minimal",
 			task: live,
 		};
 		const withWebChain = (chains: RetryFallbackResolutionContext["chains"]) =>
@@ -297,9 +299,9 @@ describe("retry fallback selector resolution", () => {
 		expect(resolveRetryFallbackChainKey(webOnly, live, model)).toBeUndefined();
 
 		// A matching chat role or `default` is still found past the kind role.
-		const withTask = withWebChain({ web: ["web/parallel"], task: ["google/gemini-3.5-flash"] });
+		const withTask = withWebChain({ web: ["web/parallel"], task: ["anthropic/claude-sonnet-5"] });
 		expect(resolveRetryFallbackChainKey(withTask, live, model)).toBe("task");
-		const withDefault = withWebChain({ web: ["web/parallel"], default: ["google/gemini-3.5-flash"] });
+		const withDefault = withWebChain({ web: ["web/parallel"], default: ["anthropic/claude-sonnet-5"] });
 		expect(resolveRetryFallbackChainKey(withDefault, live, model)).toBe("default");
 
 		// A web-search caller names its role explicitly and keeps its own chain.

@@ -129,25 +129,25 @@ describe("indexModelsByRequestId (auth-gateway catalog)", () => {
 		// The roster comes from the gateway's catalog route (a provider-shaped listing would leak the token
 		// elsewhere); a gateway without the route keeps the bundled roster.
 		expect(requests).toEqual(["http://127.0.0.1:18899/v1/pi/models"]);
-		expect(registry.find("google", "gemini-2.5-flash")?.transport).toBe("pi-native");
+		expect(registry.find("google", "gemma-3-27b-it")?.transport).toBe("pi-native");
 	});
 
 	test("a pi-native provider keeps its gateway roster when reloaded from the model cache", async () => {
 		using tempDir = TempDir.createSync("omp-pi-native-cache-");
 		const modelsPath = await writeModelsYml(tempDir, { google: true });
-		const bundled = getBundledModels("google").find(model => model.id === "gemini-2.5-flash");
-		if (!bundled) throw new Error("bundled google catalog lacks gemini-2.5-flash");
+		const bundled = getBundledModels("google").find(model => model.id === "gemma-3-27b-it");
+		if (!bundled) throw new Error("bundled google catalog lacks gemma-3-27b-it");
 		const body = JSON.stringify({ models: [toPiNativeModelSpec(bundled)] });
 		const fetch = async () => new Response(body, { headers: { "content-type": "application/json" } });
 
 		const registry = new ModelRegistry(await createAuthStorage(), modelsPath, { fetch });
 		await registry.refreshProvider("google", "online");
-		expect(registry.find("google", "gemini-2.5-flash")?.transport).toBe("pi-native");
+		expect(registry.find("google", "gemma-3-27b-it")?.transport).toBe("pi-native");
 
 		// A fresh registry over the populated cache must not filter the gateway roster
 		// as an additive models.dev cache and then prune the bundled fallback.
 		const reloaded = new ModelRegistry(await createAuthStorage(), modelsPath, { fetch });
-		expect(reloaded.find("google", "gemini-2.5-flash")?.transport).toBe("pi-native");
+		expect(reloaded.find("google", "gemma-3-27b-it")?.transport).toBe("pi-native");
 	});
 
 	test("scopes the catalog to providers with credentials", async () => {

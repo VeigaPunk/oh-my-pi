@@ -15,7 +15,7 @@ afterEach(() => vi.restoreAllMocks());
  * as soon as its cooldown expired mid-saga, repeating forever.
  */
 it("does not revert to the primary model while an automatic retry saga is in flight", async () => {
-	const fallbacks = [getBundledModel("openai", "gpt-4o-mini")!, getBundledModel("google", "gemini-2.0-flash")!];
+	const fallbacks = [getBundledModel("openai", "gpt-4o-mini")!, getBundledModel("google", "gemma-3-27b-it")!];
 	const requestedModels: string[] = [];
 	const mock = createMockModel();
 	// Instant backoff sleeps that still advance the monotonic clock, plus a wall clock pushed past

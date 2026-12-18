@@ -5,7 +5,7 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { TempDir } from "@oh-my-pi/pi-utils";
-import { luna, mockResponsesWire, openMockSession } from "../helpers/Ucodingagen10";
+import { goLuna, luna, mockResponsesWire, openMockSession } from "../helpers/Ucodingagen10";
 
 interface Request {
 	stage: string;
@@ -24,16 +24,16 @@ afterEach(() => {
 });
 
 it.each([
-	["Muse automatic key", false, false],
+	["opencode-go automatic key", false, false],
 	["model switched to Luna", true, false],
-	["explicit Muse key", false, true],
+	["explicit opencode-go key", false, true],
 	["explicit Luna key", true, true],
 ] as const)(
 	"keeps primary, ephemeral, and handoff routing consistent for %s",
 	async (_name, switchToLuna, explicit) => {
 		using dir = TempDir.createSync("omp-task-side-cache-");
 		const auth = await AuthStorage.create(dir.join("auth.db"));
-		auth.keys.setRuntime("muse-code", "test-key");
+		auth.keys.setRuntime("opencode-go", "test-key");
 		auth.keys.setRuntime("openai-codex", "test-key");
 		const requests: Request[] = [];
 		let stage = "seed";
@@ -49,6 +49,7 @@ it.each([
 			});
 		});
 		const session = await openMockSession(dir, auth, {
+			model: goLuna,
 			providerSessionId: "child-provider-session",
 			providerPromptCacheKey: explicit ? "configured-cache" : undefined,
 			taskPromptCacheKey: "parent:task",
@@ -74,7 +75,7 @@ it.each([
 			await session.compact(undefined, { mode: "handoff" });
 			const current = requests.slice(1);
 			expect(current.map(r => r.stage)).toEqual(["primary", "ephemeral", "handoff"]);
-			expect(current.map(r => r.provider)).toEqual(Array(3).fill(switchToLuna ? "openai-codex" : "muse-code"));
+			expect(current.map(r => r.provider)).toEqual(Array(3).fill(switchToLuna ? "openai-codex" : "opencode-go"));
 			const expected = explicit ? "live-explicit-cache" : switchToLuna ? "child-provider-session" : "parent:task";
 			expect(current.map(r => r.key)).toEqual(Array(3).fill(expected));
 			const primary = current[0];

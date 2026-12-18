@@ -22,7 +22,6 @@ export const SONNET = "anthropic/claude-sonnet-4-5";
 export const HAIKU = "anthropic/claude-haiku-4-5";
 export const MINI = "openai/gpt-4o-mini";
 export const GPT4O = "openai/gpt-4o";
-export const FLASH = "google/gemini-2.5-flash";
 
 /** `provider/id` of a model. */
 export const sel = (model: { provider: string; id: string }): string => `${model.provider}/${model.id}`;

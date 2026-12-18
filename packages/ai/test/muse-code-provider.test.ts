@@ -10,9 +10,29 @@ import {
 	streamOpenAIResponses,
 } from "@oh-my-pi/pi-ai/providers/openai-responses";
 import { getProviderDefinition } from "@oh-my-pi/pi-ai/registry/registry";
-import type { Context, FetchImpl, Tool, ToolChoice } from "@oh-my-pi/pi-ai/types";
+import type { Context, FetchImpl, ModelSpec, Tool, ToolChoice } from "@oh-my-pi/pi-ai/types";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { seedModels } from "@oh-my-pi/pi-catalog/compat/providers";
+
+/**
+ * The bundled catalog ships no Meta or Muse Code rows, so the provider
+ * behavior under test runs on a synthetic Muse Spark 1.3 spec; the provider
+ * rules (tool_choice omission, `_` tool-name prefix, 64-character cap) apply
+ * by provider and API.
+ */
+function museSpec(provider: "muse-code" | "meta"): ModelSpec<"openai-responses"> {
+	return {
+		id: "muse-spark-1.3",
+		name: "Muse Spark 1.3",
+		api: "openai-responses",
+		provider,
+		baseUrl: "https://api.meta.ai/v1",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 1_048_576,
+		maxTokens: 131_072,
+	};
+}
 
 const encodedMuseCredential = JSON.stringify({
 	oauthAccessToken: "meta-account-access",
@@ -40,7 +60,7 @@ describe("Muse Code provider", () => {
 		if (!provider?.prepareRequest || !provider.prepareModelDiscovery) {
 			throw new Error("Muse Code transport is not registered");
 		}
-		const model = buildModel(seedModels("muse-code")[0]!);
+		const model = buildModel(museSpec("muse-code"));
 		const request = provider.prepareRequest(model, { apiKey: encodedMuseCredential });
 		const discovery = provider.prepareModelDiscovery({ apiKey: encodedMuseCredential });
 
@@ -75,11 +95,8 @@ describe("Muse Code provider", () => {
 		// function choices all 400 with `only "auto" is supported for tool_choice`.
 		const tool: Tool = { name: "yield", description: "Finish.", parameters: type({}) };
 		const choices: ToolChoice[] = ["none", "required", { type: "tool", name: "yield" }];
-		for (const spec of [
-			seedModels<"openai-responses">("meta")[0]!,
-			seedModels<"openai-responses">("muse-code")[0]!,
-		]) {
-			const model = buildModel(spec);
+		for (const provider of ["meta", "muse-code"] as const) {
+			const model = buildModel(museSpec(provider));
 			for (const choice of choices) {
 				expect(mapOpenAIResponsesToolChoiceForTools(choice, [tool], model)).toBeUndefined();
 			}
@@ -99,7 +116,7 @@ describe("Muse Code provider", () => {
 			{ name: mcpName, description: "An MCP tool.", parameters: type({ query: "string" }) },
 		];
 		const runTurn = async (provider: "muse-code" | "meta") => {
-			const model = buildModel(seedModels<"openai-responses">(provider).find(spec => spec.id === "muse-spark-1.3")!);
+			const model = buildModel(museSpec(provider));
 			const context: Context = {
 				tools,
 				messages: [
@@ -162,7 +179,7 @@ describe("Muse Code provider", () => {
 		const build = (supportsNamedToolChoice: boolean) =>
 			buildParams(
 				buildModel({
-					...seedModels<"openai-responses">("muse-code")[0]!,
+					...museSpec("muse-code"),
 					compat: { supportsToolChoice: true, supportsForcedToolChoice: true, supportsNamedToolChoice },
 				}),
 				{ messages: [{ role: "user", content: "list files", timestamp: 1 }], tools: [bash, read] },
@@ -191,7 +208,7 @@ describe("Muse Code provider", () => {
 			},
 		};
 		const model = buildModel({
-			...seedModels<"openai-responses">("muse-code")[0]!,
+			...museSpec("muse-code"),
 			compat: { supportsToolChoice: true, supportsForcedToolChoice: true, supportsNamedToolChoice: true },
 		});
 		const build = (tools: Tool[], toolChoice?: ToolChoice) =>

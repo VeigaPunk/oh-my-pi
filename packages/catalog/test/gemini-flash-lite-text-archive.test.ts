@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { resolveCatalogPolicy } from "../src/compat/catalog-policy";
-import { getBundledModel } from "../src/models";
 
 describe("Gemini 3.5 Flash-Lite snapcompact text archive", () => {
 	test("opts Gemini 3.5 Flash-Lite into text archives across hosts without affecting adjacent revisions", () => {
 		expect(
-			resolveCatalogPolicy(getBundledModel("google-ai-ultra", "gemini-3.5-flash-lite")).snapcompactTextArchive,
+			resolveCatalogPolicy({ api: "google-interactions", provider: "google-ai-ultra", id: "gemini-3.5-flash-lite" })
+				.snapcompactTextArchive,
 		).toBe(true);
 		expect(
 			resolveCatalogPolicy({

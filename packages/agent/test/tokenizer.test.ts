@@ -32,6 +32,22 @@ function bundled<TApi extends Api = Api>(provider: string, id: string): Model<TA
 	return model;
 }
 
+/** A Google Gemini row; the bundled catalog no longer ships Gemini, but its tokenizer and wire rules remain. */
+function gemini(id: string): Model<"google-generative-ai"> {
+	return buildModel({
+		id,
+		name: id,
+		api: "google-generative-ai",
+		provider: "google",
+		baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 1.25, output: 10, cacheRead: 0.31, cacheWrite: 0 },
+		contextWindow: 1_048_576,
+		maxTokens: 65_536,
+	});
+}
+
 /** An assistant turn `from` produced; only `output` and `reasoningTokens` usage affect counting. */
 function turnFrom(
 	from: Pick<Model, "api" | "provider" | "id">,
@@ -153,9 +169,9 @@ describe("countTokens", () => {
 		expect(counted).toBeGreaterThan(natives.countTokens(text, natives.Encoding.O200kBase));
 	});
 
-	test("uses the bundled Gemini model's raw-text vocabulary, not a family-wide guess", () => {
-		const legacy = new Tokenizer(getBundledModel("google", "gemini-2.5-flash"));
-		const flash = new Tokenizer(getBundledModel("google", "gemini-3.5-flash"));
+	test("uses the Gemini model's raw-text vocabulary, not a family-wide guess", () => {
+		const legacy = new Tokenizer(gemini("gemini-2.5-flash"));
+		const flash = new Tokenizer(gemini("gemini-3.5-flash"));
 		// Control spellings are ordinary text in the cleaned SentencePiece model,
 		// but explicit added tokens in Gemma 4 E4B's tokenizer.json.
 		const text = "<bos><eos>";
@@ -163,7 +179,7 @@ describe("countTokens", () => {
 		expect(flash.countTokens(text, "strict")).toBe(2);
 		expect(flash.countTokens(["<bos>", "", "<eos>"], "strict")).toBe(2);
 		for (const id of ["gemini-4-argon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"]) {
-			const estimated = new Tokenizer(getBundledModel("google", id));
+			const estimated = new Tokenizer(gemini(id));
 			expect(estimated.countTokens(text, "strict")).toBe(natives.countTokens(text, natives.Encoding.Gemini4));
 			expect(estimated.checkTokenBudget(text, 9)).toEqual({ fits: false, tokens: 10, exact: false });
 			expect(estimated.checkTokenBudget(text, 10)).toEqual({ fits: true, tokens: 10, exact: false });
@@ -689,7 +705,19 @@ describe("countMessage replayed thinking", () => {
 
 	test("charges nothing for a filtered reader's own thinking, which its request never sends", () => {
 		// OpenRouter's Muse Spark route strips reasoning items and its encoder drops same-model thinking.
-		const muse = bundled("openrouter", "meta/muse-spark-1.3");
+		// The bundled catalog no longer ships Muse; its compat rules still apply to the route.
+		const muse = buildModel({
+			id: "meta/muse-spark-1.3",
+			name: "Muse Spark 1.3",
+			api: "openrouter",
+			provider: "openrouter",
+			baseUrl: "https://openrouter.ai/api/v1",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 262_144,
+			maxTokens: 65_536,
+		});
 		expect(new Tokenizer(muse).countMessage(signedTurn(muse, VISIBLE))).toBe(2);
 	});
 
@@ -751,19 +779,19 @@ describe("countMessage replayed thinking", () => {
 				message.content.some(block => block.type === "thinking" && block.thinkingSignature === SIGNATURE),
 		);
 	}
-	const gemini = bundled("google", "gemini-3-pro-preview");
+	const geminiPro = gemini("gemini-3-pro-preview");
 	// Factory serves this id on its Gemini generate wire.
 	const factoryGemini = {
-		...gemini,
-		id: "gemini-3.8-flash",
+		...geminiPro,
+		id: "garnet-07-15",
 		api: "factory-droid-agent",
 		provider: "factory-droid",
 	} as Model;
 	const glm = bundled("zai", "glm-5.3");
 	test.each([
-		["Gemini's own turn to a reader whose catalog prices it", gemini, gemini, true],
-		["a Claude turn to Gemini", gemini, opus, false],
-		["another Gemini model's turn to Gemini", gemini, bundled("google", "gemini-3-flash-preview"), false],
+		["Gemini's own turn to a reader whose catalog prices it", geminiPro, geminiPro, true],
+		["a Claude turn to Gemini", geminiPro, opus, false],
+		["another Gemini model's turn to Gemini", geminiPro, gemini("gemini-3-flash-preview"), false],
 		["a Claude turn to Factory Gemini", factoryGemini, opus, false],
 		["Factory Gemini's own turn", factoryGemini, { ...factoryGemini, api: "google-generative-ai" }, true],
 		["another GLM's turn to a compatible Anthropic endpoint", glm, bundled("zai", "glm-5.2"), true],

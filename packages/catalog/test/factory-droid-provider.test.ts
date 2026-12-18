@@ -521,8 +521,6 @@ describe("Factory Droid discovery gates", () => {
 				gpt_6_1_sol: false,
 				minimax_m3: false,
 				gpt_6_fast_modes: false,
-				muse_spark_1_2: false,
-				muse_spark_1_3: false,
 			},
 		});
 		expect(ids).toEqual(
@@ -534,8 +532,6 @@ describe("Factory Droid discovery gates", () => {
 				"minimax-m3",
 				"gpt-6-sol-fast",
 				"gpt-6-luna-fast",
-				"muse-spark-1.2",
-				"muse-spark-1.3",
 			]),
 		);
 	});
@@ -548,26 +544,10 @@ describe("Factory Droid discovery gates", () => {
 		expect(consented).toEqual(expect.arrayContaining(ultraFast));
 	});
 
-	it("serves Muse Spark 1.3 from Vertex, Global only, with images, on its own effort ladder", async () => {
-		const muse = registryModel("muse-spark-1.3");
-		expect(buildFactoryDroidModel(muse).thinking).toMatchObject({
-			efforts: [Effort.Low, Effort.Medium, Effort.High, Effort.XHigh],
-			requiresEffort: true,
-			defaultLevel: Effort.High,
-		});
-		const global = (await discover())?.find(model => model.id === "muse-spark-1.3");
-		expect(global?.factoryDroidApiProviders).toEqual(["google"]);
-		expect(global?.input).toEqual(["text", "image"]);
-		for (const inferenceRegion of ["us", "eu"] as const) {
-			const regional = await discover({}, { inferenceRegion });
-			expect(regional?.map(model => model.id)).not.toContain("muse-spark-1.3");
-		}
-	});
-
 	const fallbackCases: [string, string, FactoryEndpoints, FactoryDroidModelDiscoveryOptions, string][] = [
 		[
 			"unavailable default",
-			"muse-spark-1.3",
+			"qwen3.8-max",
 			{ routing: { defaults: { factory: ["baseten"] }, models: { "beam-1.0": ["fireworks"] } } },
 			{},
 			"beam-1.0",
@@ -597,7 +577,7 @@ describe("Factory Droid discovery gates", () => {
 			]);
 			expect(model?.factoryDroidRoutingSource).toBeUndefined();
 			if (hiddenId) expect(models?.find(model => model.id === hiddenId)).toBeUndefined();
-			if (id === "muse-spark-1.3")
+			if (id === "qwen3.8-max")
 				expect(models?.find(model => model.id === "nemotron-3.5-super")).toMatchObject({
 					factoryDroidApiProviders: ["baseten"],
 					factoryDroidRoutingSource: "configured_order",
@@ -684,9 +664,8 @@ describe("Factory Droid EU region", () => {
 		const glm = registryModel("glm-5.2").policy;
 		expect(model("glm-5.2")).toMatchObject(region === "eu" ? glm.euLimits : glm.limits);
 		if (region === "eu") {
-			for (const id of ["kimi-k3", "gemini-3.1-pro-preview", "grok-4.5"]) expect(model(id)).toBeUndefined();
+			for (const id of ["kimi-k3", "garnet-07-15", "grok-4.5"]) expect(model(id)).toBeUndefined();
 			expect(model("claude-fable-5")?.factoryDroidApiProviders).toEqual(["vertex_anthropic"]);
-			expect(model("gemini-3.8-flash")?.factoryDroidApiProviders).toEqual(["google"]);
 			expect(model("gpt-5.4")).toMatchObject({
 				baseUrl: `${host}/api/llm/o/v1`,
 				factoryDroidApiProviders: ["openai"],
