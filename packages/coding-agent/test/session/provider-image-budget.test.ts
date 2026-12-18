@@ -60,7 +60,6 @@ const CURSOR_GPT_MODEL = getBundledModel("cursor", "gpt-5.5");
 const DEEPSEEK_MODEL = getBundledModel("deepseek", "deepseek-flash");
 const MINIMAX_M4_MODEL = getBundledModel("minimax", "MiniMax-M4");
 const MINIMAX_CN_M4_MODEL = getBundledModel("minimax-cn", "MiniMax-M4");
-const GOOGLE_AI_ULTRA_MODEL = getBundledModel("google-ai-ultra", "gemini-4-neon");
 const OPENROUTER_MUSE_MODEL = testModel(
 	"openrouter",
 	"openrouter",
@@ -266,9 +265,6 @@ describe("provider context image budgets", () => {
 		["an Anthropic proxy", ANTHROPIC_PROXY_MODEL, 90],
 		["the official Codex backend", CODEX_MODEL, 2000],
 		["a Codex proxy", rebase(CODEX_MODEL, "https://codex-proxy.example/backend-api"), 200],
-		["the official Google AI Ultra endpoint", GOOGLE_AI_ULTRA_MODEL, 200],
-		["a Google AI Ultra proxy", rebase(GOOGLE_AI_ULTRA_MODEL, "https://ultra-proxy.example/v1beta"), 5],
-		["Google AI Ultra on another wire", { ...GOOGLE_AI_ULTRA_MODEL, api: "google-generative-ai" }, 5],
 		["xAI", XAI_MODEL, 60],
 		["xAI OAuth", XAI_OAUTH_MODEL, 60],
 		["Claude on Cursor", CURSOR_CLAUDE_MODEL, 20],
@@ -317,17 +313,6 @@ describe("provider context image budgets", () => {
 		const clamped = clampProviderContextImageBytes(context, DEEPSEEK_MODEL);
 		expect(imageData(clamped)).toEqual([fourteenMegabytes, fourteenMegabytes]);
 		expect(textData(clamped)).toEqual(["image-0", omitted(), "image-1", "image-2"]);
-	});
-	it("drops the oldest images over Google AI Ultra's 120 MB inline-image budget on its official endpoint only", () => {
-		const fiftyMegabytes = "A".repeat(50_000_000);
-		const context = ctx(seq(3, i => user([text(`image-${i}`), image(fiftyMegabytes)], i)));
-		const clamped = clampProviderContextImageBytes(context, GOOGLE_AI_ULTRA_MODEL);
-		expect(imageData(clamped)).toEqual([fiftyMegabytes, fiftyMegabytes]);
-		expect(textData(clamped)).toEqual(["image-0", omitted(), "image-1", "image-2"]);
-		const proxy = rebase(GOOGLE_AI_ULTRA_MODEL, "https://ultra-proxy.example/v1beta");
-		expect(clampProviderContextImageBytes(context, proxy)).toBe(context);
-		const otherWire = { ...GOOGLE_AI_ULTRA_MODEL, api: "google-generative-ai" } as const;
-		expect(clampProviderContextImageBytes(context, otherWire)).toBe(context);
 	});
 	it("drops the oldest images over MiniMax's 120 MB inline-image / 128 MB body budget on official endpoints only", () => {
 		const fiftyMegabytes = "A".repeat(50_000_000);
@@ -600,8 +585,8 @@ describe("provider context image budgets", () => {
 		expect(body.split(answer)).toHaveLength(2);
 	});
 
-	it("charges Factory Gemini tool schemas as the dereferenced definitions the route sends", async () => {
-		const gemini = factoryModel("gemini-3.5-flash");
+	it("charges Factory Gemini-wire tool schemas as the dereferenced definitions the route sends", async () => {
+		const gemini = factoryModel("garnet-07-15");
 		// One 100 KB definition referenced twelve times: compact in the context, inlined at every use on the wire.
 		const properties = Object.fromEntries(seq(12, i => [`field${i}`, { $ref: "#/$defs/shared" }]));
 		const parameters = {
@@ -613,8 +598,8 @@ describe("provider context image budgets", () => {
 		await expectFreshDropped(gemini, ctx([look(FRESH)], { tools }));
 	});
 
-	it("does not charge Factory Gemini for another model's thinking, which its replay drops", async () => {
-		const gemini = factoryModel("gemini-3.5-flash");
+	it("does not charge a Factory Gemini-wire model for another model's thinking, which its replay drops", async () => {
+		const gemini = factoryModel("garnet-07-15");
 		const claudeTurn = assistant(
 			[{ type: "thinking", thinking: "t".repeat(1_200_000), thinkingSignature: "sig" }, text("done")],
 			FACTORY_CLAUDE_TURN,
@@ -635,20 +620,6 @@ describe("provider context image budgets", () => {
 		});
 		expect(imageData(clampProviderContextImageBytes(context, factoryModel("claude-haiku-5-5")))).toEqual([fresh]);
 		await expectFreshSent(FACTORY_GPT, context, fresh);
-	});
-
-	it("charges a Factory Gemini turn kept for native replay at the native content it sends", async () => {
-		const argon = factoryModel("gemini-4-argon");
-		// An unsigned thought: the rebuilt turn drops it, the native content Argon replays keeps it.
-		const thought = { role: "model", parts: [{ text: "t".repeat(1_200_000), thought: true }, { text: "done" }] };
-		const fetch = async () => sse({ candidates: [{ content: thought, finishReason: "STOP" }] });
-		const ask = user([text("think")]);
-		const turn = await streamFactoryDroid(argon, ctx([ask]), {
-			apiKey: FACTORY_API_KEY,
-			fetch: fetch as unknown as typeof globalThis.fetch,
-		}).result();
-		expect(turn.providerPayload?.type).toBe("geminiNativeContent");
-		await expectFreshDropped(argon, ctx([ask, turn, look(FRESH, 2)]));
 	});
 
 	it("charges inactive tool definitions only on the Anthropic wire that re-declares them", () => {

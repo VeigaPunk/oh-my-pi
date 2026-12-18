@@ -317,6 +317,20 @@ const vertexClaude = () =>
 		contextWindow: 200_000,
 		maxTokens: 64_000,
 	});
+// The bundled catalog no longer ships Gemini; the google-vertex wire still serves it.
+const vertexGemini = () =>
+	buildModel({
+		id: "gemini-3-flash-preview",
+		name: "Gemini 3 Flash Preview",
+		api: "google-vertex",
+		provider: "google-vertex",
+		baseUrl: "https://{location}-aiplatform.googleapis.com",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 0.5, output: 3, cacheRead: 0.05, cacheWrite: 0 },
+		contextWindow: 1_048_576,
+		maxTokens: 65_536,
+	});
 const hello: Context = { messages: [userMsg("Hello")] };
 
 describe("google-vertex env auth", () => {
@@ -336,7 +350,7 @@ describe("google-vertex env auth", () => {
 					GOOGLE_CLOUD_API_KEY: undefined,
 				},
 				async () => {
-					await complete(getBundledModel("google-vertex", "gemini-3-flash-preview"), hello, {
+					await complete(vertexGemini(), hello, {
 						apiKey: "<authenticated>",
 						signal: AbortSignal.abort(),
 					});
@@ -353,7 +367,7 @@ describe("google-vertex env auth", () => {
 		const controller = new AbortController();
 		const { promise, resolve } = Promise.withResolvers<unknown>();
 		const events = stream(
-			getBundledModel("google-vertex", "gemini-3-flash-preview"),
+			vertexGemini(),
 			{ ...hello, systemPrompt: ["Primary instruction.", "Secondary instruction."] },
 			{
 				apiKey: "vertex-test-key",
@@ -375,7 +389,7 @@ describe("google-vertex env auth", () => {
 
 	it("allows explicit Vertex API keys without requiring project or location", async () => {
 		await withVertexEnv({}, async () => {
-			const response = await complete(getBundledModel("google-vertex", "gemini-3-flash-preview"), hello, {
+			const response = await complete(vertexGemini(), hello, {
 				apiKey: "vertex-test-key",
 				signal: AbortSignal.abort(),
 			});
@@ -551,7 +565,19 @@ describe("Generate E2E Tests", () => {
 	describeE2E(
 		"Gemini Provider (gemini-2.5-flash)",
 		e2eApiKey("GEMINI_API_KEY"),
-		() => getBundledModel("google", "gemini-2.5-flash"),
+		() =>
+			buildModel({
+				id: "gemini-2.5-flash",
+				name: "Gemini 2.5 Flash",
+				api: "google-generative-ai",
+				provider: "google",
+				baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+				reasoning: true,
+				input: ["text", "image"],
+				cost: { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 },
+				contextWindow: 1_048_576,
+				maxTokens: 65_536,
+			}),
 		{
 			basic: {},
 			tools: {},
@@ -566,7 +592,6 @@ describe("Generate E2E Tests", () => {
 	const vertexProject = e2eApiKey("GOOGLE_CLOUD_PROJECT") || e2eApiKey("GCLOUD_PROJECT");
 	const vertexLocation = e2eApiKey("GOOGLE_CLOUD_LOCATION");
 	const vertex = { project: vertexProject, location: vertexLocation } as const;
-	const vertexGemini = () => getBundledModel("google-vertex", "gemini-3-flash-preview");
 	describeE2E("Google Vertex Provider with API key", vertexApiKey, vertexGemini, { basic: { apiKey: vertexApiKey } });
 	describeE2E("Google Vertex Provider (gemini-3-flash-preview)", vertexProject && vertexLocation, vertexGemini, {
 		basic: vertex,

@@ -141,13 +141,92 @@ export function modelLimitsFor(provider: string, model: string): { context?: num
 }
 
 /**
+ * Every `exclude-models` rule for one provider key, merged at module load
+ * (rules OR together). Matching is against the lowercased model id, exactly as
+ * `matchesList(match, lower, lower)` would compare it.
+ */
+interface ExcludeMatcher {
+	/** A glob made only of `*` matches every id: the whole roster is excluded. */
+	all: boolean;
+	exact: Set<string>;
+	prefix: string[];
+	substring: string[];
+	token: Set<string>;
+	glob: string[];
+}
+
+const WILDCARD_PROVIDER = "*";
+
+function isMatchAllGlob(pattern: string): boolean {
+	for (let i = 0; i < pattern.length; i++) {
+		if (pattern.charCodeAt(i) !== 42 /* * */) return false;
+	}
+	return true;
+}
+
+function buildExcludeIndex(): Map<string, ExcludeMatcher> {
+	const index = new Map<string, ExcludeMatcher>();
+	for (const rule of behavior.excludeModels) {
+		let matcher = index.get(rule.provider);
+		if (!matcher) {
+			matcher = { all: false, exact: new Set(), prefix: [], substring: [], token: new Set(), glob: [] };
+			index.set(rule.provider, matcher);
+		}
+		const { exact, prefix, substring, token, glob }: CompiledMatchList = rule.match;
+		if (exact) for (const value of exact) matcher.exact.add(value);
+		if (prefix) matcher.prefix.push(...prefix);
+		if (substring) matcher.substring.push(...substring);
+		if (token) for (const value of token) matcher.token.add(value);
+		if (glob) {
+			for (const pattern of glob) {
+				if (isMatchAllGlob(pattern)) matcher.all = true;
+				else matcher.glob.push(pattern);
+			}
+		}
+	}
+	return index;
+}
+
+const excludeIndex = buildExcludeIndex();
+const wildcardExclude = excludeIndex.get(WILDCARD_PROVIDER);
+
+/** Whether any `[a-z0-9]+` run of `lower` is a declared token (tokens are non-empty). */
+function hasToken(tokens: Set<string>, lower: string): boolean {
+	let start = -1;
+	for (let i = 0; i <= lower.length; i++) {
+		const code = i < lower.length ? lower.charCodeAt(i) : -1;
+		if ((code >= 97 && code <= 122) || (code >= 48 && code <= 57)) {
+			if (start < 0) start = i;
+		} else if (start >= 0) {
+			if (tokens.has(lower.slice(start, i))) return true;
+			start = -1;
+		}
+	}
+	return false;
+}
+
+function excludeMatches(matcher: ExcludeMatcher, lower: string): boolean {
+	if (matcher.all || matcher.exact.has(lower)) return true;
+	for (const prefix of matcher.prefix) if (lower.startsWith(prefix)) return true;
+	for (const sub of matcher.substring) if (lower.includes(sub)) return true;
+	if (matcher.token.size > 0 && hasToken(matcher.token, lower)) return true;
+	for (const pattern of matcher.glob) if (globMatch(pattern, lower)) return true;
+	return false;
+}
+
+/**
  * Whether a provider roster entry is a declared non-chat/unsupported SKU. A rule
- * whose provider is `*` applies to every provider.
+ * whose provider is `*` applies to every provider. Rules are indexed by provider
+ * once at load, so a call checks only its provider's and the wildcard matchers.
  */
 export function isExcludedModel(provider: string, model: string): boolean {
+	const matcher = excludeIndex.get(provider);
+	if (matcher?.all) return true;
+	if (matcher === undefined && wildcardExclude === undefined) return false;
 	const lower = model.toLowerCase();
-	return behavior.excludeModels.some(
-		rule => (rule.provider === "*" || rule.provider === provider) && matchesList(rule.match, lower, lower),
+	return (
+		(matcher !== undefined && excludeMatches(matcher, lower)) ||
+		(wildcardExclude !== undefined && matcher !== wildcardExclude && excludeMatches(wildcardExclude, lower))
 	);
 }
 

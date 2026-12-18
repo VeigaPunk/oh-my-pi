@@ -316,7 +316,9 @@ describe("ModelRegistry runtime discovery", () => {
 		);
 		expect(templated).toBeDefined();
 		const credentials = { ["api" + "Key"]: "vertex-token" };
-		writeRawModelsJson({ "google-vertex": { ...credentials } });
+		// A row on the `google-vertex` api carrying the same template: the api, not the URL, decides.
+		const native = { baseUrl: templated!.baseUrl, api: "google-vertex", models: [{ id: "acme-vertex-native" }] };
+		writeRawModelsJson({ "google-vertex": { ...credentials }, "acme-vertex": { ...credentials, ...native } });
 		const newRegistry = () =>
 			new ModelRegistry(authStorage, modelsJsonPath, { fetch: async () => Response.json({}) });
 
@@ -327,9 +329,9 @@ describe("ModelRegistry runtime discovery", () => {
 		using _cloudLocation = withEnv("GOOGLE_CLOUD_LOCATION", undefined);
 		using _location = withEnv("VERTEX_LOCATION", undefined);
 		expect(newRegistry().find("google-vertex", templated!.id)).toBeUndefined();
-		// Gemini rows address Vertex without the template: their api composes the
-		// URL, and an API key reaches the global endpoint with no project at all.
-		expect(newRegistry().find("google-vertex", "gemini-3.1-pro-preview")).toBeDefined();
+		// `google-vertex` api rows address Vertex without the template: their api composes
+		// the URL, and an API key reaches the global endpoint with no project at all.
+		expect(newRegistry().find("acme-vertex", "acme-vertex-native")).toBeDefined();
 
 		// Control: the two variables the request path reads make the same row usable, so it is offered.
 		using _setProject = withEnv("GOOGLE_CLOUD_PROJECT", "a-project");
@@ -1895,12 +1897,12 @@ describe("ModelRegistry runtime discovery", () => {
 		const cases: [Json, number, number?][] = [
 			[{ id: "context-length", context_length: 16385 }, 16385, 16385],
 			[{ id: "no-limits" }, 32_768, 128_000],
-			// The bundled reference advertises 65,536 output tokens; the row's cap wins.
+			// The bundled reference advertises 128,000 output tokens; the row's cap wins.
 			[
 				{
-					id: "gemini-4-argon",
-					context_length: 1_048_576,
-					top_provider: { context_length: 1_048_576, max_completion_tokens: 32_768 },
+					id: "claude-opus-4-6",
+					context_length: 1_000_000,
+					top_provider: { context_length: 1_000_000, max_completion_tokens: 32_768 },
 				},
 				32_768,
 			],
@@ -2338,13 +2340,13 @@ describe("ModelRegistry runtime discovery", () => {
 	test("openai-models-list discovery locks reasoning on for a mandatory reasoning object without a ladder", async () => {
 		// Like the OpenRouter catalog mapper, `reasoning: { mandatory: true }` keeps the ladder the row would otherwise get.
 		const [silent] = await discoverRows([{ id: "gpt-5" }]);
-		const [lockedSilent] = await discoverRows([{ id: "gemini-3-pro" }]);
+		const [lockedSilent] = await discoverRows([{ id: "o3" }]);
 		const models = await discoverRows([
 			{ id: "gpt-5", reasoning: { mandatory: true } },
 			{ id: "acme-native", reasoning: true },
 			{ id: "acme-mandatory", reasoning: { mandatory: true } },
 			{ id: "acme-mandatory-vetoed", reasoning_required: false, reasoning: { mandatory: true } },
-			{ id: "gemini-3-pro", reasoning_required: false, reasoning: { mandatory: true } },
+			{ id: "o3", reasoning_required: false, reasoning: { mandatory: true } },
 		]);
 		const find = (id: string) => models.find(model => model.id === id);
 
@@ -2362,9 +2364,9 @@ describe("ModelRegistry runtime discovery", () => {
 			thinking: { efforts: native?.thinking?.efforts, requiresEffort: true },
 		});
 		expect(mandatory?.thinking?.unverified).not.toBe(true);
-		// A flat `reasoning_required: false` outranks `mandatory` and the catalog lock `gemini-3-pro` keeps when silent.
+		// A flat `reasoning_required: false` outranks `mandatory` and the catalog lock `o3` keeps when silent.
 		expect(lockedSilent?.thinking?.requiresEffort).toBe(true);
-		expect(find("gemini-3-pro")?.thinking?.requiresEffort).toBe(false);
+		expect(find("o3")?.thinking?.requiresEffort).toBe(false);
 		expect(find("acme-mandatory-vetoed")?.thinking?.requiresEffort).toBe(false);
 	});
 

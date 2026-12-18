@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { type AssistantMessage, Effort, type FetchImpl, streamSimple } from "@oh-my-pi/pi-ai";
 import * as AIError from "@oh-my-pi/pi-ai/error";
 import type { InteractionsRequest } from "@oh-my-pi/pi-ai/providers/google-interactions";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { createSettingsAwareStreamFn } from "@oh-my-pi/pi-coding-agent/session/settings-stream-fn";
 import { stubTool, useSessionHarness } from "./helpers/agent-session-9";
@@ -43,8 +43,25 @@ it("continues after committed text instead of stopping on a text-only stream sta
 });
 
 it("continues after a quiet Google AI Ultra response without replaying streamed text or unfinished tools", async () => {
-	const model = getBundledModel("google-ai-ultra", "gemini-4-neon");
-	if (!model) throw new Error("Expected bundled Google AI Ultra Gemini 4 Neon");
+	// Google AI Ultra Gemini 4 Neon over the Interactions API; no longer bundled, so built from its former row.
+	const model = buildModel({
+		id: "gemini-4-neon",
+		name: "Gemini 4 Neon",
+		api: "google-interactions",
+		provider: "google-ai-ultra",
+		baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+		reasoning: true,
+		input: ["text", "image"],
+		cost: { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 0 },
+		contextWindow: 1_048_576,
+		maxTokens: 65_536,
+		thinking: {
+			mode: "effort",
+			efforts: [Effort.Low, Effort.Medium, Effort.High, Effort.XHigh],
+			defaultLevel: Effort.High,
+			requiresEffort: true,
+		},
+	});
 	const frame = (eventType: string, payload: Record<string, unknown>) =>
 		`event: ${eventType}\ndata: ${JSON.stringify({ ...payload, event_type: eventType })}\n\n`;
 	const textDelta = (text: string) => frame("step.delta", { index: 0, delta: { type: "text", text } });

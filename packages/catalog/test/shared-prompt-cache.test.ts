@@ -15,7 +15,13 @@ const expectShared = (models: Model[], expected: boolean) => {
 	for (const model of models) expect(shared(model), label(model)).toBe(expected);
 };
 const go = (id: string) => getBundledModel("opencode-go", id);
-const muse = getBundledModel("muse-code", "muse-spark-1.3-contributor");
+/**
+ * Operator policy keeps every Muse id and the Muse Code provider out of the bundle and every roster, but the
+ * compat rules still describe those lanes for an explicitly configured route. A verified Go Responses row
+ * re-addressed as a Muse id supplies the wire facts the policy keys on (provider, api, id, reasoning).
+ */
+const museRoute = (provider: string, id: string): Model => ({ ...go("gpt-6-luna"), provider, id });
+const muse = museRoute("muse-code", "muse-spark-1.3-contributor");
 
 describe("task sibling prompt-cache opt-in", () => {
 	test("enables the six exact Spark and Wonder models only on the Muse Code Responses route", async () => {
@@ -23,12 +29,13 @@ describe("task sibling prompt-cache opt-in", () => {
 			id,
 			`${id}-contributor`,
 		]);
+		// Live Muse Code discovery serves nothing under the exclusion policy.
 		const options = museCodeModelManagerOptions({
 			apiKey: "test-key",
 			fetch: listFetch(ids.map(id => ({ id }))).fetch,
 		});
-		const models = ((await options.fetchDynamicModels?.()) ?? []).map(spec => buildModel(spec));
-		expect(models.map(model => model.id).sort()).toEqual([...ids].sort());
+		expect(((await options.fetchDynamicModels?.()) ?? []).map(spec => buildModel(spec))).toEqual([]);
+		const models = ids.map(id => ({ ...muse, id }));
 		expectShared(models, true);
 		expectShared(
 			[
@@ -58,7 +65,13 @@ describe("task sibling prompt-cache opt-in", () => {
 		const completions = ["deepseek-v4-pro", "omen-alpha"];
 		// Live Go discovery serves `omen-alpha` without a bundled row; the verified sibling on the same
 		// Completions lane supplies the wire facts.
-		const laneModel = (id: string): Model => (id === "omen-alpha" ? { ...go("deepseek-v4-pro"), id } : go(id));
+		// The Muse Contributor ids are no longer bundled; their verified Responses sibling supplies the wire facts.
+		const laneModel = (id: string): Model =>
+			id === "omen-alpha"
+				? { ...go("deepseek-v4-pro"), id }
+				: id.startsWith("muse-")
+					? museRoute("opencode-go", id)
+					: go(id);
 		const optedIn = [...responses, ...completions].map(laneModel);
 		expectShared(optedIn, true);
 		// The opt-in matches the lane each id was measured on; the same id on any other wire stays off.
@@ -72,12 +85,11 @@ describe("task sibling prompt-cache opt-in", () => {
 		expectShared(
 			[
 				// Gateway-only standard ids: only Contributor 1.3 and 1.2 were exactly lane-verified.
-				{ ...go("muse-spark-1.3-contributor"), id: "muse-spark-1.3" },
-				{ ...go("muse-spark-1.2-contributor"), id: "muse-spark-1.2" },
-				// Zen shares the gateway family but is not opted in.
-				...["claude-haiku-5-5", "kimi-k2.7-code", "muse-spark-1.3-contributor-free"].map(id =>
-					getBundledModel("opencode-zen", id),
-				),
+				museRoute("opencode-go", "muse-spark-1.3"),
+				museRoute("opencode-go", "muse-spark-1.2"),
+				// Zen shares the gateway family but is not opted in, even on the ids Go verified.
+				...["claude-haiku-5-5", "kimi-k2.7-code", "gpt-6-luna"].map(id => getBundledModel("opencode-zen", id)),
+				museRoute("opencode-zen", "muse-spark-1.3-contributor-free"),
 				// Native Muse keeps only its six opted-in Spark and Wonder lanes.
 				{ ...muse, id: "muse-spark-1.2-contributor" },
 			],

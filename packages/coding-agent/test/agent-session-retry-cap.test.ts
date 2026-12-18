@@ -49,7 +49,7 @@ const RETRY_CAP_MOCK_API_SOURCE = "agent-session-retry-cap-test";
 const GPT5 = "openai/gpt-5";
 const GPT55 = "openai/gpt-5.5";
 const CODEX = "openai-codex/gpt-5.6-sol";
-const GEMINI = "google/gemini-3.7-flash";
+const GEMMA = "google/gemma-4-31b-it";
 const GO_FLASH = "opencode-go/deepseek-v4-flash";
 const GO_PRO = "opencode-go/deepseek-v4-pro";
 const DAY = 24 * 3_600_000;
@@ -663,7 +663,7 @@ describe("AgentSession retry delay cap", () => {
 			maxDelayMs: 1_500_000,
 			outcome: "fallback",
 		},
-	])("Gemini quota $name", async ({ maxDelayMs, outcome }) => {
+	])("Google quota $name", async ({ maxDelayMs, outcome }) => {
 		authStorage.keys.setRuntime("openai", "openai-test-key");
 		const quotaError = `Google API error (429): ${JSON.stringify({
 			error: {
@@ -681,7 +681,7 @@ describe("AgentSession retry delay cap", () => {
 			},
 		})}`;
 		const { session, requested, times, events } = await run({
-			model: GEMINI,
+			model: GEMMA,
 			replies: [{ throw: quotaError }, { content: ["Recovered"] }],
 			settings: {
 				"retry.maxDelayMs": maxDelayMs,
@@ -689,12 +689,12 @@ describe("AgentSession retry delay cap", () => {
 				"retry.waitForUsageReset": outcome === "opt-in",
 				"retry.modelFallback": outcome === "fallback",
 				"retry.fallbackOn": "usage-limit",
-				"retry.fallbackChains": { [GEMINI]: [MINI] },
+				"retry.fallbackChains": { [GEMMA]: [MINI] },
 			},
 		});
 
 		if (outcome === "fail") {
-			expect(requested).toEqual([GEMINI]);
+			expect(requested).toEqual([GEMMA]);
 			expect(events("auto_retry_start")).toHaveLength(0);
 			expect(events("auto_retry_end")).toEqual([
 				expect.objectContaining({
@@ -704,7 +704,7 @@ describe("AgentSession retry delay cap", () => {
 			]);
 			return;
 		}
-		expect(requested).toEqual([GEMINI, outcome === "fallback" ? MINI : GEMINI]);
+		expect(requested).toEqual([GEMMA, outcome === "fallback" ? MINI : GEMMA]);
 		expect(events("auto_retry_start")).toEqual([
 			expect.objectContaining({ delayMs: outcome === "fallback" ? 0 : 1_800_000 }),
 		]);
@@ -1759,7 +1759,7 @@ describe("AgentSession retry delay cap", () => {
 	it.each([
 		{
 			name: "OpenRouter stream closes",
-			model: "openrouter/~google/gemini-flash-latest",
+			model: "openrouter/~deepseek/deepseek-flash-latest",
 			errorMessage: "server_error: stream closed with reason: error",
 		},
 		{

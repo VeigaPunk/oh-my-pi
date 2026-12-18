@@ -3,6 +3,7 @@ import type { StreamFn } from "@oh-my-pi/pi-agent-core";
 import { type Context, type Model, type SimpleStreamOptions, streamSimple } from "@oh-my-pi/pi-ai";
 import { configureProviderStoreResponses } from "@oh-my-pi/pi-ai/providers/openai-responses-state";
 import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { bindEffects } from "@oh-my-pi/pi-coding-agent/config/registry";
@@ -204,7 +205,18 @@ describe("createSettingsAwareStreamFn", () => {
 
 	it("fits the output cap at the called model's prices, not an earlier model's", () => {
 		// Gemini bills any image a flat 1,120 tokens; GPT-6.1 bills this one 4,763.
-		const gemini = getBundledModel("google", "gemini-3-pro-preview") as Model;
+		const gemini = buildModel({
+			id: "gemini-3-pro-preview",
+			name: "Gemini 3 Pro Preview",
+			api: "google-generative-ai",
+			provider: "google",
+			baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 0 },
+			contextWindow: 1_048_576,
+			maxTokens: 65_536,
+		}) as Model;
 		const codex: Model = { ...getBundledModel("openai-codex", "gpt-6.1-sol"), contextWindow: 10_000 };
 		const image = { type: "image", data: pngWithSize(2000, 2000), mimeType: "image/png", detail: "original" };
 		const context = { messages: [{ role: "user", content: [image], timestamp: 0 }] } as unknown as Context;
@@ -313,8 +325,19 @@ describe("createSettingsAwareStreamFn", () => {
 	});
 
 	describe("providers.muse-code.storeResponses (opt-in)", () => {
-		const museModel = getBundledModel("muse-code", "muse-spark-1.3");
-		if (!museModel) throw new Error("Expected bundled muse-code model");
+		// Muse rows left the bundled catalog; the muse-code provider rules still opt it into stored responses.
+		const museModel = buildModel({
+			id: "muse-spark-1.3",
+			name: "Muse Spark 1.3",
+			api: "openai-responses",
+			provider: "muse-code",
+			baseUrl: "https://api.meta.ai/v1",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 1.25, output: 4.25, cacheRead: 0.15, cacheWrite: 0 },
+			contextWindow: 1_048_576,
+			maxTokens: 131_072,
+		}) as Model;
 		const museCredential = JSON.stringify({ oauthAccessToken: "meta-access", apiKey: "LLM|key" });
 		const message = {
 			id: "msg_1",

@@ -42,7 +42,7 @@ const sources = [
 		[17, 23, 391, "Vienna", "Tokyo", 18],
 		"signature_abc123",
 	),
-	handoff({ api: "google-generative-ai", provider: "google", model: "gemini-2.5-flash" }, "call_gemini_123", [
+	handoff({ api: "google-generative-ai", provider: "google", model: "gemma-4-31b-it" }, "call_gemma_123", [
 		19,
 		24,
 		456,
@@ -85,7 +85,7 @@ const sources = [
 
 const targets = [
 	["ANTHROPIC_API_KEY", getBundledModel("anthropic", "claude-haiku-4-5-20251001")],
-	["GEMINI_API_KEY", getBundledModel("google", "gemini-2.5-flash")],
+	["GEMINI_API_KEY", getBundledModel("google", "gemma-4-31b-it")],
 	["OPENAI_API_KEY", gpt4oMini],
 	["OPENAI_API_KEY", getBundledModel("openai", "gpt-5-mini")],
 	["MISTRAL_API_KEY", getBundledModel("mistral", "devstral-medium-latest")],

@@ -32,7 +32,17 @@ const RUNTIME_ONLY_PROVIDERS = new Set([
 	"cloudflare-workers-ai",
 	// User-configured models.yml provider: the NousResearch inference API.
 	"nous",
+	// Unbundled by operator policy (2026-12-15) but still wired at runtime: auth/<id>.kdl login and
+	// providers/<id>.kdl wire compat; google-ai-ultra through pi-ai's OAuth/usage registry, meta and
+	// muse-code through meta/museCode ModelManagerOptions discovery, whose rows runtime/behavior.kdl
+	// `exclude-models` then drops.
+	"google-ai-ultra",
+	"meta",
+	"muse-code",
 ]);
+
+/** `exclude-models provider="*"` applies to every provider (`isExcludedModel`); no other list accepts it. */
+const WILDCARD_PROVIDER = "*";
 
 function collectReferencedProviders(): Map<string, string> {
 	const referenced = new Map<string, string>();
@@ -72,7 +82,10 @@ function collectReferencedProviders(): Map<string, string> {
 		behavior.pricingPeers,
 	];
 	for (const list of lists) {
-		for (const entry of list) referenced.set(entry.provider, "behavior");
+		for (const entry of list) {
+			if (entry.provider === WILDCARD_PROVIDER && list === behavior.excludeModels) continue;
+			referenced.set(entry.provider, "behavior");
+		}
 	}
 	return referenced;
 }

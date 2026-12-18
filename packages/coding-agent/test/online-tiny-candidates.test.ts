@@ -9,9 +9,9 @@ import {
 } from "@oh-my-pi/pi-coding-agent/tiny/online-candidates";
 
 const localTiny = getBundledModel("local", "lfm2.5-230m")!;
-const primary = getBundledModel("google", "gemini-3.5-flash")!;
+const primary = getBundledModel("anthropic", "claude-sonnet-5")!;
 const secondary = getBundledModel("openai", "gpt-4o-mini")!;
-const fallback = getBundledModel("google-vertex", "gemini-3.5-flash")!;
+const fallback = getBundledModel("github-copilot", "claude-sonnet-5")!;
 const models = [primary, secondary, fallback];
 const primarySelector = `${primary.provider}/${primary.id}`;
 const localTinySelector = `${localTiny.provider}/${localTiny.id}`;
@@ -19,8 +19,8 @@ const secondarySelector = `${secondary.provider}/${secondary.id}`;
 const fallbackSelector = `${fallback.provider}/${fallback.id}`;
 
 const roles = ["tiny", "smol"];
-const routed = getBundledModel("openrouter", "google/gemini-3.5-flash")!;
-const openrouter = "openrouter/google/gemini-3.5-flash";
+const routed = getBundledModel("openrouter", "anthropic/claude-sonnet-5")!;
+const openrouter = "openrouter/anthropic/claude-sonnet-5";
 
 function candidates(
 	chains: Record<string, string[]>,
@@ -82,7 +82,7 @@ describe("online tiny fallback candidates", () => {
 			{ [primarySelector]: [fallbackSelector], tiny: [secondarySelector], default: [] },
 			models,
 		],
-		["wildcard uses current model id", { tiny: ["google-vertex/*"] }, models],
+		["wildcard uses current model id", { tiny: ["github-copilot/*"] }, models],
 		[
 			"ignore default if both role chains exist",
 			{ tiny: [secondarySelector], smol: [], default: [fallbackSelector] },
@@ -118,7 +118,7 @@ describe("online tiny fallback candidates", () => {
 
 	it("uses the most specific wildcard key for a routed model", () => {
 		const matches = routedCandidates(
-			{ "openrouter/*": [secondarySelector], "openrouter/google/*": ["google-vertex/*"] },
+			{ "openrouter/*": [secondarySelector], "openrouter/anthropic/*": ["github-copilot/*"] },
 			`${openrouter}@cerebras`,
 		);
 		expect(matches.map(candidate => formatModelStringWithRouting(candidate.model))).toEqual([

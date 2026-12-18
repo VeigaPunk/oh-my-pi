@@ -629,8 +629,16 @@ describe("OpenCode provider discovery", () => {
 	test("drops cached Gemini 3.7 Flash effort metadata but keeps bundled drop-listed rows when refresh fails (#10543)", async () => {
 		await withTempDir(async dir => {
 			const options = opencodeZenModelManagerOptions({ apiKey: "zen-account-key" });
-			const bundledModels = getBundledModels("opencode-zen");
-			const gemini = bundledModels.find(model => model.id === "gemini-3.7-flash")!;
+			// Gemini is no longer bundled; a gateway-shaped Gemini 3.7 Flash row exercises the cache upgrade.
+			const gemini = buildModel(
+				modelSpec("gemini-3.7-flash", "google-generative-ai", "opencode-zen", {
+					baseUrl: `${ZEN}/google/v1beta`,
+					input: ["text", "image"],
+					contextWindow: 1_048_576,
+					maxTokens: 65_536,
+				}),
+			);
+			const bundledModels = [...getBundledModels("opencode-zen"), gemini];
 			const pickle = bundledModels.find(model => model.id === "big-pickle")!;
 			const staleGemini = {
 				...gemini,
@@ -947,27 +955,6 @@ describe("OpenCode provider discovery", () => {
 			expect(ids(failed.models)).toEqual(expected);
 			for (const strategy of ["online-if-uncached", "offline", "online"] as const) {
 				expect(ids((await resolveProviderModels(managerOptions, strategy)).models), strategy).toEqual(expected);
-			}
-		});
-	});
-
-	test("recovers muse-spark thinking levels from live OpenCode Go discovery", async () => {
-		await withTempDir(async dir => {
-			const options = gateway("opencode-go", ["muse-spark-1.2", "muse-spark-1.2-contributor"], {
-				apiKey: "go-account-key",
-			});
-			const result = await resolveProviderModels(
-				{ ...options, cacheDbPath: path.join(dir, "models.db") },
-				"online-if-uncached",
-			);
-			for (const id of ["muse-spark-1.2", "muse-spark-1.2-contributor"]) {
-				const model = result.models.find(item => item.id === id);
-				expect(model).toMatchObject({
-					api: "openai-responses",
-					reasoning: true,
-					thinking: { efforts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High, Effort.XHigh] },
-				});
-				expect(model?.thinking?.requiresEffort).toBeUndefined();
 			}
 		});
 	});

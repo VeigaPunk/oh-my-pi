@@ -59,7 +59,6 @@ export const NATIVE_CASES: readonly NativeCase[] = [
 	{ model: "inkling", upstream: "fireworks", effort: "medium" },
 	{ model: "nemotron-3.5-super", upstream: "baseten", effort: "high", flag: "nemotron_3_5_super" },
 	{ model: "nemotron-3.5-super", upstream: "baseten", effort: "off", flag: "nemotron_3_5_super" },
-	{ model: "muse-spark-1.2", upstream: "fireworks", effort: "high" },
 	{ model: "beam-1.0", upstream: "baseten", effort: "high", flag: "beam_1_0" },
 	// Responses dialects.
 	{ model: "gpt-5.6-sol", upstream: "openai", effort: "high" },
@@ -75,9 +74,8 @@ export const NATIVE_CASES: readonly NativeCase[] = [
 	{ model: "gpt-6-sol-fast", upstream: "openai", effort: "medium" },
 	{ model: "gpt-6-luna-fast", upstream: "openai", effort: "none" },
 	// No recorded case, since the capture account cannot run them even with
-	// their flags forced on: muse-spark-open (droid 1.1.0 lists no such model
-	// for the account), gpt-6.1-terra (Factory answers 400 "Invalid model ID"),
-	// and both Ultra Fast tiers (no high-cost opt-in; factory-droid-stream.test.ts
+	// their flags forced on: gpt-6.1-terra (Factory answers 400 "Invalid model
+	// ID") and both Ultra Fast tiers (no high-cost opt-in; factory-droid-stream.test.ts
 	// covers their `ultrafast` service tier).
 	{ model: "grok-4.7", upstream: "xai", effort: "high" },
 	// Anthropic Messages dialects.
@@ -111,25 +109,10 @@ export const NATIVE_CASES: readonly NativeCase[] = [
 	{ model: "claude-fable-5", upstream: "anthropic", effort: "high" },
 	{ model: "claude-opus-5-5-fast", upstream: "anthropic", effort: "high" },
 	{ model: "minimax-m2.7", upstream: "fireworks", effort: "high" },
-	// Gemini generateContent dialects.
-	{ model: "gemini-3.8-flash", upstream: "google", effort: "medium" },
-	{ model: "gemini-3.6-flash", upstream: "google", effort: "medium" },
-	{ model: "gemini-3.1-pro-preview", upstream: "google", effort: "low" },
-	{ model: "gemini-4-argon", upstream: "google", effort: "medium" },
-	{ model: "gemini-4-carbon", upstream: "google", effort: "medium" },
 ];
 
 /** Conversation content and per-session values; neither is dialect policy. */
-const CONVERSATION_KEYS = new Set([
-	"messages",
-	"input",
-	"instructions",
-	"system",
-	"tools",
-	"contents",
-	"systemInstruction",
-	"metadata",
-]);
+const CONVERSATION_KEYS = new Set(["messages", "input", "instructions", "system", "tools", "metadata"]);
 const SESSION_KEYS = new Set(["prompt_cache_key", "safety_identifier"]);
 
 /**
@@ -186,7 +169,6 @@ const TOOL_STRUCTURE_KEYS = new Set([
 	"input_schema",
 	"parameters",
 	"function",
-	"functionDeclarations",
 	"cache_control",
 	"defer_loading",
 	"execution",

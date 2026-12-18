@@ -117,9 +117,9 @@ describe("resolveImageTokenization", () => {
 		expect(resolveImageTokenization(getBundledModel("xai-oauth", "grok-4.5"))).toEqual(GPT_PATCH);
 	});
 
-	it("verifies the Google AI Ultra Interactions rate only for bundled models on google-interactions", () => {
+	it("verifies the Google AI Ultra Interactions rate only for measured models on google-interactions", () => {
 		for (const id of ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"]) {
-			expect(resolveImageTokenization(getBundledModel("google-ai-ultra", id))).toEqual({
+			expect(resolveImageTokenization({ provider: "google-ai-ultra", api: "google-interactions", id })).toEqual({
 				regime: "fixed",
 				verified: true,
 				tokens: 1089,
@@ -333,7 +333,7 @@ it.each([
 	["cursor", "claude-opus-5-high", 1024],
 	["cursor", "gpt-5.4-nano", 1024],
 	["cursor", "default", 1024],
-	["cursor", "gemini-3.7-flash", undefined],
+	["cursor", "kimi-k3", undefined],
 	["cursor", "composer-2.5", undefined],
 	["anthropic", "claude-opus-5-5", undefined],
 	["openai-codex", "gpt-6.1-sol", undefined],

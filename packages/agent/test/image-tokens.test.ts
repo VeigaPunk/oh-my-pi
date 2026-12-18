@@ -6,6 +6,7 @@ import {
 } from "@oh-my-pi/pi-agent-core/compaction/openai";
 import { estimateImageTokens } from "@oh-my-pi/pi-agent-core/image-tokens";
 import type { ImageContent, Model, UserMessage } from "@oh-my-pi/pi-ai/types";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 
 /** Base64 PNG whose IHDR declares `width`x`height`; the pixel data is irrelevant to sizing. */
@@ -23,7 +24,7 @@ function pngWithSize(width: number, height: number): string {
 
 const userImages = (content: ImageContent[]): UserMessage => ({ role: "user", content, timestamp: 0 });
 
-function reader(provider: "anthropic" | "google" | "openai-codex", id: string): Model {
+function reader(provider: "anthropic" | "openai-codex", id: string): Model {
 	const model = getBundledModel(provider, id);
 	if (!model) throw new Error(`missing bundled model ${provider}/${id}`);
 	return model as Model;
@@ -49,7 +50,22 @@ describe("image pricing by the reading model", () => {
 		// Claude's 28px patches: ⌈1000/28⌉² = 36².
 		["Claude", reader("anthropic", "claude-opus-5-5"), 1296],
 		// Gemini 3 bills a fixed budget per image.
-		["Gemini", reader("google", "gemini-3-pro-preview"), 1120],
+		[
+			"Gemini",
+			buildModel({
+				id: "gemini-3-pro-preview",
+				name: "Gemini 3 Pro Preview",
+				api: "google-generative-ai",
+				provider: "google",
+				baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+				reasoning: true,
+				input: ["text", "image"],
+				cost: { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 0 },
+				contextWindow: 1_048_576,
+				maxTokens: 65_536,
+			}) as Model,
+			1120,
+		],
 		// No reader keeps the OpenAI wire's estimate: 32px patches × 1.2.
 		["no reader", undefined, 1229],
 	] as const)("a user image costs what %s bills for it", (_reader, model, expected) => {

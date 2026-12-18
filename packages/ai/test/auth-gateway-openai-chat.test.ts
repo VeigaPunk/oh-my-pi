@@ -8,8 +8,8 @@ import {
 import { convertOpenAICodexResponsesTools } from "@oh-my-pi/pi-ai/providers/openai-codex-responses";
 import { transformMessages } from "@oh-my-pi/pi-ai/providers/transform-messages";
 import type { AssistantMessage, AssistantMessageEvent, Model, ToolCall } from "@oh-my-pi/pi-ai/types";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { createCodexModel } from "./helpers";
 import { assistant, eventsFor, rawStream, readSse, streamOf, usage } from "./helpers/tai7";
 
@@ -163,9 +163,30 @@ describe("auth-gateway openai-chat: parseRequest", () => {
 				replayed?.role === "assistant" ? replayed.content.find(part => part.type === "toolCall") : undefined;
 			return toolCall?.type === "toolCall" ? toolCall.thoughtSignature : undefined;
 		};
-		const nativeModel = getBundledModel("google", "gemini-2.5-pro");
-		const compatibleModel = getBundledModel("kilo", "google/gemini-2.5-pro");
-		if (!nativeModel || !compatibleModel) throw new Error("expected bundled Gemini models");
+		// The bundled catalog no longer ships Gemini; both transports still serve it.
+		const spec = {
+			name: "Gemini 2.5 Pro",
+			reasoning: true,
+			cost: { input: 1.25, output: 10, cacheRead: 0.31, cacheWrite: 0 },
+			contextWindow: 1_048_576,
+			maxTokens: 65_536,
+		} as const;
+		const nativeModel = buildModel({
+			...spec,
+			id: "gemini-2.5-pro",
+			api: "google-generative-ai",
+			provider: "google",
+			baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+			input: ["text", "image"],
+		});
+		const compatibleModel = buildModel({
+			...spec,
+			id: "google/gemini-2.5-pro",
+			api: "openai-completions",
+			provider: "kilo",
+			baseUrl: "https://api.kilo.ai/api/gateway",
+			input: ["text", "image"],
+		});
 		expect(replayedSignature(nativeModel)).toBe(native);
 		expect(JSON.parse(replayedSignature(compatibleModel) ?? "null")).toEqual(compatible);
 	});

@@ -16,7 +16,7 @@ describe("advisor auto thinking level", () => {
 
 	beforeAll(() => {
 		const authStorage = createInMemoryAuthStorage();
-		for (const provider of ["anthropic", "google"]) authStorage.keys.setRuntime(provider, "test-key");
+		for (const provider of ["anthropic", "openrouter"]) authStorage.keys.setRuntime(provider, "test-key");
 		modelRegistry = new ModelRegistry(authStorage);
 	});
 
@@ -128,14 +128,14 @@ describe("advisor auto thinking level", () => {
 	}
 
 	it("retunes an auto advisor after returning from a fixed fallback", async () => {
-		const { s, wire, fellBack } = retryingAdvisor("google/gemini-2.5-flash:minimal");
+		const { s, wire, fellBack } = retryingAdvisor("openrouter/google/gemma-4-31b-it:minimal");
 		const advisor = enable(s, Effort.Low);
 		await s.agent.prompt("quota failover");
 		await fellBack;
-		expect(wire).toEqual([`${model.id}:low`, "gemini-2.5-flash:minimal"]);
+		expect(wire).toEqual([`${model.id}:low`, "google/gemma-4-31b-it:minimal"]);
 		s.setThinkingLevel(Effort.High);
 		await review(s);
-		expect(wire.at(-1)).toBe("gemini-2.5-flash:minimal");
+		expect(wire.at(-1)).toBe("google/gemma-4-31b-it:minimal");
 		vi.spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
 		await review(s, "cooldown expired");
 		expect(wire.at(-1)).toBe(`${model.id}:high`);
@@ -148,7 +148,7 @@ describe("advisor auto thinking level", () => {
 		{ name: "follows the primary while thinking is unverified", unverified: true, revertPolicy: "never" },
 	] as const) {
 		it(`a fixed-effort advisor on an :auto fallback ${name}`, async () => {
-			const provider = "meta";
+			const provider = "auto-fallback";
 			modelRegistry.registerProvider(provider, {
 				api: "openai-completions",
 				apiKey: "test-key",

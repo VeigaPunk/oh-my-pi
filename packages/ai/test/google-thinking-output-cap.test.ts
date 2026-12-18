@@ -2,8 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { streamSimple } from "@oh-my-pi/pi-ai/stream";
 import type { Api, Context, Model, ThinkingBudgets } from "@oh-my-pi/pi-ai/types";
 import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { type GeneratedProvider, getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { captureRequests, userMessage } from "./helpers/uai7";
+import { captureRequests, geminiModel, userMessage } from "./helpers/uai7";
 
 // Gemini counts thinking against `maxOutputTokens`, while a caller's
 // `maxTokens` is the answer budget. A small budget sent as the total cap is
@@ -16,10 +15,9 @@ interface GenerationConfig {
 
 const ctx: Context = { messages: [userMessage("ping")] };
 
-function bundled(provider: GeneratedProvider, id: string): Model<Api> {
-	const model = getBundledModel(provider, id);
-	if (!model) throw new Error(`missing bundled model ${provider}/${id}`);
-	return model;
+/** A Gemini model on `api`, its thinking ladder resolved from the Gemini class rules. */
+function gemini(api: "google-generative-ai" | "google-vertex", id: string, maxTokens: number): Model<Api> {
+	return geminiModel(api, { id, maxTokens, reasoning: true, input: ["text", "image"], contextWindow: 1_048_576 });
 }
 
 async function captureGenerationConfig(
@@ -42,8 +40,8 @@ async function captureGenerationConfig(
 
 describe("Google thinking headroom in maxOutputTokens", () => {
 	it.each([
-		["google-generative-ai level", bundled("google", "gemini-3.1-pro-preview")],
-		["google-vertex level", bundled("google-vertex", "gemini-3.1-pro-preview")],
+		["google-generative-ai level", gemini("google-generative-ai", "gemini-3.1-pro-preview", 65_536)],
+		["google-vertex level", gemini("google-vertex", "gemini-3.1-pro-preview", 65_536)],
 	])("%s adds the effort's thinking estimate on top of the caller budget", async (_name, model) => {
 		const config = await captureGenerationConfig(model, 512);
 
@@ -58,21 +56,17 @@ describe("Google thinking headroom in maxOutputTokens", () => {
 	] as const)(
 		"budgets the answer at the Gemini 2.5 model cap with %s",
 		async (_name, maxTokens, cap, thinkingConfig) => {
-			const config = await captureGenerationConfig({ ...bundled("google", "gemini-2.5-flash"), maxTokens }, 512);
+			const config = await captureGenerationConfig(
+				gemini("google-generative-ai", "gemini-2.5-flash", maxTokens),
+				512,
+			);
 			expect(config).toMatchObject({ maxOutputTokens: cap, thinkingConfig });
 		},
 	);
 
 	it.each([
-		["google-generative-ai", bundled("google", "gemini-2.5-flash")],
-		[
-			"google-vertex",
-			{
-				...bundled("google", "gemini-2.5-flash"),
-				api: "google-vertex",
-				provider: "google-vertex",
-			} satisfies Model<Api>,
-		],
+		["google-generative-ai", gemini("google-generative-ai", "gemini-2.5-flash", 65_536)],
+		["google-vertex", gemini("google-vertex", "gemini-2.5-flash", 65_536)],
 	])("%s keeps headroom for an explicit dynamic budget (-1)", async (_name, model) => {
 		const config = await captureGenerationConfig(model, 512, { thinkingBudgets: { high: -1 } });
 
@@ -83,7 +77,7 @@ describe("Google thinking headroom in maxOutputTokens", () => {
 
 	it("sends no cap when neither the caller nor the model has one", async () => {
 		const config = await captureGenerationConfig(
-			{ ...bundled("google", "gemini-3.1-pro-preview"), maxTokens: null },
+			{ ...gemini("google-generative-ai", "gemini-3.1-pro-preview", 65_536), maxTokens: null },
 			undefined,
 		);
 
@@ -95,8 +89,8 @@ describe("Google thinking headroom in maxOutputTokens", () => {
 describe("Gemini 4 Hydrogen xhigh thinking level", () => {
 	// Google's SDK enum stops at HIGH; clamping xhigh to it silently drops Hydrogen's deepest tier.
 	it.each([
-		["google-generative-ai", bundled("google", "gemini-4-hydrogen")],
-		["google-vertex", bundled("google-vertex", "gemini-4-hydrogen")],
+		["google-generative-ai", gemini("google-generative-ai", "gemini-4-hydrogen", 262_144)],
+		["google-vertex", gemini("google-vertex", "gemini-4-hydrogen", 262_144)],
 	])("%s sends the documented xhigh level", async (_name, model) => {
 		const config = await captureGenerationConfig(model, 512, { reasoning: Effort.XHigh });
 

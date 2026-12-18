@@ -167,4 +167,5 @@ export function assistantTurn(content: AssistantMessage["content"], model: strin
 export const kimiK3 = (): Model<"factory-droid-agent"> => factoryModel("kimi-k3");
 export const gptTerra = (): Model<"factory-droid-agent"> => factoryModel("gpt-5.6-terra");
 export const sonnet5 = (): Model<"factory-droid-agent"> => factoryModel("claude-sonnet-5");
-export const gemini = (): Model<"factory-droid-agent"> => factoryModel("gemini-3.1-pro-preview");
+/** The Factory roster's surviving `google-generate` wire model. */
+export const gemini = (): Model<"factory-droid-agent"> => factoryModel("garnet-07-15");

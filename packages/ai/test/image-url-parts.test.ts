@@ -6,6 +6,7 @@ import { convertAnthropicMessages } from "@oh-my-pi/pi-ai/providers/anthropic";
 import { convertMessages as convertGoogleMessages } from "@oh-my-pi/pi-ai/providers/google-shared";
 import { convertResponsesInputContent } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import type { ImageContent, Model, ProviderFileReference } from "@oh-my-pi/pi-ai/types";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { assistantMessage, gpt4oMini, toolResult } from "./helpers/tai8";
 import { scriptedChat, userMessage } from "./helpers/uai7";
@@ -17,7 +18,19 @@ const decorated = { ...image, url: BLOB_URL };
 const text = { type: "text", text: "what is in these?" } as const;
 const images = [text, decorated, image];
 const anthropic = getBundledModel("anthropic", "claude-sonnet-4-5") as Model<"anthropic-messages">;
-const google = getBundledModel("google", "gemini-2.5-flash") as Model<"google-generative-ai">;
+// The bundled catalog no longer ships Gemini; the google wire still converts for it.
+const google = buildModel({
+	id: "gemini-2.5-flash",
+	name: "Gemini 2.5 Flash",
+	api: "google-generative-ai",
+	provider: "google",
+	baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+	reasoning: true,
+	input: ["text", "image"],
+	cost: { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 },
+	contextWindow: 1_048_576,
+	maxTokens: 65_536,
+});
 const providerImage = (providerFile: ProviderFileReference) => ({ ...decorated, providerFile });
 
 function anthropicImages(...inputs: ImageContent[]) {

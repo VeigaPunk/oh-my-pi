@@ -2011,7 +2011,9 @@ export class ModelRegistry {
 		this.#configError = configError;
 		this.#keylessProviders = keylessProviders;
 		this.#discoverableProviders = discoverableProviders;
-		this.#customModelOverlays = customModels;
+		// Explicit models.yml rows bypass discovery and the bundle, so the roster
+		// exclusion policy is applied here once, before any projection reads them.
+		this.#customModelOverlays = customModels.filter(model => !isExcludedModel(model.provider, model.id));
 		this.#providerOverrides = this.#internProviderOverrides(overrides);
 		this.#modelOverrides = modelOverrides;
 
@@ -2198,7 +2200,8 @@ export class ModelRegistry {
 				this.#warnModelModifierFailure(providerName, error instanceof Error ? error.message : String(error));
 			}
 		}
-		return projected;
+		// A hook may synthesize rows for any provider; they obey the roster exclusion policy too.
+		return projected === models ? models : projected.filter(model => !isExcludedModel(model.provider, model.id));
 	}
 
 	/**
@@ -4813,9 +4816,11 @@ export class ModelRegistry {
 
 	#applyHardcodedModelPolicies(models: Model<Api>[]): Model<Api>[] {
 		const inputs = this.#hardcodedPolicyInputs();
-		return models
-			.filter(model => !isExcludedModel(model.provider, model.id))
-			.map(model => this.#applyHardcodedModelPolicy(model, inputs));
+		const kept: Model<Api>[] = [];
+		for (const model of models) {
+			if (!isExcludedModel(model.provider, model.id)) kept.push(this.#applyHardcodedModelPolicy(model, inputs));
+		}
+		return kept;
 	}
 
 	/** The settings and clock {@link #applyHardcodedModelPolicy} reads, captured once per composition. */
@@ -6082,7 +6087,7 @@ export class ModelRegistry {
 				if (!overlay) {
 					throw new Error(`Provider ${providerName}, model ${modelDef.id}: no "api" specified.`);
 				}
-				newOverlays.push(overlay);
+				if (!isExcludedModel(overlay.provider, overlay.id)) newOverlays.push(overlay);
 			}
 			// Store as runtime overlays so they survive #reloadStaticModels()
 			this.#runtimeModelOverlays = this.#runtimeModelOverlays.filter(m => m.provider !== providerName);

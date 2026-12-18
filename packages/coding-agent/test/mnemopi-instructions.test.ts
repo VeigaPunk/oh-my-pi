@@ -20,7 +20,7 @@ import { TempDir } from "@oh-my-pi/pi-utils";
 import { createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 import { LEAN_STARTUP } from "./helpers/sdk-lean-session";
 
-const model = getBundledModel("muse-code", "muse-spark-1.3-contributor");
+const model = getBundledModel("openai", "gpt-5.4");
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -51,7 +51,7 @@ async function withHarness(
 ): Promise<void> {
 	using dir = TempDir.createSync("mnemopi-instructions-");
 	const auth = createInMemoryAuthStorage();
-	auth.keys.setRuntime("muse-code", "test-key");
+	auth.keys.setRuntime("openai", "test-key");
 	const systemPrompts: string[][] = [];
 	const mock = createMockModel({ handler: { content: [{ type: "text", text: "ok" }] } });
 	const realStreamFactory = settingsStream.createSettingsAwareStreamFn;

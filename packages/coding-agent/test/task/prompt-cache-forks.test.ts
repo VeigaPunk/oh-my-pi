@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "bun:test";
 import type { Context, Model, ProviderSessionState } from "@oh-my-pi/pi-ai";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { parseArgs } from "@oh-my-pi/pi-coding-agent/cli/args";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { CommandController } from "@oh-my-pi/pi-coding-agent/modes/controllers/command-controller";
@@ -12,14 +13,16 @@ import type { SessionHeader } from "@oh-my-pi/pi-coding-agent/session/session-en
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { TerminalLaunchRequest } from "@oh-my-pi/pi-coding-agent/subprocess/terminal-launch";
 import { TempDir } from "@oh-my-pi/pi-utils";
-import {
-	interactiveContext,
-	luna,
-	mockResponsesWire,
-	muse,
-	openMockSession,
-	runTanJob,
-} from "../helpers/Ucodingagen10";
+import { interactiveContext, luna, mockResponsesWire, openMockSession, runTanJob } from "../helpers/Ucodingagen10";
+
+/** A shared-prompt-cache lane (opencode-go Responses opt-in); Codex `luna` is the ineligible lane. */
+const opted = getBundledModel("opencode-go", "gpt-6-luna");
+
+/** Runs a `/tan`; its tiny-model name request is incidental here and would only retry the disabled network. */
+async function runTan(parent: AgentSession, work: string) {
+	vi.spyOn(parent, "generateTitle").mockResolvedValue(null);
+	await runTanJob(parent, work);
+}
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -30,7 +33,7 @@ afterEach(() => {
 async function fixture(settingOverrides: Record<string, unknown> = {}) {
 	const dir = TempDir.createSync("omp-task-cache-forks-");
 	const auth = await AuthStorage.create(dir.join("auth.db"));
-	auth.keys.setRuntime("muse-code", "test-key");
+	auth.keys.setRuntime("opencode-go", "test-key");
 	auth.keys.setRuntime("openai-codex", "test-key");
 	const sessions: AgentSession[] = [];
 	const requests: Array<{
@@ -50,6 +53,7 @@ async function fixture(settingOverrides: Record<string, unknown> = {}) {
 	});
 	async function create(options: sdk.CreateAgentSessionOptions = {}) {
 		const session = await openMockSession(dir, auth, {
+			model: opted,
 			settings,
 			systemPrompt: ["Review the supplied code."],
 			...options,
@@ -97,7 +101,7 @@ it.each([false, true])(
 			taskPromptCacheKey: "parent:task",
 			providerPromptCacheKey: explicit ? "explicit-cache" : undefined,
 		});
-		await h.request(parent, muse, explicit ? "explicit-cache" : "parent:task");
+		await h.request(parent, opted, explicit ? "explicit-cache" : "parent:task");
 		const before = h.requests.at(-1)!;
 		const launches: TerminalLaunchRequest[] = [];
 		const controller = new CommandController(interactiveContext(parent), {
@@ -124,16 +128,16 @@ it.each([false, true])(
 			sessionManager: childManager,
 			providerPromptCacheKey: parsed.providerPromptCacheKey,
 		});
-		await h.request(child, muse, explicit ? "explicit-cache" : "parent:task");
+		await h.request(child, opted, explicit ? "explicit-cache" : "parent:task");
 		expect(h.requests.at(-1)?.sessionId).not.toBe(before.sessionId);
 		expect(h.requests.at(-1)?.state).not.toBe(before.state);
 		await h.request(child, luna, explicit ? "explicit-cache" : undefined);
-		await h.request(child, muse, explicit ? "explicit-cache" : "parent:task");
+		await h.request(child, opted, explicit ? "explicit-cache" : "parent:task");
 		expect(await parent.fork(undefined, { requireIdle: true })).toBe(true);
-		await h.request(parent, muse, explicit ? "explicit-cache" : "parent:task");
+		await h.request(parent, opted, explicit ? "explicit-cache" : "parent:task");
 		expect(h.requests.at(-1)?.sessionId).not.toBe(before.sessionId);
 		await h.request(parent, luna, explicit ? "explicit-cache" : undefined);
-		await h.request(parent, muse, explicit ? "explicit-cache" : "parent:task");
+		await h.request(parent, opted, explicit ? "explicit-cache" : "parent:task");
 		for (const current of [manager, childManager]) {
 			const header = await persistedHeader(current);
 			expect(header.taskPromptCacheKey).toBe("parent:task");
@@ -149,20 +153,20 @@ it.each([false, true])("keeps tan's copied candidate model-gated (explicit=%s)",
 		taskPromptCacheKey: "parent:task",
 		providerPromptCacheKey: explicit ? "explicit-cache" : undefined,
 	});
-	await h.request(parent, muse, explicit ? "explicit-cache" : "parent:task");
+	await h.request(parent, opted, explicit ? "explicit-cache" : "parent:task");
 	const parentRequest = h.requests.at(-1)!;
 	const realCreate = sdk.createAgentSession;
 	vi.spyOn(sdk, "createAgentSession").mockImplementation(async options => {
 		const created = await realCreate(options);
 		h.sessions.push(created.session);
-		await h.request(created.session, muse, explicit ? "explicit-cache" : "parent:task");
+		await h.request(created.session, opted, explicit ? "explicit-cache" : "parent:task");
 		expect(h.requests.at(-1)?.sessionId).not.toBe(parentRequest.sessionId);
 		expect(h.requests.at(-1)?.state).not.toBe(parentRequest.state);
 		await h.request(created.session, luna, explicit ? "explicit-cache" : undefined);
-		await h.request(created.session, muse, explicit ? "explicit-cache" : "parent:task");
+		await h.request(created.session, opted, explicit ? "explicit-cache" : "parent:task");
 		return created;
 	});
-	await runTanJob(parent, "Review another file");
+	await runTan(parent, "Review another file");
 	expect(h.requests).toHaveLength(5);
 });
 
@@ -179,9 +183,9 @@ it("sends a tan's first request with the interactive parent's system prompt and 
 		tuiTranscript: true,
 		toolNames: ["read", "bash", "edit", "ask", "eval", "glob", "grep", "find", "task", "wait", "write"],
 	});
-	await h.request(parent, muse, undefined);
+	await h.request(parent, opted, undefined);
 	const parentRequest = h.requests.at(-1)!;
-	await runTanJob(parent, "Review another file");
+	await runTan(parent, "Review another file");
 	const tanRequest = h.requests.at(-1)!;
 	expect(tanRequest).not.toBe(parentRequest);
 	// Any byte of drift ahead of the transcript misses the provider's prompt cache and,
@@ -194,7 +198,7 @@ it("restores automatic affinity from disk without promoting a legacy fork fallba
 	await using h = await fixture();
 	const manager = SessionManager.create(h.dir.path(), h.dir.join("parent"));
 	const seed = await h.create({ sessionManager: manager });
-	await h.request(seed, muse, undefined);
+	await h.request(seed, opted, undefined);
 	await seed.fork();
 	const inherited = manager.getHeader()?.providerPromptCacheKey;
 	expect(inherited).toBeDefined();
@@ -206,21 +210,21 @@ it("restores automatic affinity from disk without promoting a legacy fork fallba
 		providerPromptCacheKey: inherited,
 		providerPromptCacheKeySource: "fork",
 	});
-	await h.request(seeded, muse, "restored:task");
+	await h.request(seeded, opted, "restored:task");
 	expect((await persistedHeader(reopened)).providerPromptCacheKey).toBeUndefined();
 	await seeded.dispose();
 	const restored = await h.create({
 		sessionManager: await SessionManager.open(reopened.getSessionFile()!, h.dir.path()),
 	});
-	await h.request(restored, muse, "restored:task");
+	await h.request(restored, opted, "restored:task");
 	await h.request(restored, luna, undefined);
-	await h.request(restored, muse, "restored:task");
+	await h.request(restored, opted, "restored:task");
 	await restored.dispose();
 	const overridden = await h.create({
 		sessionManager: await SessionManager.open(reopened.getSessionFile()!, h.dir.path()),
 		providerPromptCacheKey: "caller-override",
 	});
-	await h.request(overridden, muse, "caller-override");
+	await h.request(overridden, opted, "caller-override");
 	await h.request(overridden, luna, "caller-override");
 });
 
@@ -230,15 +234,15 @@ it("clears automatic affinity on new and partial sessions and restores the desti
 		sessionManager: SessionManager.create(h.dir.path(), h.dir.join("parent")),
 		taskPromptCacheKey: "parent:task",
 	});
-	await h.request(session, muse, "parent:task");
+	await h.request(session, opted, "parent:task");
 	const originalFile = session.sessionManager.getSessionFile()!;
 	expect(await session.newSession()).toBe(true);
-	await h.request(session, muse, undefined);
+	await h.request(session, opted, undefined);
 	expect(await session.switchSession(originalFile)).toBe(true);
-	await h.request(session, muse, "parent:task");
+	await h.request(session, opted, "parent:task");
 	const leaf = session.sessionManager.getBranch().find(entry => entry.type === "message");
 	if (!leaf) throw new Error("Missing message to fork");
 	expect(await session.fork(leaf.id)).toBe(true);
-	await h.request(session, muse, undefined);
+	await h.request(session, opted, undefined);
 	expect((await persistedHeader(session.sessionManager)).taskPromptCacheKey).toBeUndefined();
 });

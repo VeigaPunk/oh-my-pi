@@ -79,8 +79,16 @@ describe("OpenAI-family output-token cap", () => {
 		expect(await sentCap(buildModel(spec))).toBe(CAP);
 	});
 
+	// Meta's Responses endpoint is no bundled row; a synthetic spec exercises the provider's compat rules.
 	it.each(["meta", "muse-code"])("lets %s Responses requests use the advertised model cap", async provider => {
-		expect(await sentCap(getBundledModel(provider, "muse-spark-1.1") as Model)).toBe(131_072);
+		const muse = testModel("openai-responses", provider, "muse-spark-1.1", {
+			baseUrl: "https://api.meta.ai/v1",
+			maxTokens: 131_072,
+			contextWindow: 1_048_576,
+			input: ["text", "image"],
+			compat: { includeEncryptedReasoning: true, supportsReasoningEffort: true },
+		}) as Model;
+		expect(await sentCap(muse)).toBe(131_072);
 	});
 
 	// First-party DeepSeek Flash: a synthetic spec exercises the KDL clamp rule instead of the bundled snapshot.

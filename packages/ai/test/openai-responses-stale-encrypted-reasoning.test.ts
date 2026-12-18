@@ -3,7 +3,7 @@ import { streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-response
 import type { AssistantMessage, Context, Model } from "@oh-my-pi/pi-ai/types";
 import { createOpenAIResponsesHistoryPayload } from "@oh-my-pi/pi-ai/utils";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { seedModels } from "@oh-my-pi/pi-catalog/compat/providers";
+import { Effort } from "@oh-my-pi/pi-catalog/effort";
 import { type ResponsesWireEvent, sse, textEvents } from "./fixtures/openai-responses-server";
 import { assistantMessage, scriptedFetch, toolResult, type WireItem } from "./helpers/tai4";
 
@@ -14,9 +14,23 @@ const GATEWAY_REFUSAL = `Upstream request failed: [invalid_request_error] ${META
 // A gateway in front of Bedrock refuses a blob from another account without naming `encrypted_content`.
 const BEDROCK_REFUSAL = "Bedrock us-east-1: encrypted reasoning was created for a different account or provider";
 
-const model: Model<"openai-responses"> = buildModel(
-	seedModels<"openai-responses">("meta").find(spec => spec.id === "muse-spark-1.3")!,
-);
+// The catalog no longer seeds Meta models; the provider's wire rules still apply to any id it serves.
+const model: Model<"openai-responses"> = buildModel({
+	id: "muse-spark-1.3",
+	name: "Muse Spark 1.3",
+	api: "openai-responses",
+	provider: "meta",
+	baseUrl: "https://api.meta.ai/v1",
+	reasoning: true,
+	thinking: {
+		mode: "effort",
+		efforts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High, Effort.XHigh, Effort.Max],
+	},
+	input: ["text", "image"],
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	contextWindow: 1_048_576,
+	maxTokens: 131_072,
+});
 
 /** A tool-call turn and an answer turn, both carrying encrypted reasoning the server no longer honors. */
 function staleHistory(): Context {

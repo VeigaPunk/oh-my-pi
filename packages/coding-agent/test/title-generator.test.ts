@@ -456,21 +456,21 @@ describe("title generator", () => {
 	});
 
 	it("preserves routed current-model title fallback for distinct @upstream routes", async () => {
-		const base = bundled("openrouter", "google/gemini-3.5-flash");
+		const base = bundled("openrouter", "anthropic/claude-haiku-4.5");
 		const route = (upstream: string) =>
-			resolveModelOverride([`openrouter/google/gemini-3.5-flash@${upstream}`], {
+			resolveModelOverride([`openrouter/anthropic/claude-haiku-4.5@${upstream}`], {
 				getAvailable: () => [base],
 			} as never).model!;
 		const openaiRouted = route("openai");
-		expect(formatModelStringWithRouting(route("cerebras"))).toBe("openrouter/google/gemini-3.5-flash@cerebras");
-		expect(formatModelStringWithRouting(openaiRouted)).toBe("openrouter/google/gemini-3.5-flash@openai");
+		expect(formatModelStringWithRouting(route("cerebras"))).toBe("openrouter/anthropic/claude-haiku-4.5@cerebras");
+		expect(formatModelStringWithRouting(openaiRouted)).toBe("openrouter/anthropic/claude-haiku-4.5@openai");
 		const complete = mockComplete(model =>
 			formatModelStringWithRouting(model).endsWith("@cerebras")
 				? errorReply("upstream cerebras failed")
 				: textReply("<title>Routed Recovery</title>"),
 		);
 		const settings = Settings.isolated({
-			modelRoles: { tiny: "openrouter/google/gemini-3.5-flash@cerebras" },
+			modelRoles: { tiny: "openrouter/anthropic/claude-haiku-4.5@cerebras" },
 			"retry.modelFallback": true,
 		});
 
@@ -478,8 +478,8 @@ describe("title generator", () => {
 			await generateSessionTitle("Investigate routing", registry([base]), settings, undefined, openaiRouted),
 		).toBe("Routed Recovery");
 		expect(complete.mock.calls.map(call => formatModelStringWithRouting(call[0]))).toEqual([
-			"openrouter/google/gemini-3.5-flash@cerebras",
-			"openrouter/google/gemini-3.5-flash@openai",
+			"openrouter/anthropic/claude-haiku-4.5@cerebras",
+			"openrouter/anthropic/claude-haiku-4.5@openai",
 		]);
 	});
 

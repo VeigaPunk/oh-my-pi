@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "bun:test";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { seedModels } from "@oh-my-pi/pi-catalog/compat/providers";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { buildNamedToolChoice } from "@oh-my-pi/pi-coding-agent/utils/tool-choice";
 import { stubTool, useSessionHarness } from "../helpers/agent-session-9";
@@ -74,6 +73,20 @@ describe("/force slash command", () => {
 			compat,
 		});
 
+	const metaHost = (provider: "meta" | "muse-code") =>
+		buildModel({
+			id: "muse-spark-1.3",
+			name: "Muse Spark 1.3",
+			api: "openai-responses",
+			provider,
+			baseUrl: "https://api.meta.ai/v1",
+			reasoning: true,
+			input: ["text", "image"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1_048_576,
+			maxTokens: 131_072,
+		});
+
 	it.each([
 		["a local Ollama model", spec("ollama-chat", "ggml-org/gemma-3-1b-it/GGUF"), { type: "function", name: "write" }],
 		// OpenRouter became its own api; /force used to refuse every OpenRouter model.
@@ -85,8 +98,8 @@ describe("/force slash command", () => {
 			undefined,
 		],
 		// api.meta.ai rejects every tool_choice except "auto".
-		["a meta host", buildModel(seedModels<"openai-responses">("meta")[0]!), undefined],
-		["a muse-code host", buildModel(seedModels<"openai-responses">("muse-code")[0]!), undefined],
+		["a meta host", metaHost("meta"), undefined],
+		["a muse-code host", metaHost("muse-code"), undefined],
 	] as const)("builds the named choice for %s", (_case, model, expected) => {
 		expect(buildNamedToolChoice("write", model)).toEqual(expected);
 	});

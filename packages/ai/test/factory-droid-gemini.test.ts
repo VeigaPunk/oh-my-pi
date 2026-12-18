@@ -6,14 +6,7 @@ import { type FactoryDroidGeminiOptions, streamFactoryDroidGemini } from "../src
 import { SKIP_THOUGHT_SIGNATURE } from "../src/providers/google-shared";
 import { withCredentialRedaction } from "../src/providers/transform-messages";
 import type { AssistantMessage, Context, Message, Model, StopReason, ToolResultMessage } from "../src/types";
-import {
-	assistantTurn,
-	type CapturedRequest,
-	captureFetch,
-	factoryModel,
-	finishChunk,
-	gemini,
-} from "./helpers/factory-droid";
+import { assistantTurn, type CapturedRequest, captureFetch, finishChunk, gemini } from "./helpers/factory-droid";
 import { eventTypes, stalledFetch } from "./helpers/tai6";
 
 type Contents = Array<{ role: string; parts: Array<Record<string, unknown>> }>;
@@ -52,7 +45,7 @@ const callPart = (path: string, extra: Part = {}): Part => ({
 });
 
 function assistantMessage(content: AssistantMessage["content"], overrides: Partial<AssistantMessage> = {}) {
-	const stored = assistantTurn(content, "gemini-3.1-pro-preview");
+	const stored = assistantTurn(content, gemini().id);
 	return { ...stored, api: "google-generative-ai", stopReason: "stop", ...overrides } satisfies AssistantMessage;
 }
 
@@ -471,7 +464,7 @@ describe("Factory Droid gemini wire — usage and request options", () => {
 
 describe("Factory Droid gemini wire — native replay policy", () => {
 	const argonPolicy = { googleOmitSampling: true, googlePinMaxOutputTokens: true, googleNativeReplay: true };
-	const argon = () => ({ ...gemini(), id: "gemini-4-argon", maxTokens: 65536 });
+	const argon = () => ({ ...gemini(), id: "synthetic-native-replay", maxTokens: 65536 });
 	const tools = [{ name: "Read", description: "Read", parameters: type({ path: "string" }) }];
 	const argonRun = (context: Context | string, chunks?: string[]) =>
 		run(context, chunks, { requestPolicy: argonPolicy }, argon());
@@ -509,16 +502,6 @@ describe("Factory Droid gemini wire — native replay policy", () => {
 		expect(captured[0].body.generationConfig).toEqual({
 			maxOutputTokens: 65536,
 			thinkingConfig: { includeThoughts: true, thinkingLevel: "MEDIUM" },
-		});
-	});
-
-	it.each([
-		["gemini-4-neon", "xhigh"],
-		["gemini-4-argon", "HIGH"],
-	])("sends xhigh on %s as %s according to its effort ladder", async (id, expected) => {
-		const { captured } = await run("hi", undefined, { reasoning: Effort.XHigh }, factoryModel(id));
-		expect(captured[0].body.generationConfig).toMatchObject({
-			thinkingConfig: { includeThoughts: true, thinkingLevel: expected },
 		});
 	});
 

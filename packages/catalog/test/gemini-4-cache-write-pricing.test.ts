@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { buildModel } from "../src/build";
-import { calculateUsageCost, getBundledModel, getEffectiveTokenCost } from "../src/models";
+import { calculateUsageCost } from "../src/models";
 import type { Api, Model, ModelSpec, Provider, TokenCost } from "../src/types";
 import { spec } from "./helpers/ucatalog2";
 
@@ -77,16 +77,5 @@ describe("Gemini 4 paid cache writes (2027-01-12)", () => {
 		// Vertex's price page lists no cache-write rate for Argon or Carbon.
 		const vertexCarbon = gemini("google-vertex", "google-vertex", "gemini-4-carbon", UNPRICED);
 		expect(costAt(SWITCH, vertexCarbon)).toEqual({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 0 });
-	});
-
-	it("ships the schedule in the bundled rows", () => {
-		const neon = getBundledModel("google", "gemini-4-neon");
-		expect(getEffectiveTokenCost(neon.cost, BEFORE).cacheWrite).toBe(0);
-		expect(rates(getEffectiveTokenCost(neon.cost, SWITCH))).toEqual({
-			input: 3,
-			output: 15,
-			cacheRead: 0.15,
-			cacheWrite: 3.75,
-		});
 	});
 });

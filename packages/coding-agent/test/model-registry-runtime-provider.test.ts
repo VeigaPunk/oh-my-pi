@@ -177,7 +177,7 @@ describe("ModelRegistry runtime provider registration", () => {
 				baseUrl: gatewayUrl,
 				models: [
 					spec("gpt-image-2", { api: "openai-images", kind: "image" }),
-					spec("gemini-3.5-flash", { snapcompactShape: shape }),
+					spec("acme-3.5-flash", { snapcompactShape: shape }),
 				],
 			}),
 		);
@@ -189,7 +189,7 @@ describe("ModelRegistry runtime provider registration", () => {
 		const check = () => {
 			expect(registry.getAvailable("image").some(isImage)).toBe(true);
 			expect(registry.getAll().some(isImage)).toBe(false);
-			expect(registry.find("my-gateway", "gemini-3.5-flash")).toMatchObject({
+			expect(registry.find("my-gateway", "acme-3.5-flash")).toMatchObject({
 				snapcompactShape: shape,
 				baseUrl: gatewayUrl,
 				api: "openai-completions",

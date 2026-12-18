@@ -898,7 +898,7 @@ describe("AgySessionStore", () => {
 	});
 
 	it("records the catalog model and effort for an agy label, resetting to the default for a bare one", async () => {
-		const label = "gemini-4-hydrogen-high";
+		const label = "claude-opus-5-5-high";
 		const collapsed = collapseVariantId("antigravity-cli", label);
 		const bundled = getBundledModel("antigravity-cli", collapsed.logicalId);
 		expect(bundled).toBeDefined();
