@@ -43,7 +43,7 @@ describe("session-maintenance V2 compaction cache-key provenance", () => {
 		goModel = {
 			...getTestModel(
 				"opencode-go",
-				model => model.api === "openai-responses" && model.id === "muse-spark-1.2-contributor",
+				model => model.api === "openai-responses" && model.id === "gpt-6-luna",
 			),
 			remoteCompaction: { enabled: true, v2StreamingEnabled: true },
 		};
@@ -139,10 +139,10 @@ describe("session-maintenance V2 compaction cache-key provenance", () => {
 	});
 
 	it("gates the remote compaction key on the override target, not the unopted active model", async () => {
-		// Active grok-4.7 does not opt into shared caching, but compaction targets the opted Contributor id.
+		// Active grok-4.7 does not opt into shared caching, but compaction targets the opted gpt-6-luna id.
 		Object.assign(goModel, {
 			id: "grok-4.7",
-			remoteCompaction: { enabled: true, v2StreamingEnabled: true, model: "muse-spark-1.2-contributor" },
+			remoteCompaction: { enabled: true, v2StreamingEnabled: true, model: "gpt-6-luna" },
 		});
 		await session.sessionManager.setTaskPromptCacheKey(FAMILY_CACHE_KEY);
 		expect(session.getPromptCacheKeyForModel(goModel)).toBeUndefined();

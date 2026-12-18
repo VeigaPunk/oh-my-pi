@@ -21,6 +21,7 @@ import type {
 } from "@oh-my-pi/pi-ai/providers/openai-responses-wire";
 import { buildResponsesInput } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import { isJsonSchemaValueValid } from "@oh-my-pi/pi-ai/utils/schema/json-schema-validator";
+import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { richTextFromProviderText, richTextToMarkdownView } from "@oh-my-pi/pi-coding-agent/atoms/format";
 import type { AsyncJob } from "@oh-my-pi/pi-coding-agent/async";
@@ -1803,7 +1804,18 @@ describe("assistant replay thought signatures", () => {
 	it("drops the functionCall signature when obfuscation rewrites the tool call arguments", () => {
 		const secret = "REPLAY_SIGNATURE_SECRET_1234";
 		const obfuscator = new SecretObfuscator([plain(secret)]);
-		const model = getBundledModel<"google-generative-ai">("google", "gemini-3.5-flash");
+		const model = buildModel<"google-generative-ai">({
+			id: "thought-signature-replay",
+			name: "Thought Signature Replay",
+			api: "google-generative-ai",
+			provider: "google",
+			baseUrl: "https://example.invalid",
+			reasoning: true,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1_000_000,
+			maxTokens: 65_536,
+		});
 		const message = assistant(
 			[
 				{
